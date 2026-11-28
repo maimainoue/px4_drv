@@ -648,12 +648,13 @@ static void test_frontend(void)
 
 	i2c_ready();
 	CHECK(dt295_fe_init(&B) == 0);
-	CHECK(M.nev == 5);
+	CHECK(M.nev == 6);
 	CHECK(M.ev[0].tuner == 0 && M.ev[0].reg == 0x0e && M.ev[0].val == 0x71);
 	CHECK(M.ev[1].tuner == 0 && M.ev[1].reg == 0x1d && M.ev[1].val == 0x02);
 	CHECK(M.ev[2].tuner == 1 && M.ev[2].reg == 0x03 && M.ev[2].val == 0x01);
 	CHECK(M.ev[3].tuner == 1 && M.ev[3].reg == 0x05 && M.ev[3].val == 0x1b);
 	CHECK(M.ev[4].tuner == 1 && M.ev[4].reg == 0x08 && M.ev[4].val == 0x05);	/* C/N を上げる設定 */
+	CHECK(M.ev[5].tuner == 0 && M.ev[5].reg == 0x1c && M.ev[5].val == 0x20);	/* 実機でロックに必要だった書き込み */
 
 	/* UHF 25ch (545143 kHz): 545143 * 64 / 1000 = 34889 = 0x8849、700 MHz 未満 */
 	clear_log();
