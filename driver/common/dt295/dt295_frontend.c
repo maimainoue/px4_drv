@@ -13,6 +13,7 @@
 /* 復調器 */
 #define DEMOD_TS_OUTPUT_SELECT 0x0e	/* 起動直後 0x77。T の出力をバスに流す値 0x71 */
 #define DEMOD_TS_PINS 0x1d		/* 起動直後 0x55。TS の出力ピンの有効化 0x02 */
+#define DEMOD_REG_1C 0x1c		/* 意味は未確認。denpa の動作の観測の値 0x20 (下の dt295_fe_init の説明を参照) */
 #define DEMOD_LOCK_ASSIST 0x01		/* ビット 6 を立てると、選局直後の同期が速くなる (ビット 7 は 0 のまま) */
 #define DEMOD_STATUS 0x80
 #define DEMOD_CNR 0x8b
@@ -71,6 +72,16 @@ int dt295_fe_init(struct dt295_bridge *b)
 	 */
 	if (!ret)
 		ret = tuner_write(b, TUNER_CNR_BOOST, 0x05);
+	/*
+	 * 復調器の 0x1C = 0x20。ここまでの書き込みだけでは、ロックしない環境がある (信号が強くない場合など、受信条件による)。
+	 * 起動直後の Rev.01 と Rev.02 (WSL2 上の Linux、usbip 経由、UHF 22〜27ch の受信できるチャンネル) で、
+	 * ここまでの書き込みだけだとどのチャンネルもロックせず (復調器の 0xB0 の下位 4 ビットが 0、C/N の生値が 0)、
+	 * この 1 つを足すと、22/25/27ch が 10 秒間 TEI 0、連続性の飛び 0 で受信できた (Rev.02 の 22ch は選局直後の TEI が 1)。
+	 * denpa の動作の観測 (145 個の書き込み) の値と同じ。0x06 など、観測のほかの書き込みは、ロックに不要だった。
+	 * レジスタの意味は未確認のため、追加の根拠は実機の結果だけ。
+	 */
+	if (!ret)
+		ret = demod_write(b, DEMOD_REG_1C, 0x20);
 	return ret;
 }
 
