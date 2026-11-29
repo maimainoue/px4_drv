@@ -414,6 +414,18 @@ if(BUILD_TESTING)
     target_include_directories(cx23102_test PRIVATE "${DRIVER_DIR}/common/bridge")
     add_test(NAME cx23102_test COMMAND cx23102_test)
 
+    # T2hybrid のチューナー (R828D) と復調器 (MN88473) の共通層 (模擬機材) の自動試験。
+    add_executable(r828d_test
+        "${REPO_ROOT}/tests/r828d_test.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c")
+    target_include_directories(r828d_test PRIVATE "${DRIVER_DIR}/common/tuner")
+    add_test(NAME r828d_test COMMAND r828d_test)
+    add_executable(mn88473_test
+        "${REPO_ROOT}/tests/mn88473_test.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(mn88473_test PRIVATE "${DRIVER_DIR}/common/demod")
+    add_test(NAME mn88473_test COMMAND mn88473_test)
+
     # QRS-UT100B の共通層 (模擬機材) の自動試験。
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
