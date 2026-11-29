@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""TS の健全性を、ドロップの原因別に数える検査ツール。
+
+ファイルまたは標準入力 (例: /dev/dvb/adapter0/dvr0) から 188 バイトの TS を読み、
+次の 4 つを分けて記録する。信号品質とは別の指標のため、まとめて 1 つの「エラー」には
+しない。
+
+  sync    同期バイト 0x47 の喪失 (再同期の回数と読み捨てたバイト数)
+  tei     transport_error_indicator が立ったパケット
+  cc      PID ごとの continuity_counter の不連続
+  gap     読み出しの間隔 (空受信時間。--live 指定時のみ意味を持つ)
+
+continuity_counter の規則 (ISO/IEC 13818-1):
+  - ペイロードを持つパケットだけ 1 ずつ増える
+  - adaptation field のみのパケットは増えない
+  - 同じ値の重複は 1 回まで許される
+  - discontinuity_indicator が立つパケットは検査しない
+  - TEI が立ったパケットは PID を信用できないため、検査へ使わない
+
+TSMF を多重した ISDB-C の TS (PID 0x002F を含む) では、PID ごとの検査が実際の欠落を
+正しく表さない。検出したときは警告を出し、cc の結果を参考値として扱う
+(docs/t230c.md の C18 の記載を参照)。
+
+終了コード: 0 = 同期喪失 / TEI / cc / gap のすべてが 0、1 = いずれかが検出された、
+2 = 入力なし。失敗を警告だけにする指定は用意しない。
+"""
+
+import argparse
+import sys
+import time
+
+PKT = 188
+SYNC = 0x47
+NULL_PID = 0x1FFF
+TSMF_PID = 0x002F
+
+
+class Stats:
+    def __init__(self):
+        self.packets = 0
+        self.bytes = 0
+        self.sync_losses = 0
+        self.dropped_bytes = 0
+        self.tei = 0
+        self.cc_errors = 0
+        self.cc_by_pid = {}
+        self.bad_af = 0
+        self.tsmf_seen = False
+        self.last_cc = {}
+        self.last_had_payload = {}
+        self.last_was_dup = {}
+        self.max_gap_ms = 0.0
+        self.gaps_over = 0
+
+
+def check_packet(p, st):
+    st.packets += 1
+    pid = ((p[1] & 0x1F) << 8) | p[2]
+    if p[1] & 0x80:
+        st.tei += 1
+        return  # PID も CC も信用できない
+    if pid == TSMF_PID:
+        st.tsmf_seen = True
+    afc = (p[3] >> 4) & 0x3
+    cc = p[3] & 0xF
+    has_payload = afc in (1, 3)
+    discontinuity = False
+    if afc in (2, 3):
+        af_len = p[4]
+        # adaptation field の長さがパケット内に収まることを確認してから読む
+        if (afc == 2 and af_len != 183) or (afc == 3 and af_len > 182):
+            st.bad_af += 1
+            return
+        if af_len > 0:
+            discontinuity = bool(p[5] & 0x80)
+    if pid == NULL_PID or afc == 0:
+        return
+    prev = st.last_cc.get(pid)
+    if prev is not None and not discontinuity:
+        expected = (prev + 1) & 0xF if has_payload else prev
+        if cc != expected:
+            # 同一値の重複は 1 回だけ許す (ペイロードありの再送)
+            dup = (has_payload and cc == prev and st.last_had_payload.get(pid, False)
+                   and not st.last_was_dup.get(pid, False))
+            if not dup:
+                st.cc_errors += 1
+                st.cc_by_pid[pid] = st.cc_by_pid.get(pid, 0) + 1
+            st.last_was_dup[pid] = dup
+        else:
+            st.last_was_dup[pid] = False
+    else:
+        st.last_was_dup[pid] = False
+    st.last_cc[pid] = cc
+    st.last_had_payload[pid] = has_payload
+
+
+class Framer:
+    """188 バイト境界を回復しながらパケットを切り出す。"""
+
+    def __init__(self, st):
+        self.st = st
+        self.buf = bytearray()
+        self.synced = False
+
+    def feed(self, data):
+        self.buf += data
+        self.st.bytes += len(data)
+        out = []
+        while True:
+            if not self.synced:
+                i = self._find_sync()
+                if i < 0:
+                    # 次回の判定に必要な端数だけ残す
+                    keep = PKT * 3
+                    drop = max(0, len(self.buf) - keep)
+                    self.st.dropped_bytes += drop
+                    del self.buf[:drop]
+                    break
+                self.st.dropped_bytes += i
+                del self.buf[:i]
+                self.synced = True
+            if len(self.buf) < PKT:
+                break
+            if self.buf[0] != SYNC:
+                self.st.sync_losses += 1
+                self.synced = False
+                continue
+            out.append(bytes(self.buf[:PKT]))
+            del self.buf[:PKT]
+        return out
+
+    def _find_sync(self):
+        b = self.buf
+        for i in range(0, max(0, len(b) - PKT * 2)):
+            if b[i] == SYNC and b[i + PKT] == SYNC and b[i + PKT * 2] == SYNC:
+                return i
+        return -1
+
+
+def run(stream, args):
+    st = Stats()
+    fr = Framer(st)
+    start = last_read = last_report = time.monotonic()
+    report_bytes = 0
+    while True:
+        chunk = stream.read(PKT * 512)
+        now = time.monotonic()
+        if not chunk:
+            break
+        gap = (now - last_read) * 1000.0
+        if args.live and st.packets > 0:
+            st.max_gap_ms = max(st.max_gap_ms, gap)
+            if gap > args.gap_ms:
+                st.gaps_over += 1
+        last_read = now
+        report_bytes += len(chunk)
+        for p in fr.feed(chunk):
+            check_packet(p, st)
+        if args.interval and now - last_report >= args.interval:
+            mbps = report_bytes * 8 / (now - last_report) / 1e6
+            print(f"[{now - start:7.1f}s] {mbps:6.2f} Mbps  pkts={st.packets} "
+                  f"sync={st.sync_losses} tei={st.tei} cc={st.cc_errors} "
+                  f"gap>{args.gap_ms:.0f}ms={st.gaps_over}", flush=True)
+            last_report, report_bytes = now, 0
+        if args.duration and now - start >= args.duration:
+            break
+    return st, time.monotonic() - start
+
+
+def report(st, elapsed):
+    print("=== ts_check result")
+    print(f"packets        : {st.packets}  ({st.bytes} bytes, {elapsed:.1f} s)")
+    if elapsed > 0:
+        print(f"avg bitrate    : {st.bytes * 8 / elapsed / 1e6:.2f} Mbps")
+    print(f"sync losses    : {st.sync_losses}  (dropped bytes: {st.dropped_bytes})")
+    print(f"TEI            : {st.tei}")
+    print(f"CC errors      : {st.cc_errors}")
+    for pid, n in sorted(st.cc_by_pid.items(), key=lambda kv: -kv[1])[:8]:
+        print(f"    PID 0x{pid:04X}: {n}")
+    print(f"bad AF length  : {st.bad_af}")
+    print(f"max read gap   : {st.max_gap_ms:.0f} ms  (count over limit: {st.gaps_over})")
+    if st.tsmf_seen:
+        print("WARNING: TSMF (PID 0x002F) を検出。PID ごとの CC は参考値。")
+
+
+def verdict(st):
+    return 0 if (st.sync_losses == 0 and st.tei == 0 and st.cc_errors == 0
+                 and st.bad_af == 0 and st.gaps_over == 0) else 1
+
+
+def make_packet(pid, cc, afc=1, tei=False, disc=False):
+    p = bytearray([0xFF] * PKT)
+    p[0] = SYNC
+    p[1] = ((0x80 if tei else 0) | ((pid >> 8) & 0x1F))
+    p[2] = pid & 0xFF
+    p[3] = (afc << 4) | (cc & 0xF)
+    if afc in (2, 3):
+        p[4] = 183 if afc == 2 else 7
+        p[5] = 0x80 if disc else 0x00
+    return bytes(p)
+
+
+def selftest():
+    import io
+    ns = argparse.Namespace(live=False, gap_ms=200.0, interval=0, duration=0)
+
+    def go(pkts, prefix=b""):
+        st, _ = run(io.BytesIO(prefix + b"".join(pkts)), ns)
+        return st
+
+    ok = [make_packet(0x100, i) for i in range(40)]
+    st = go(ok)
+    assert (st.cc_errors, st.tei, st.sync_losses) == (0, 0, 0), vars(st)
+
+    lost = ok[:10] + ok[11:]  # 1 パケット欠落
+    assert go(lost).cc_errors == 1
+
+    dup = ok[:10] + [ok[9]] + ok[10:]  # 重複 1 回は許容
+    assert go(dup).cc_errors == 0
+    dup2 = ok[:10] + [ok[9], ok[9]] + ok[10:]  # 2 回は不正
+    assert go(dup2).cc_errors >= 1
+
+    tei = ok[:5] + [make_packet(0x100, 99, tei=True)] + ok[5:]
+    st = go(tei)
+    assert st.tei == 1 and st.cc_errors == 0
+
+    # adaptation のみのパケットは CC が増えない
+    af = [make_packet(0x200, 0), make_packet(0x200, 0, afc=2), make_packet(0x200, 1)]
+    assert go(af).cc_errors == 0
+    bad_af = [make_packet(0x200, 0), make_packet(0x200, 1, afc=2), make_packet(0x200, 1)]
+    assert go(bad_af).cc_errors >= 1
+    # discontinuity は検査しない
+    disc = ok[:5] + [make_packet(0x100, 12, afc=3, disc=True)] + ok[5:]
+    assert go(disc).cc_errors <= 1  # 次のパケットだけ不連続になりうる
+
+    # 先頭にごみがあっても同期を回復する
+    st = go(ok, prefix=b"\x00" * 77)
+    assert st.packets == 40 and st.cc_errors == 0 and st.dropped_bytes == 77, vars(st)
+
+    # NULL PID は検査しない
+    nul = [make_packet(NULL_PID, 5) for _ in range(10)]
+    assert go(nul).cc_errors == 0
+    print("selftest OK")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("input", nargs="?", default="-", help="TS ファイル、デバイス、または - (標準入力)")
+    ap.add_argument("--duration", type=float, default=0, help="読み取り秒数 (0 = EOF まで)")
+    ap.add_argument("--interval", type=float, default=10, help="途中経過の表示間隔 [秒] (0 = なし)")
+    ap.add_argument("--live", action="store_true", help="ライブ入力として読み出し間隔 (gap) を評価する")
+    ap.add_argument("--gap-ms", type=float, default=200.0, help="gap の上限 [ms]。対象機種で実測して決める")
+    ap.add_argument("--selftest", action="store_true")
+    args = ap.parse_args()
+    if args.selftest:
+        selftest()
+        return 0
+    stream = sys.stdin.buffer if args.input == "-" else open(args.input, "rb", buffering=0)
+    st, elapsed = run(stream, args)
+    report(st, elapsed)
+    if st.packets == 0:
+        print("入力に TS がありません", file=sys.stderr)
+        return 2
+    return verdict(st)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
