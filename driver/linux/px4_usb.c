@@ -35,6 +35,7 @@
 #include "tbs5530_device.h"
 #include "ut100b_device.h"
 #include "hz2w_device.h"
+#include "t2hybrid_device.h"
 
 /*
  * fallthrough は Linux 5.4 で追加されたため、それより古いカーネルでは 5.4 と同じ定義を置く
@@ -116,6 +117,11 @@
 #endif
 #define UT100B_USB_MAX_CHRDEV	(UT100B_USB_MAX_DEVICE * UT100B_CHRDEV_NUM)
 
+#ifndef T2HYBRID_USB_MAX_DEVICE
+#define T2HYBRID_USB_MAX_DEVICE	16
+#endif
+#define T2HYBRID_USB_MAX_CHRDEV	(T2HYBRID_USB_MAX_DEVICE * T2HYBRID_CHRDEV_NUM)
+
 
 struct px4_usb_context {
 	enum px4_usb_device_type type;
@@ -135,6 +141,7 @@ struct px4_usb_context {
 		struct tbs5530_device tbs5530;
 		struct ut100b_device ut100b;
 		struct hz2w_device hz2w;
+		struct t2hybrid_device t2hybrid;
 	} ctx;
 };
 
@@ -440,6 +447,18 @@ static int px4_usb_probe(struct usb_interface *intf,
 				     &ctx->quit_completion);
 		break;
 
+	case USB_VID_ASTROMETA:
+		if (id->idProduct != USB_PID_ASTROMETA_T2HYBRID) {
+			ret = -EINVAL;
+			break;
+		}
+
+		ctx->type = T2HYBRID_USB_DEVICE;
+		ret = t2hybrid_device_init(&ctx->ctx.t2hybrid, dev, intf,
+					   px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE],
+					   &ctx->quit_completion);
+		break;
+
 	case USB_VID_TBS:
 		if (id->idProduct != USB_PID_TBS_5530) {
 			ret = -EINVAL;
@@ -554,6 +573,11 @@ static void px4_usb_disconnect(struct usb_interface *intf)
 		wait_for_completion(&ctx->quit_completion);
 		break;
 
+	case T2HYBRID_USB_DEVICE:
+		t2hybrid_device_term(&ctx->ctx.t2hybrid);
+		wait_for_completion(&ctx->quit_completion);
+		break;
+
 	default:
 		/* unknown device */
 		break;
@@ -607,6 +631,8 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
 	/* 複合デバイスのうち、映像の MI_00 だけを受け持つ (MI_01 はリモコン) */
 	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_SIANO, USB_PID_QUIXUN_QRS_UT100B, 0) },
+	/* 複合デバイスのうち、TS の isochronous エンドポイントを持つインターフェース 2 だけを受け持つ */
+	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_ASTROMETA, USB_PID_ASTROMETA_T2HYBRID, 2) },
 	{ 0 }
 };
 
@@ -740,6 +766,14 @@ int px4_usb_register(void)
 		goto fail_ut100b;
 	}
 
+	ret = ptx_chrdev_context_create("t2hybrid", "t2hybridvideo",
+					T2HYBRID_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"t2hybrid\") failed.\n");
+		goto fail_t2hybrid;
+	}
+
 	ret = usb_register(&px4_usb_driver);
 	if (ret) {
 		pr_err("px4_usb_register: usb_register() failed.\n");
@@ -749,6 +783,9 @@ int px4_usb_register(void)
 	return 0;
 
 fail_usb:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+
+fail_t2hybrid:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 
 fail_ut100b:
@@ -794,6 +831,7 @@ fail:
 void px4_usb_unregister(void)
 {
 	usb_deregister(&px4_usb_driver);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[XZ_USB_DEVICE]);

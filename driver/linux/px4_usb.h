@@ -47,6 +47,10 @@
 /* Quixun QRS-UT100B。USB の VID は Siano と同じ 0x3275 */
 #define USB_PID_QUIXUN_QRS_UT100B 0x7020
 
+/* Astrometa T2hybrid (CX23102、MN88473、R828D)。VID の 0x15f4 は HanfTek */
+#define USB_VID_ASTROMETA 0x15f4
+#define USB_PID_ASTROMETA_T2HYBRID 0x0135
+
 #define USB_VID_TBS 0x734c
 #define USB_PID_TBS_5530 0x5530
 
@@ -69,6 +73,7 @@ enum px4_usb_device_type {
 	TBS5530_USB_DEVICE,
 	UT100B_USB_DEVICE,
 	HZ2W_USB_DEVICE,
+	T2HYBRID_USB_DEVICE,
 	//----
 	MAX_USB_DEVICE_TYPE,
 };
