@@ -68,6 +68,14 @@ struct itedtv_bus {
 				/* WinUSB worker がread完了を処理した間隔を診断する。通常は無効。 */
 				bool measure_stream_timing;
 				bool no_dma;	/* Linux 版で使用する。 */
+				/*
+				 * 0 でないとき、isochronous 転送で受ける (T2hybrid)。1 回の転送のパケット数と、1 パケットの長さ。
+				 * urb_buffer_size は使わず、iso_packets * iso_packet_size を 1 回の転送の長さにする。
+				 * 完了した転送から、データのあるパケットだけを詰めて、stream_handler へ渡す。
+				 * libusb 版 (macOS と Linux のユーザー空間) だけが対応し、Windows 版は未対応。
+				 */
+				u32 iso_packets;
+				u32 iso_packet_size;
 				bool no_raw_io;	/* Windows の WinUSB 版で使用する。 */
 			} streaming;
 			void *priv;

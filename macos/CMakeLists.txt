@@ -89,6 +89,7 @@ include_directories(
     "${DRIVER_DIR}/common/hz2w"
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/tbs5530"
+    "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
 )
 
@@ -157,6 +158,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/dt295_device.cpp"
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
+    "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/isdb2056_device.cpp"
     "${HOST_SRC}/devices/isdbt2071_device.cpp"
@@ -195,6 +197,10 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
     "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
+    "${DRIVER_DIR}/common/bridge/cx23102.c"
+    "${DRIVER_DIR}/common/tuner/r828d.c"
+    "${DRIVER_DIR}/common/demod/mn88473.c"
+    "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
     "${DRIVER_DIR}/common/signal/signal_stat.c"
     "${DRIVER_DIR}/common/demod/cxd2856er.c"
     "${DRIVER_DIR}/common/demod/cxd2858er.c"

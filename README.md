@@ -29,7 +29,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 | ISDB2056 / ISDBT2071 | ○ | ○ | ○ | 製品・ロットごとの検証範囲は別紙を参照 |
 | MyGica T230C 系 (USB `0572:c68a` は Linux の ID 表で T230C2) | △ | △ | △ | ISDB-C と J.83B (実験的)。ISDB-C の実機確認は Windows のみ。J.83B は実機信号で未確認 |
 | MyGica T230A (USB `0572:689a`) | △ | △ | △ | ISDB-C と J.83B (実験的。T230C2 と同じ USB ブリッジ、Si2168、Si2141 を共有し、GPIO の手順だけが異なる)。ISDB-C の実機確認は Linux 6.12 のみ。J.83B は実装と自動試験のみで、実機信号で未確認。Windows と macOS は INF と設定を追加しただけで実機未確認。詳細は [T230C / T230A の別紙](docs/t230c.md) |
-| Astrometa T2hybrid (USB `15f4:0135`) | △ | × | × | ISDB-C のみ (実験的)。Linux は 30 分受信まで実機確認 (仮想マシン上)。Windows と macOS は未実装。標準の `cx231xx` との共存手順は [別紙](docs/t2hybrid.md) |
+| Astrometa T2hybrid (USB `15f4:0135`) | △ | × | × | ISDB-C のみ (実験的)。Linux のカーネルは 30 分受信まで、Linux のユーザー空間 (libusb のホスト) は 12 回の短時間受信まで実機確認 (仮想マシン上)。macOS は同じソースだが未確認、Windows は未実装。標準の `cx231xx` との共存手順は [別紙](docs/t2hybrid.md) |
 | Siano RIO (PX-S1UD V2.0 / PX-Q1UD 系) | △ | △ | △ | ISDB-T のみ (実験的)。実機確認は Windows と、Linux 6.12 の PX-S1UD V2.0 (ISDB-T を 30 秒受信) まで。PX-Q1UD の1機能に未解決の受信差がある。詳細は [Siano の別紙](docs/siano_tuners.md) |
 | Sony CECH-ZD1 J (`054c:04b2`) | △ | △ | △ | ISDB-T 1基。macOS で30分受信、カード、復号を確認済み。Linux (6.1、6.8、6.12) で、受信 (10 分の同時受信)、カード (B-CAS の往復と、`pcscd` 経由の APDU)、unbind と `rmmod` の反復を確認済み。Windows の実機は未確認。Linux は `/dev/tornevideo*`。詳細は [torne の別紙](docs/devices/torne.md) |
 | PIXELA PIX-DT295 (`06b8:103b` / `06b8:105c`) | △ | △ | △ | ISDB-T 1基と内蔵カード (実験的)。実機確認は Linux 6.12、Windows 11 (2 台の同時受信とカード)、macOS 11 の Intel Mac (2 台の同時受信と B-CAS の復号) まで。macOS では、スリープからの復帰後に選局に失敗し、`DriverHost_PX4` の再起動が必要になる。BS/CS は対象外。詳細は [DT295 の別紙](docs/devices/dt295.md) |
