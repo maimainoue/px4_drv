@@ -48,7 +48,7 @@ static const struct r828d_freq_range freq_ranges[] = {
 
 /* 公式の待ち時間 (採取の間隔から) */
 #define R828D_PLL_SETTLE_MS 10U
-#define R828D_PLL_CONFIRM_GAP_MS 4U
+/* ロック確認は、続けて 3 回読む。採取の間隔は約 0.4 ミリ秒で、転送の時間だけ。待機は入れない。 */
 #define R828D_PLL_CONFIRM_READS 3
 #define R828D_PLL_LOCK_TRIES 2
 #define R828D_AGC_SETTLE_MS 250U
@@ -93,17 +93,6 @@ int r828d_import_state(struct r828d *dev, const u8 shadow[R828D_NUM_REGS], u8 im
 	dev->state_valid = true;
 	dev->has_lock = false;
 	return 0;
-}
-
-int r828d_init(struct r828d *dev)
-{
-	(void)dev;
-	/*
-	 * 公式の校正は、レジスタ 0x0a を 0xf0 から順に動かし、各段階で 6 回読み出して、読み出した値で
-	 * 停止する位置を決める。停止の条件が、採取 1 回分からは確定できない。条件を推定して成功扱いにすると、
-	 * 校正の失敗が、選局の失敗として現れるため、実機の確認ができるまで実装しない。
-	 */
-	return -ENOSYS;
 }
 
 static u8 r828d_bitrev8(u8 v)
@@ -299,11 +288,6 @@ static int r828d_wait_pll_lock(struct r828d *dev, bool *locked)
 				all = false;
 				break;
 			}
-			if (i + 1 < R828D_PLL_CONFIRM_READS) {
-				ret = r828d_sleep(dev, R828D_PLL_CONFIRM_GAP_MS);
-				if (ret)
-					return ret;
-			}
 		}
 		if (all) {
 			*locked = true;
@@ -319,6 +303,200 @@ static int r828d_wait_pll_lock(struct r828d *dev, bool *locked)
 		if (ret)                                                               \
 			goto out;                                                      \
 	} while (0)
+
+enum init_type {
+	INIT_WRITE, /* a = レジスタ、b = 長さ、data = 値 */
+	INIT_IMR_GAIN, /* レジスタ 0x08 の下位 6 ビットを、初期化用の IMR の値へ */
+	INIT_IMR_PHASE, /* レジスタ 0x09 の下位 6 ビットを、初期化用の IMR の値へ */
+	INIT_SLEEP, /* a = ミリ秒 */
+	INIT_READ, /* a = 長さ、b = 回数 (読み出しの種類は長さで決まる) */
+};
+
+struct init_step {
+	u8 type;
+	u8 a;
+	u8 b;
+	u8 data[15];
+};
+
+/* 初期化と校正の列。公式の採取 5 本で、書き込みと読み出しの並びが同じで、違いは IMR の 2 レジスタだけだった。 */
+static const struct init_step init_steps[] = {
+	{ INIT_WRITE, 0x05, 15, { 0x83, 0x32, 0x75, 0xc0, 0x40, 0xe6, 0x6c, 0xf5, 0x53, 0x75, 0x78, 0x6c, 0x40, 0x80, 0x00 } },
+	{ INIT_WRITE, 0x14, 12, { 0x0f, 0x00, 0xc0, 0xb0, 0x48, 0xcc, 0x60, 0x00, 0x54, 0xa6, 0x4a, 0xc0 } },
+	{ INIT_WRITE, 0x05, 1, { 0xa3 } },
+	{ INIT_WRITE, 0x07, 1, { 0x65 } },
+	{ INIT_WRITE, 0x0a, 1, { 0xef } },
+	{ INIT_WRITE, 0x0b, 1, { 0x60 } },
+	{ INIT_WRITE, 0x0c, 1, { 0x6b } },
+	{ INIT_WRITE, 0x0f, 1, { 0x70 } },
+	{ INIT_WRITE, 0x18, 1, { 0x58 } },
+	{ INIT_WRITE, 0x1c, 1, { 0x56 } },
+	{ INIT_WRITE, 0x1e, 1, { 0xca } },
+	{ INIT_WRITE, 0x06, 1, { 0x12 } },
+	{ INIT_WRITE, 0x07, 1, { 0x60 } },
+	{ INIT_WRITE, 0x18, 1, { 0x79 } },
+	{ INIT_WRITE, 0x19, 1, { 0xcc } },
+	{ INIT_WRITE, 0x1f, 1, { 0xc3 } },
+	{ INIT_WRITE, 0x17, 1, { 0xb0 } },
+	{ INIT_WRITE, 0x1a, 1, { 0x61 } },
+	{ INIT_WRITE, 0x1b, 1, { 0x00 } },
+	{ INIT_WRITE, 0x10, 1, { 0x6c } },
+	{ INIT_IMR_GAIN, 0, 0, { 0 } },
+	{ INIT_IMR_PHASE, 0, 0, { 0 } },
+	{ INIT_WRITE, 0x10, 1, { 0x6c } },
+	{ INIT_WRITE, 0x1a, 1, { 0x61 } },
+	{ INIT_WRITE, 0x12, 1, { 0x60 } },
+	{ INIT_READ, 4, 1, { 0 } }, /* R828D_READ_VCO_PROBE_4 */
+	{ INIT_READ, 1, 1, { 0 } }, /* R828D_READ_VCO_PROBE_1 */
+	{ INIT_WRITE, 0x10, 1, { 0x2c } },
+	{ INIT_WRITE, 0x14, 1, { 0x8d } },
+	{ INIT_WRITE, 0x12, 1, { 0x60 } },
+	{ INIT_WRITE, 0x16, 1, { 0xbf } },
+	{ INIT_WRITE, 0x15, 1, { 0xc8 } },
+	{ INIT_SLEEP, 10, 0, { 0 } },
+	{ INIT_READ, 3, 3, { 0 } }, /* R828D_READ_LOCK */
+	{ INIT_WRITE, 0x1a, 1, { 0x69 } },
+	{ INIT_WRITE, 0x0b, 1, { 0x0f } },
+	{ INIT_WRITE, 0x0c, 1, { 0x60 } },
+	{ INIT_WRITE, 0x0a, 1, { 0xff } },
+	{ INIT_WRITE, 0x1e, 1, { 0x8a } },
+	{ INIT_WRITE, 0x0a, 1, { 0xf0 } },
+	{ INIT_WRITE, 0x0c, 1, { 0x60 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0b, 1, { 0x00 } },
+	{ INIT_WRITE, 0x0a, 1, { 0xf0 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xfd } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf0 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf1 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf2 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf3 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf4 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf5 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf6 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf7 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf8 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xf9 } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x0a, 1, { 0xfa } },
+	{ INIT_SLEEP, 16, 0, { 0 } },
+	{ INIT_READ, 2, 6, { 0 } }, /* R828D_READ_CAL */
+	{ INIT_WRITE, 0x05, 15, { 0x83, 0x32, 0x75, 0xc0, 0x40, 0xe6, 0x6c, 0xf5, 0x53, 0x75, 0x78, 0x6c, 0x40, 0x80, 0x00 } },
+	{ INIT_WRITE, 0x14, 12, { 0x0f, 0x00, 0xc0, 0xb0, 0x48, 0xcc, 0x60, 0x00, 0x54, 0xa6, 0x4a, 0xc0 } },
+};
+
+static int r828d_init_read(struct r828d *dev, u8 len, bool *all_locked)
+{
+	enum r828d_read_kind kind;
+	u8 data[4];
+	int ret;
+
+	switch (len) {
+	case 4:
+		kind = R828D_READ_VCO_PROBE_4;
+		break;
+	case 1:
+		kind = R828D_READ_VCO_PROBE_1;
+		break;
+	case 3:
+		kind = R828D_READ_LOCK;
+		break;
+	default:
+		kind = R828D_READ_CAL;
+		break;
+	}
+	ret = r828d_read(dev, kind, data, len);
+	if (ret)
+		return ret;
+	/* PLL のロックだけは、確認する。ほかの読み出しの値は使わない (読み出しは公式の列の再現)。 */
+	if (kind == R828D_READ_LOCK && !(data[2] & 0x40))
+		*all_locked = false;
+	return 0;
+}
+
+int r828d_set_imr(struct r828d *dev, u8 imr_gain, u8 imr_phase)
+{
+	if (!dev || (imr_gain & 0xc0) || (imr_phase & 0xc0))
+		return -EINVAL;
+	dev->imr_gain = imr_gain;
+	dev->imr_phase = imr_phase;
+	return 0;
+}
+
+int r828d_init(struct r828d *dev, u8 init_imr_gain, u8 init_imr_phase)
+{
+	unsigned int i;
+	int ret = 0;
+
+	if (!dev || !dev->ops || !dev->ops->write || !dev->ops->read || (init_imr_gain & 0xc0) ||
+	    (init_imr_phase & 0xc0))
+		return -EINVAL;
+	if (!dev->available)
+		return -ENODEV;
+
+	dev->state_valid = false;
+	dev->has_lock = false;
+	memset(dev->shadow, 0, sizeof(dev->shadow));
+
+	for (i = 0; i < sizeof(init_steps) / sizeof(init_steps[0]); i++) {
+		const struct init_step *st = &init_steps[i];
+		bool all_locked = true;
+		unsigned int n;
+
+		switch (st->type) {
+		case INIT_WRITE:
+			STEP(r828d_write(dev, st->a, st->data, st->b));
+			break;
+		case INIT_IMR_GAIN:
+			STEP(r828d_write_mask(dev, 0x08, init_imr_gain, 0x3f));
+			break;
+		case INIT_IMR_PHASE:
+			STEP(r828d_write_mask(dev, 0x09, init_imr_phase, 0x3f));
+			break;
+		case INIT_SLEEP:
+			STEP(r828d_sleep(dev, st->a));
+			break;
+		default:
+			for (n = 0; n < st->b; n++)
+				STEP(r828d_init_read(dev, st->a, &all_locked));
+			if (!all_locked) {
+				R828D_LOG(dev, R828D_LOG_ERR, "r828d: PLL did not lock during init\n");
+				ret = -ENOLCK;
+				goto out;
+			}
+			break;
+		}
+	}
+out:
+	/* 途中で止まったチップの状態は、選局に使えない。state_valid は、冒頭で false にしてあり、成功したときだけ true にする。 */
+	if (ret)
+		return ret;
+	dev->state_valid = true;
+	return 0;
+}
 
 int r828d_tune(struct r828d *dev, u32 freq_khz)
 {
@@ -342,19 +520,21 @@ int r828d_tune(struct r828d *dev, u32 freq_khz)
 	dev->has_lock = false;
 
 	/*
-	 * 前半: 公式は、選局のたびに、固定値と、現在のシャドウ値を書き直す。
-	 * 値を省略して書き込みを飛ばすと、公式と異なるレジスタの更新順序になるため、そのまま再現する。
+	 * 前半: 公式は、選局のたびに、レジスタを書き直す。初期化の直後 (チップが初期値の状態) と、選局を
+	 * 繰り返した後の状態の両方で、公式の書き込みと一致するよう、マスク書き込み (値の一部のビットだけ置き換える)
+	 * と、シャドウ値の書き戻しを使っている。値を省略して書き込みを飛ばすと、公式と異なる更新順序になるため、
+	 * そのまま再現する。
 	 */
-	STEP(r828d_write_reg(dev, 0x0b, 0x06));
-	STEP(r828d_write_reg(dev, 0x0a, 0xc9));
+	STEP(r828d_write_mask(dev, 0x0b, 0x00, 0x60));
+	STEP(r828d_write_mask(dev, 0x0a, 0x09, 0x0f));
 	STEP(r828d_write_reg(dev, 0x0b, 0x06));
 	STEP(r828d_write_reg(dev, 0x07, 0x75));
-	STEP(r828d_write_reg(dev, 0x06, 0x72));
-	STEP(r828d_write_reg(dev, 0x1e, 0x0e));
+	STEP(r828d_write_reg(dev, 0x06, dev->shadow[0x06]));
+	STEP(r828d_write_mask(dev, 0x1e, 0x00, 0x40));
 	STEP(r828d_write_reg(dev, 0x05, dev->shadow[0x05]));
 	STEP(r828d_write_reg(dev, 0x1f, 0xc0));
 	STEP(r828d_write_reg(dev, 0x0f, 0x78));
-	STEP(r828d_write_reg(dev, 0x19, dev->shadow[0x19]));
+	STEP(r828d_write_mask(dev, 0x19, 0x20, 0x20));
 	STEP(r828d_write_reg(dev, 0x0c, 0xf1));
 	STEP(r828d_write_reg(dev, 0x13, 0x0e));
 
@@ -398,15 +578,15 @@ int r828d_tune(struct r828d *dev, u32 freq_khz)
 	STEP(r828d_write(dev, 0x00, reg0_block, sizeof(reg0_block)));
 
 	/* 入力とゲイン (Linux の r820t_sysfreq_sel に相当)。Air と Cable1 の切り替えは周波数による。 */
-	STEP(r828d_write_reg(dev, 0x1d, 0xcd));
+	STEP(r828d_write_mask(dev, 0x1d, 0xe5, 0xc7));
 	STEP(r828d_write_reg(dev, 0x1c, 0x44));
 	STEP(r828d_write_reg(dev, 0x0d, 0x62));
 	STEP(r828d_write_reg(dev, 0x0e, 0x75));
 	STEP(r828d_write_reg(dev, 0x05, p.cable1 ? 0xe3 : 0x83));
-	STEP(r828d_write_reg(dev, 0x06, 0x72));
+	STEP(r828d_write_reg(dev, 0x06, dev->shadow[0x06]));
 	STEP(r828d_write_reg(dev, 0x11, 0x78));
 	STEP(r828d_write_reg(dev, 0x17, 0xb0));
-	STEP(r828d_write_reg(dev, 0x0a, 0xc9));
+	STEP(r828d_write_reg(dev, 0x0a, R828D_TUNE_REG0A));
 	STEP(r828d_write_reg(dev, 0x19, dev->shadow[0x19]));
 	STEP(r828d_write_reg(dev, 0x1d, 0xcd));
 	STEP(r828d_write_reg(dev, 0x1c, 0x40));

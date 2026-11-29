@@ -13,14 +13,25 @@
  * PLL の計算はそこから取った。公式ドライバーの内部コードは解析していない。
  * 値の出どころと確認できた範囲は docs/20261129_t2hybrid_design.md の「選局手順」を参照。
  *
- * この層が扱うのは選局 (周波数帯の設定、PLL、入力の選択) だけで、次は扱わない。
- *   - 初期化と校正 (フィルターと IMR の校正)。公式は、スキャン開始時に、読み出した値で次の動作を決める
- *     処理を行う。採取が 1 回分で、停止条件を推定できないため、実装していない (r828d_init は -ENOSYS)。
- *   - 受信強度の読み出し。
- * 初期化済みのシャドウレジスタは r828d_import_state で与える。
+ * この層が扱うのは、初期化と校正 (r828d_init) と、選局 (周波数帯の設定、PLL、入力の選択) で、
+ * 受信強度の読み出しは扱わない。
+ *
+ * 初期化と校正は、公式のスキャン開始時の列 (53 回の書き込みと 89 回の読み出し) を、そのまま再生する。
+ * 5 本の採取で、書き込みと読み出しの並びが同じで、違いは IMR の 2 レジスタだけだった。読み出した値は、
+ * 書き込みの列を変えなかったため、使わない (PLL のロック確認だけは、ロックしていなければ失敗にする)。
+ * 読み出した値で分岐する処理があっても、5 本の採取の範囲では現れなかったため、その動作は未確認。
+ * 初期化済みのチップの状態を、すでに持っている場合は、r828d_import_state で与えられる。
  */
 #ifndef R828D_H
 #define R828D_H
+
+/*
+ * 選局で書くレジスタ 0x0a の値。公式は 0xc9 を固定で書くが、低位 4 ビットが 9 は、ロックの閾値 (9 未満は
+ * ロックせず、0xa 以上は常にロック) の真上にあり、周波数と他の設定で外れることがある。
+ * 実機 (共通層の選局、93、369、441、749 MHz を各 30 回) で、0xc9 は 115/120、0xca は 120/120 だった。
+ * 公式の採取との差は、この 1 バイトだけ。
+ */
+#define R828D_TUNE_REG0A 0xca
 
 #ifdef __KERNEL__
 #include <linux/types.h>
@@ -32,10 +43,15 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#ifndef T2HYBRID_USERLAND_TYPES
+#define T2HYBRID_USERLAND_TYPES
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef int32_t s32;
 typedef uint64_t u64;
+typedef int64_t s64;
+#endif
 #endif
 
 /* シャドウレジスタは、レジスタ 0x05〜0x1f を保持する (0x00〜0x04 は読み出し専用の領域)。 */
@@ -61,6 +77,7 @@ enum r828d_read_kind {
 	R828D_READ_VCO_PROBE_4, /* PLL 設定の前、レジスタ 0 から 4 バイト。値は使わない。 */
 	R828D_READ_VCO_PROBE_1, /* 続けて 1 バイト。値は使わない。 */
 	R828D_READ_LOCK, /* PLL のロック確認、レジスタ 0 から 3 バイト。 */
+	R828D_READ_CAL, /* 校正の各段階の読み出し、レジスタ 0 から 2 バイト。値は使わない。 */
 };
 
 struct r828d_ops {
@@ -91,7 +108,11 @@ struct r828d {
 	/* r828d_import_state で状態を与えたか。与える前の選局は -ENXIO で断る。 */
 	bool state_valid;
 	u8 shadow[R828D_SHADOW_START + R828D_NUM_REGS];
-	/* IMR の保存値 (レジスタ 0x08 と 0x09 の下位 6 ビット)。校正の結果で、実行ごとに変わる。 */
+	/*
+	 * 次の選局で書く IMR の保存値 (レジスタ 0x08 と 0x09 の下位 6 ビット)。公式の採取では、周波数帯ごとに
+	 * 値が違い、実行ごとにも変わった (最初の選局は 5 本とも 0x23 と 0x21 だったが、同じ 369 MHz でも、別の選局では 0x22 と 0x21 のことがあった)。
+	 * 周波数帯と値の対応は確認できていないため、呼び出し側が、選局の前に r828d_set_imr で与える。
+	 */
 	u8 imr_gain;
 	u8 imr_phase;
 	/* 最後の選局が、PLL のロックを含めて、最後まで成功したか。失敗した選局の後は false。 */
@@ -135,8 +156,16 @@ void r828d_set_deadline(struct r828d *dev, u64 deadline_ms);
 int r828d_import_state(struct r828d *dev, const u8 shadow[R828D_NUM_REGS], u8 imr_gain,
 		       u8 imr_phase);
 
-/* 初期化と校正。未実装のため、常に -ENOSYS を返す (成功扱いにしない)。 */
-int r828d_init(struct r828d *dev);
+/* 選局で書く IMR の保存値 (下位 6 ビット) を与える。 */
+int r828d_set_imr(struct r828d *dev, u8 imr_gain, u8 imr_phase);
+
+/*
+ * 初期化と校正。公式のスキャン開始時の列を再生し、終わると、選局できる状態になる (約 0.25 秒かかる)。
+ * init_imr_gain と init_imr_phase は、初期化の途中で書く IMR の値 (下位 6 ビット)。公式の採取では、実行ごとに
+ * 違う値だった (0x22/0x00、0x23/0x21、0x22/0x20、0x22/0x00、0x21/0x00)。
+ * 初期化の途中の PLL がロックしないときは -ENOLCK。状態は、成功するまで与えられない (失敗後の選局は -ENXIO)。
+ */
+int r828d_init(struct r828d *dev, u8 init_imr_gain, u8 init_imr_phase);
 
 /* freq_khz (RF の中心周波数) に対する、周波数に依存する値を求める。範囲外は -ERANGE。 */
 int r828d_plan(u32 freq_khz, struct r828d_plan *plan);
