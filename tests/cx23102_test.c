@@ -498,8 +498,62 @@ static void test_init_defaults(void)
 	CHECK(m.last_timeout_ms == CX23102_DEFAULT_TIMEOUT_MS);
 }
 
+/* TS の転送の定数は、採取の値 (公式の ISO 転送は 32 パケット、22,784 バイト) と一致する。 */
+static void test_ts_constants(void)
+{
+	CHECK(CX23102_TS_INTERFACE == 2 && CX23102_TS_ENDPOINT == 0x81);
+	CHECK(CX23102_TS_ALT_OFFICIAL == 4 && CX23102_TS_ALT_LINUX == 5);
+	CHECK(CX23102_TS_ISO_PACKET_SIZE == 712 && CX23102_TS_ISO_PACKETS_PER_URB == 32);
+	CHECK(CX23102_TS_ISO_URB_SIZE == 22784);
+	CHECK(CX23102_TS_URBS_IN_FLIGHT == 4);
+}
+
+/* ストリーム開始の 5 件が、公式の採取と一致する。0x18 の他のビットは保つ。 */
+static void test_ts_start(void)
+{
+	static const struct xfer official[] = {
+		{ 0x40, 0x0c, 0x000f, 0x0004, 4, { 0x01, 0x01, 0x00, 0x00 } },
+		{ 0x40, 0x0c, 0x000f, 0x0008, 4, { 0x10, 0x00, 0x00, 0x00 } },
+		{ 0x40, 0x0c, 0x000f, 0x000c, 4, { 0xbc, 0x00, 0xbc, 0x00 } },
+		{ 0xc0, 0x0d, 0x000f, 0x0018, 4, { 0x00, 0x00, 0x00, 0x04 } },
+		{ 0x40, 0x0c, 0x000f, 0x0018, 4, { 0x01, 0x00, 0x00, 0x04 } },
+	};
+	struct mock m;
+	struct cx23102 dev;
+	unsigned int k;
+
+	setup(&m, &dev, &ops_no_clock);
+	m.expect = official;
+	m.expect_count = 5;
+	CHECK(cx23102_ts_start(&dev) == 0);
+	CHECK(m.calls == 5 && m.mismatches == 0);
+	/* 0x18 の他のビットを保つ */
+	setup(&m, &dev, &ops_no_clock);
+	m.reply[0] = 0x80;
+	m.reply[3] = 0x04;
+	CHECK(cx23102_ts_start(&dev) == 0);
+	CHECK(m.calls == 5 && m.log[4].data[0] == 0x81 && m.log[4].data[3] == 0x04);
+	/* どの転送で失敗しても、そこで中断する */
+	for (k = 0; k < 5; k++) {
+		setup(&m, &dev, &ops_no_clock);
+		m.fail_at = (int)k;
+		m.fail_ret = -EPIPE;
+		CHECK(cx23102_ts_start(&dev) == -EPIPE);
+		CHECK(m.calls == k + 1);
+	}
+	/* 切断は、以後を転送せずに断る */
+	setup(&m, &dev, &ops_no_clock);
+	m.fail_at = 3;
+	m.fail_ret = -ENODEV;
+	CHECK(cx23102_ts_start(&dev) == -ENODEV && !dev.available);
+	CHECK(cx23102_ts_start(&dev) == -ENODEV && m.calls == 4);
+	CHECK(cx23102_ts_start(NULL) == -EINVAL);
+}
+
 int main(void)
 {
+	test_ts_constants();
+	test_ts_start();
 	test_official_cold_sequence();
 	test_official_warm_sequence();
 	test_failure_aborts_sequence();

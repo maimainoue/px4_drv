@@ -319,6 +319,29 @@ static int cx23102_digital_prepare_steps(struct cx23102 *dev, bool cold)
 	return cx23102_select_demod_port(dev);
 }
 
+int cx23102_ts_start(struct cx23102 *dev)
+{
+	u32 v;
+	int ret;
+
+	if (!dev)
+		return -EINVAL;
+	ret = cx23102_reg_write(dev, CX23102_REG_TS_CTRL0, 0x00000101);
+	if (ret)
+		return ret;
+	ret = cx23102_reg_write(dev, CX23102_REG_TS_CTRL1, 0x00000010);
+	if (ret)
+		return ret;
+	ret = cx23102_reg_write(dev, CX23102_REG_TS_CTRL2, 0x00bc00bc);
+	if (ret)
+		return ret;
+	/* 公式は 0x18 を読み、他のビットを保ったまま、ビット 0 だけ立てて書く。 */
+	ret = cx23102_reg_read(dev, CX23102_REG_TS_ENABLE, &v);
+	if (ret)
+		return ret;
+	return cx23102_reg_write(dev, CX23102_REG_TS_ENABLE, v | CX23102_TS_ENABLE_BIT);
+}
+
 int cx23102_digital_prepare(struct cx23102 *dev, bool cold)
 {
 	int ret;

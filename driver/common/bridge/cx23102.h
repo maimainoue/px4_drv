@@ -10,7 +10,7 @@
  * 公式ドライバーの内部コードは解析していない。
  *
  * この層が扱うのは制御転送 (レジスタ、GPIO、I2C) と、デジタル受信のための電源と GPIO の順序だけで、
- * 復調器 (MN88473)、チューナー (R828D)、TS の bulk 受信は扱わない。
+ * 復調器 (MN88473)、チューナー (R828D)、TS の isochronous 受信は扱わない (TS の転送の定数だけを持つ)。
  */
 #ifndef CX23102_H
 #define CX23102_H
@@ -25,10 +25,15 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#ifndef T2HYBRID_USERLAND_TYPES
+#define T2HYBRID_USERLAND_TYPES
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef int32_t s32;
 typedef uint64_t u64;
+typedef int64_t s64;
+#endif
 #endif
 
 #define CX23102_USB_VENDOR 0x15f4
@@ -65,11 +70,29 @@ typedef uint64_t u64;
 /* スキャン開始時だけに現れる値 */
 #define CX23102_GPIO_VAL_COLD 0x08
 
+/*
+ * TS の転送。インターフェース 2 の isochronous エンドポイント 0x81 から、188 バイトの TS が届く
+ * (公式と Linux 標準の採取による。docs/20261129_t2hybrid_design.md の「TS の転送」を参照)。
+ * 代替設定 4 は 1 マイクロフレームに最大 712 バイト、5 は 712 バイトを 2 回まで。公式は 4、Linux 標準は 5 を使う。
+ * 1 回の転送は 32 パケット (4 ミリ秒)。同時に出す転送の数は、採取では 4 本だった。
+ */
+#define CX23102_TS_INTERFACE 2
+#define CX23102_TS_ENDPOINT 0x81
+#define CX23102_TS_ALT_OFFICIAL 4
+#define CX23102_TS_ALT_LINUX 5
+#define CX23102_TS_ISO_PACKET_SIZE 712
+#define CX23102_TS_ISO_PACKETS_PER_URB 32
+#define CX23102_TS_ISO_URB_SIZE (CX23102_TS_ISO_PACKET_SIZE * CX23102_TS_ISO_PACKETS_PER_URB)
+#define CX23102_TS_URBS_IN_FLIGHT 4
+
 #define CX23102_I2C_MASTER_MAX 2
 /* 採取で確認した最大は、書き込みが 16 バイト、読み出しが 4 バイト。 */
 #define CX23102_I2C_MAX_LEN 16
 #define CX23102_I2C_SUBADDR_MAX_LEN 2
-/* wValue の bit 8:4。公式は 1、Linux 標準の cx231xx は 2 を使う。意味は未確認で、値だけを再現する。 */
+/*
+ * wValue の bit 8:4。I2C の周期の指定と見られる (調査メモの実験で、2 が 100 kHz、1 が 400 kHz として扱われた)。
+ * 公式は 1、Linux 標準の cx231xx は 2 を使う。ロック率への効果は確定していないため、公式の値を既定にする。
+ */
 #define CX23102_I2C_SPEED_OFFICIAL 1
 #define CX23102_I2C_SPEED_MAX 0x1f
 
@@ -158,6 +181,22 @@ int cx23102_i2c_read(struct cx23102 *dev, u8 master, u8 addr, u8 sub_len, u16 su
  * 途中で失敗したときは、その時点で中断して負の errno を返し、準備が完了していない状態に戻す。
  */
 int cx23102_digital_prepare(struct cx23102 *dev, bool cold);
+
+/*
+ * TS のストリーム開始のレジスタ設定 (公式の採取 4 本で同一): 0x04 = 0x00000101、0x08 = 0x00000010、
+ * 0x0c = 0x00bc00bc を書き、0x18 を読んでビット 0 を立てて書く。
+ * 呼び出し側は、この関数の前に、インターフェース 2 の代替設定を CX23102_TS_ALT_OFFICIAL にする
+ * (OS の API で行う。制御転送で直接 SET_INTERFACE を送ると、OS が持つ代替設定の記録と食い違う)。
+ * 停止は、代替設定を 0 へ戻す (Linux 標準の cx231xx と同じ。公式の停止の列は採取が無く、未確認)。
+ * 実機で、代替設定の切り替えだけでも TS は届いたが (カーネルが機器を準備した後)、
+ * 冷えた状態では確認していないため、公式の設定を省かない。
+ */
+#define CX23102_REG_TS_CTRL0 0x04
+#define CX23102_REG_TS_CTRL1 0x08
+#define CX23102_REG_TS_CTRL2 0x0c
+#define CX23102_REG_TS_ENABLE 0x18
+#define CX23102_TS_ENABLE_BIT 0x00000001
+int cx23102_ts_start(struct cx23102 *dev);
 
 /* 復調器 (0x18、0x1a、0x1c) のアクセスへ切り替える。PWR_CTL_EN を 0x15e にする。 */
 int cx23102_select_demod_port(struct cx23102 *dev);
