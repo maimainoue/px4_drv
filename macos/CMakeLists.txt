@@ -407,6 +407,13 @@ if(BUILD_TESTING)
     target_include_directories(hz2w_core_test PRIVATE "${DRIVER_DIR}/common/hz2w")
     add_test(NAME hz2w_core_test COMMAND hz2w_core_test)
 
+    # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
+    add_executable(cx23102_test
+        "${REPO_ROOT}/tests/cx23102_test.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c")
+    target_include_directories(cx23102_test PRIVATE "${DRIVER_DIR}/common/bridge")
+    add_test(NAME cx23102_test COMMAND cx23102_test)
+
     # QRS-UT100B の共通層 (模擬機材) の自動試験。
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
