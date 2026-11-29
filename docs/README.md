@@ -10,6 +10,7 @@
 
 | 文書 | 内容 |
 |---|---|
+| [t2hybrid.md](t2hybrid.md) | Astrometa T2hybrid (`15f4:0135`) のファームウェア、cx231xx との共存、ISDB-C の実機確認 (Linux) |
 | [t230c.md](t230c.md) | MyGica T230C2 (`0572:C68A`) のファームウェア、設定、ISDB-C / J.83B の制限、実機確認 |
 | [t230c_linux_reference.md](t230c_linux_reference.md) | Linux 公開ドライバーから読み取った T230C の制御手順と方式の制限 |
 | [t230c_requirements.md](t230c_requirements.md) | T230C 対応を始める時点の要件 (2026-10-30) |
