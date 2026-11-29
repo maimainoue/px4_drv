@@ -30,12 +30,15 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#ifndef T2HYBRID_USERLAND_TYPES
+#define T2HYBRID_USERLAND_TYPES
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int32_t s32;
 typedef uint64_t u64;
 typedef int64_t s64;
+#endif
 #endif
 
 #define MN88473_BANK_0 0 /* I2C アドレス 0x18 */
@@ -63,6 +66,26 @@ typedef int64_t s64;
  */
 #define MN88473_CFG_OFFICIAL_BANK2_13_19 0x01
 #define MN88473_CFG_OFFICIAL_BANK1_C6 0x02
+
+/*
+ * 定期処理 (ポーリング) の周期。公式は、選局の後、約 0.93 秒ごとに、復調器へ 1 周期分の操作を行う
+ * (採取 6 本、283 周期の中央値)。周期の管理 (タイマー) は、ホスト側の役目で、この層は 1 周期分の操作だけを行う。
+ */
+#define MN88473_POLL_PERIOD_MS 930
+
+/* 定期処理の結果 */
+struct mn88473_poll {
+	/* ロックしているか。周期の最後の 0x85 と 0x89 による (Linux の mn88473_read_lock と同じ判定)。 */
+	bool locked;
+	/* 周期の最後に読んだ bank 1 のレジスタ 0x83 (ロック中は 0x80 か 0x81) */
+	u8 status83;
+	/* C/N (0.001 dB 単位)。signal か noise が 0 のときは 0。 */
+	s32 cnr_mdb;
+	/* AGC (bank 2 のレジスタ 0x86 と 0x87) */
+	u8 agc86, agc87;
+	/* bank 0 のレジスタ 0x92〜0x96 (BER の計数。単位は未確認) */
+	u8 ber[5];
+};
 
 struct mn88473_ops {
 	/* bank のレジスタ reg から len バイトを書く。戻り値は 0 か -errno。 */
@@ -119,6 +142,17 @@ int mn88473_read_cnr(struct mn88473 *dev, s32 *cnr_mdb);
 
 /* AGC の値 (bank 2 のレジスタ 0x86 と 0x87)。ロックの収束の診断に使う。 */
 int mn88473_read_agc(struct mn88473 *dev, u8 *reg86, u8 *reg87);
+
+/*
+ * 定期処理の 1 周期分。公式の採取と同じ順序で、次を行う (読み出し 18 回、書き込み 3 回)。
+ *   bank 1 の 0x85、0x89 を読む / bank 2 の 0x7b へ 0x01 を書く / bank 2 の 0x86、0x87 を読む /
+ *   bank 1 の 0xa1〜0xa4 を読む / bank 0 の 0x5b と 0x60 を、それぞれ読んで、読んだ値をそのまま書き戻す /
+ *   bank 0 の 0x92〜0x96 を読む / bank 1 の 0x83、0x85、0x89 を読む。
+ * 公式の再現の実験 (調査メモ) で、ポーリングを外してもロックの成立は変わらなかったため、この処理は、
+ * ロックの成立には必須でなく、状態 (ロック、C/N、AGC) の取得用。ロックの維持に効くかは未確認。
+ * 復調器のポートが選ばれている状態 (選局の後) で呼ぶ。選局の途中では呼ばない。
+ */
+int mn88473_poll(struct mn88473 *dev, struct mn88473_poll *out);
 
 /* signal と noise から C/N を求める (試験と診断のため公開する)。 */
 s32 mn88473_cnr_mdb(u16 signal, u16 noise);

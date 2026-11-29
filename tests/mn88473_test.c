@@ -98,6 +98,92 @@ static const struct op official_config[] = {
 };
 
 
+/* 公式の定期処理 1 周期 (21 操作) の採取 3 周期。ロック中が 2 周期、不ロックが 1 周期。 */
+struct poll_vec {
+	const char *label;
+	const struct op *ops;
+	bool locked;
+	u8 status83;
+	s32 cnr_mdb;
+	u8 agc86, agc87;
+	u8 ber[5];
+};
+
+static const struct op poll_ops_0[] = {
+	{ 1, 0x85, true, 0x9f },
+	{ 1, 0x89, true, 0x03 },
+	{ 2, 0x7b, false, 0x01 },
+	{ 2, 0x86, true, 0x89 },
+	{ 2, 0x87, true, 0x40 },
+	{ 1, 0xa1, true, 0x1a },
+	{ 1, 0xa2, true, 0x77 },
+	{ 1, 0xa3, true, 0x00 },
+	{ 1, 0xa4, true, 0x37 },
+	{ 0, 0x5b, true, 0x59 },
+	{ 0, 0x5b, false, 0x59 },
+	{ 0, 0x60, true, 0x05 },
+	{ 0, 0x60, false, 0x05 },
+	{ 0, 0x92, true, 0x00 },
+	{ 0, 0x93, true, 0x00 },
+	{ 0, 0x94, true, 0x00 },
+	{ 0, 0x95, true, 0x3a },
+	{ 0, 0x96, true, 0x5b },
+	{ 1, 0x83, true, 0x80 },
+	{ 1, 0x85, true, 0x9f },
+	{ 1, 0x89, true, 0x03 },
+};
+static const struct op poll_ops_1[] = {
+	{ 1, 0x85, true, 0x1d },
+	{ 1, 0x89, true, 0x06 },
+	{ 2, 0x7b, false, 0x01 },
+	{ 2, 0x86, true, 0xd7 },
+	{ 2, 0x87, true, 0x80 },
+	{ 1, 0xa1, true, 0x7f },
+	{ 1, 0xa2, true, 0xff },
+	{ 1, 0xa3, true, 0x7f },
+	{ 1, 0xa4, true, 0xff },
+	{ 0, 0x5b, true, 0x59 },
+	{ 0, 0x5b, false, 0x59 },
+	{ 0, 0x60, true, 0x05 },
+	{ 0, 0x60, false, 0x05 },
+	{ 0, 0x92, true, 0xff },
+	{ 0, 0x93, true, 0xff },
+	{ 0, 0x94, true, 0xff },
+	{ 0, 0x95, true, 0x00 },
+	{ 0, 0x96, true, 0x00 },
+	{ 1, 0x83, true, 0x01 },
+	{ 1, 0x85, true, 0x14 },
+	{ 1, 0x89, true, 0x06 },
+};
+static const struct op poll_ops_2[] = {
+	{ 1, 0x85, true, 0x9f },
+	{ 1, 0x89, true, 0x03 },
+	{ 2, 0x7b, false, 0x01 },
+	{ 2, 0x86, true, 0x77 },
+	{ 2, 0x87, true, 0x00 },
+	{ 1, 0xa1, true, 0x1a },
+	{ 1, 0xa2, true, 0x78 },
+	{ 1, 0xa3, true, 0x00 },
+	{ 1, 0xa4, true, 0x2f },
+	{ 0, 0x5b, true, 0x59 },
+	{ 0, 0x5b, false, 0x59 },
+	{ 0, 0x60, true, 0x05 },
+	{ 0, 0x60, false, 0x05 },
+	{ 0, 0x92, true, 0x01 },
+	{ 0, 0x93, true, 0x3b },
+	{ 0, 0x94, true, 0x83 },
+	{ 0, 0x95, true, 0x38 },
+	{ 0, 0x96, true, 0x7a },
+	{ 1, 0x83, true, 0x80 },
+	{ 1, 0x85, true, 0x9f },
+	{ 1, 0x89, true, 0x03 },
+};
+static const struct poll_vec poll_vecs[] = {
+	{ "win_369", poll_ops_0, true, 0x80, 29936, 0x89, 0x40, { 0x00, 0x00, 0x00, 0x3a, 0x5b } },
+	{ "win_93", poll_ops_1, false, 0x01, 9031, 0xd7, 0x80, { 0xff, 0xff, 0xff, 0x00, 0x00 } },
+	{ "win_uhf2", poll_ops_2, true, 0x80, 30620, 0x77, 0x00, { 0x01, 0x3b, 0x83, 0x38, 0x7a } },
+};
+
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define LOG_MAX 4096
 
@@ -550,6 +636,110 @@ static void test_default_firmware_chunk(void)
 	CHECK(dev.fw_chunk == 15);
 }
 
+
+/* 定期処理 1 周期が、公式の採取の操作の順序と値、結果の解釈 (ロック、C/N、AGC、BER の計数) と一致する。 */
+static void test_poll_replays_official(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(poll_vecs) / sizeof(poll_vecs[0]); i++) {
+		struct mock m;
+		struct mn88473 dev;
+		struct mn88473_poll r;
+		s32 d;
+
+		setup(&m, &dev);
+		make_active(&m, &dev);
+		memset(&r, 0, sizeof(r));
+		m.expect = poll_vecs[i].ops;
+		m.expect_count = 21;
+		CHECK(mn88473_poll(&dev, &r) == 0);
+		CHECK(m.mismatches == 0 && m.pos == 21 && m.calls == 21);
+		/* 1 レジスタずつの書き込みと読み出し (一括の書き込みはない) */
+		CHECK(m.multi_byte_writes == 0);
+		CHECK(r.locked == poll_vecs[i].locked);
+		CHECK(r.status83 == poll_vecs[i].status83);
+		d = r.cnr_mdb - poll_vecs[i].cnr_mdb;
+		CHECK(d >= -3 && d <= 3);
+		CHECK(r.agc86 == poll_vecs[i].agc86 && r.agc87 == poll_vecs[i].agc87);
+		CHECK(!memcmp(r.ber, poll_vecs[i].ber, sizeof(r.ber)));
+	}
+	CHECK(MN88473_POLL_PERIOD_MS == 930);
+}
+
+/* 0x5b と 0x60 は、読んだ値をそのまま書き戻す (採取では常に同じ値だが、定数を書くのではない)。 */
+static void test_poll_writes_back_read_values(void)
+{
+	struct mock m;
+	struct mn88473 dev;
+	struct mn88473_poll r;
+	unsigned int i, found5b = 0, found60 = 0, found7b = 0;
+
+	setup(&m, &dev);
+	make_active(&m, &dev);
+	m.regs[0][0x5b] = 0x77;
+	m.regs[0][0x60] = 0x11;
+	CHECK(mn88473_poll(&dev, &r) == 0);
+	for (i = 0; i < m.calls; i++) {
+		if (m.log[i].is_read)
+			continue;
+		if (m.log[i].bank == 0 && m.log[i].reg == 0x5b) {
+			CHECK(m.log[i].first == 0x77);
+			found5b++;
+		}
+		if (m.log[i].bank == 0 && m.log[i].reg == 0x60) {
+			CHECK(m.log[i].first == 0x11);
+			found60++;
+		}
+		if (m.log[i].bank == 2 && m.log[i].reg == 0x7b) {
+			CHECK(m.log[i].first == 0x01);
+			found7b++;
+		}
+	}
+	CHECK(found5b == 1 && found60 == 1 && found7b == 1);
+}
+
+/* 定期処理のどの操作で失敗しても、そこで中断し、次へ進まない。 */
+static void test_poll_failure_aborts(void)
+{
+	unsigned int k;
+
+	for (k = 0; k < 21; k++) {
+		struct mock m;
+		struct mn88473 dev;
+		struct mn88473_poll r;
+
+		setup(&m, &dev);
+		make_active(&m, &dev);
+		m.fail_at = (int)k;
+		m.fail_ret = -EPIPE;
+		CHECK(mn88473_poll(&dev, &r) == -EPIPE);
+		CHECK(m.calls == k + 1);
+		CHECK(dev.available && dev.active);
+	}
+}
+
+static void test_poll_disconnect_and_state(void)
+{
+	struct mock m;
+	struct mn88473 dev;
+	struct mn88473_poll r;
+	unsigned int calls;
+
+	setup(&m, &dev);
+	CHECK(mn88473_poll(&dev, &r) == -ENXIO);
+	CHECK(mn88473_poll(&dev, NULL) == -EINVAL);
+	CHECK(m.calls == 0);
+	make_active(&m, &dev);
+	m.fail_at = 7;
+	m.fail_ret = -ENODEV;
+	CHECK(mn88473_poll(&dev, &r) == -ENODEV);
+	CHECK(!dev.available && !dev.active);
+	calls = m.calls;
+	CHECK(mn88473_poll(&dev, &r) == -ENODEV);
+	CHECK(m.calls == calls);
+}
+
 /* IF レジスタの値は、IF 5.07 MHz とクロック 25 MHz からの計算と一致する。 */
 static void test_if_register(void)
 {
@@ -577,6 +767,10 @@ int main(void)
 	test_agc();
 	test_requires_active();
 	test_if_register();
+	test_poll_replays_official();
+	test_poll_writes_back_read_values();
+	test_poll_failure_aborts();
+	test_poll_disconnect_and_state();
 	test_default_firmware_chunk();
 	printf("mn88473_test: %d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;

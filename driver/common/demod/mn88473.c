@@ -310,6 +310,80 @@ int mn88473_read_cnr(struct mn88473 *dev, s32 *cnr_mdb)
 	return 0;
 }
 
+int mn88473_poll(struct mn88473 *dev, struct mn88473_poll *out)
+{
+	static const u8 ber_regs[5] = { 0x92, 0x93, 0x94, 0x95, 0x96 };
+	u8 v, sig_hi, sig_lo, noi_hi, noi_lo;
+	u8 s85, s89;
+	unsigned int i;
+	int ret;
+
+	if (!dev || !out)
+		return -EINVAL;
+	if (!dev->active)
+		return dev->available ? -ENXIO : -ENODEV;
+
+	/* 公式は、周期の先頭で bank 1 の 0x85 と 0x89 を読むが、値は、後ろで読み直した値を使うため、捨てる。 */
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0x85, &v);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0x89, &v);
+	if (ret)
+		return ret;
+	ret = mn88473_write_reg(dev, MN88473_BANK_2, 0x7b, 0x01);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_2, 0x86, &out->agc86);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_2, 0x87, &out->agc87);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0xa1, &sig_hi);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0xa2, &sig_lo);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0xa3, &noi_hi);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0xa4, &noi_lo);
+	if (ret)
+		return ret;
+	out->cnr_mdb = mn88473_cnr_mdb((u16)((sig_hi << 8) | sig_lo), (u16)((noi_hi << 8) | noi_lo));
+
+	/* 読んだ値をそのまま書き戻す。採取では、283 周期とも、0x5b は 0x59、0x60 は 0x05 だった。 */
+	ret = mn88473_read_reg(dev, MN88473_BANK_0, 0x5b, &v);
+	if (ret)
+		return ret;
+	ret = mn88473_write_reg(dev, MN88473_BANK_0, 0x5b, v);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_0, 0x60, &v);
+	if (ret)
+		return ret;
+	ret = mn88473_write_reg(dev, MN88473_BANK_0, 0x60, v);
+	if (ret)
+		return ret;
+	for (i = 0; i < sizeof(ber_regs); i++) {
+		ret = mn88473_read_reg(dev, MN88473_BANK_0, ber_regs[i], &out->ber[i]);
+		if (ret)
+			return ret;
+	}
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0x83, &out->status83);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0x85, &s85);
+	if (ret)
+		return ret;
+	ret = mn88473_read_reg(dev, MN88473_BANK_1, 0x89, &s89);
+	if (ret)
+		return ret;
+	out->locked = !(s85 & 0x40) && (s89 & 0x01);
+	return 0;
+}
+
 int mn88473_read_agc(struct mn88473 *dev, u8 *reg86, u8 *reg87)
 {
 	int ret;
