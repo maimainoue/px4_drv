@@ -426,6 +426,18 @@ if(BUILD_TESTING)
     target_include_directories(mn88473_test PRIVATE "${DRIVER_DIR}/common/demod")
     add_test(NAME mn88473_test COMMAND mn88473_test)
 
+    # T2hybrid の接続層 (ブリッジ、チューナー、復調器をつなぐ。模擬機材) の自動試験。
+    add_executable(t2hybrid_core_test
+        "${REPO_ROOT}/tests/t2hybrid_core_test.c"
+        "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(t2hybrid_core_test PRIVATE
+        "${DRIVER_DIR}/common/t2hybrid" "${DRIVER_DIR}/common/bridge"
+        "${DRIVER_DIR}/common/tuner" "${DRIVER_DIR}/common/demod")
+    add_test(NAME t2hybrid_core_test COMMAND t2hybrid_core_test)
+
     # QRS-UT100B の共通層 (模擬機材) の自動試験。
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
