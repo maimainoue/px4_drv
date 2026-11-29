@@ -1,6 +1,6 @@
 # Astrometa T2hybrid の利用
 
-対象は USB `15f4:0135` の Astrometa T2hybrid (CX23102、MN88473、R828D) です。ISDB-C だけを受信します。J.83 Annex B と地上波 (DVB-T/T2) は対象外です。設計と調査の経緯は [設計メモ](20261129_t2hybrid_design.md) と [調査メモ](20261129_t2hybrid_isdbc_investigation.md) を参照してください。実機の確認は Linux だけで、Windows と macOS は未実装です。
+対象は USB `15f4:0135` の Astrometa T2hybrid (CX23102、MN88473、R828D) です。ISDB-C だけを受信します。J.83 Annex B と地上波 (DVB-T/T2) は対象外です。設計と調査の経緯は [設計メモ](20261129_t2hybrid_design.md) と [調査メモ](20261129_t2hybrid_isdbc_investigation.md) を参照してください。実機の確認は Linux だけです。Windows は、WinUSB の転送のコードを実装し、ビルドは通りますが、INF の署名が無く、実機で未確認です。macOS は、同じソースですが、未確認です。
 
 ## ファームウェア
 
@@ -54,7 +54,7 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **カーネルのドライバーとの切り分け:** 同じ機器を、カーネルの `px4_drv` (`px4_usb`) と同時に使えません。ホストを起動する前に、`px4_drv` を外します (`rmmod px4_drv`)。標準の `cx231xx` が bind している場合は、上の手順で外します。ホストは、インターフェース 2 だけを libusb で取ります。
 - **チャンネル:** `px4rec C <13〜63> --freq-khz <kHz>` で、ISDB-C の中心周波数を指定します。物理チャンネル番号が 63 を超える UHF の波も、`C 63` に `--freq-khz` で周波数を渡して選局できます。
 - **macOS:** 同じソースですが、macOS の実機は無く、ビルドも確認していません。
-- **Windows:** WinUSB の isochronous 転送 (`WinUsb_ReadIsochPipeAsap`) と INF が未実装のため、Windows 版では機種が作られません (`DriverHost_PX4.ini` には、機種の一致を検査する `device_parity_test` のため、定義だけを置いています)。
+- **Windows:** WinUSB の isochronous 転送 (`WinUsb_RegisterIsochBuffer` と `WinUsb_ReadIsochPipeAsap`) を実装し、`DriverHost_PX4` の x64 と x86 のビルドは通りますが、**実機で動かしていません**。INF は、署名とカタログを用意できていないため、下書き (`winusb/pkg/inf-draft/Astrometa-T2hybrid.inf`) の段階で、`pkg/inf` には置いていません。このため、Windows で T2hybrid は使えません。
 
 ## 実機で確認した範囲 (Linux)
 
@@ -73,4 +73,5 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **仮想マシン以外の環境:** 検証は、仮想マシン上で USB パススルーしたものだけです。ISO の URB を取り消すとき、仮想マシンの xHCI が `ERROR Transfer event TRB DMA ptr not part of current TD` を出します。標準の `cx231xx` でも出ており、このドライバー固有の問題ではありませんが、実機への直結では確認していません。
 - **条件:** 64QAM の ISDB-C、スクランブル番組の復号、30 分を超える受信、複数台の同時使用、定期処理 (公式の約 0.93 秒周期の状態取得) の受信中の実行。
 - **カード:** 内蔵カードリーダーはありません。
-- **Windows と macOS:** 未実装です。
+- **Windows:** コードはビルドできますが、INF の署名とカタログが無く、実機で未確認です。
+- **macOS:** 同じソースですが、macOS の実機とビルドは確認していません。

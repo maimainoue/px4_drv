@@ -13,8 +13,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 #include <libusb.h>
 #include <exe_path.h>
+#elif defined(_WIN32) || defined(_WIN64)
+#include <windows.h>
+#endif
 
 #include "msg.h"
 #include "util.hpp"
@@ -50,10 +54,17 @@ namespace {
 		if (path.is_absolute()) {
 			candidates.push_back(path);
 		} else {
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 			char exe_path[4096];
 			if (px4::GetExecutablePath(exe_path, sizeof(exe_path)))
 				candidates.push_back(std::filesystem::path(exe_path).parent_path() / path);
 			candidates.push_back(std::filesystem::path("/lib/firmware") / path);
+#else
+			wchar_t exe_path[32768];
+			const DWORD exe_len = GetModuleFileNameW(nullptr, exe_path, 32768);
+			if (exe_len && exe_len < 32768)
+				candidates.push_back(std::filesystem::path(exe_path).parent_path() / path);
+#endif
 			candidates.push_back(path);
 		}
 		for (const auto &candidate : candidates) {
@@ -137,6 +148,7 @@ int T2hybridDevice::Control(u8 request_type, u8 request, u16 value, u16 index, v
 		return -ENODEV;
 	if (length && !buffer)
 		return -EINVAL;
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 	const int ret = libusb_control_transfer(usb_dev_.handle, request_type, request, value, index,
 						static_cast<unsigned char *>(buffer), length, timeout_ms);
 	if (ret < 0) {
@@ -149,6 +161,66 @@ int T2hybridDevice::Control(u8 request_type, u8 request, u16 value, u16 index, v
 		return -EIO;
 	}
 	return ret;
+#else
+	/* 複合デバイスのうち、WinUSB が割り当てられたインターフェースのハンドルで、機器宛ての制御転送を送る。 */
+	if (!control_event_ || !ResetEvent(control_event_))
+		return -EIO;
+	WINUSB_SETUP_PACKET setup = {};
+	setup.RequestType = request_type;
+	setup.Request = request;
+	setup.Value = value;
+	setup.Index = index;
+	setup.Length = length;
+	ULONG transferred = 0;
+	OVERLAPPED overlapped = {};
+	overlapped.hEvent = control_event_;
+	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup, static_cast<PUCHAR>(buffer), length, &transferred,
+				    &overlapped)) {
+		DWORD error = GetLastError();
+		if (error == ERROR_IO_PENDING) {
+			const DWORD wait = WaitForSingleObject(overlapped.hEvent, timeout_ms);
+			if (wait == WAIT_TIMEOUT) {
+				/* 転送を取り消し、完了するまで OVERLAPPED を保持する。 */
+				CancelIoEx(usb_dev_.dev, &overlapped);
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -ETIMEDOUT;
+			}
+			if (wait != WAIT_OBJECT_0) {
+				CancelIoEx(usb_dev_.dev, &overlapped);
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -EIO;
+			}
+			error = GetOverlappedResult(usb_dev_.dev, &overlapped, &transferred, FALSE) ? ERROR_SUCCESS
+												   : GetLastError();
+		}
+		if (error == ERROR_SUCCESS)
+			return static_cast<int>(transferred);
+		if (error == ERROR_SEM_TIMEOUT)
+			return -ETIMEDOUT;
+		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_GEN_FAILURE || error == ERROR_NO_SUCH_DEVICE ||
+		    error == ERROR_FILE_NOT_FOUND)
+			return -ENODEV;
+		return -EIO;
+	}
+	return static_cast<int>(transferred);
+#endif
+}
+
+/* TS のインターフェースの代替設定を切り替える (Windows は、WinUSB が割り当てられたインターフェースのハンドルで行う)。 */
+int T2hybridDevice::SetAltSetting(int alt)
+{
+#if defined(__APPLE__) || defined(PX4_USERLAND)
+	const int ret = libusb_set_interface_alt_setting(usb_dev_.handle, CX23102_TS_INTERFACE, alt);
+	if (ret < 0)
+		return ret == LIBUSB_ERROR_NO_DEVICE ? -ENODEV : -EIO;
+	return 0;
+#else
+	if (!WinUsb_SetCurrentAlternateSetting(ts_interface_, static_cast<UCHAR>(alt))) {
+		const DWORD error = GetLastError();
+		return (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE) ? -ENODEV : -EIO;
+	}
+	return 0;
+#endif
 }
 
 int T2hybridDevice::NoteResult(int ret)
@@ -183,6 +255,7 @@ int T2hybridDevice::Init()
 		return -ENOENT;
 	}
 
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 	/* インターフェース 2 (TS の isochronous エンドポイント) を取る。制御転送は、インターフェースに依らず、機器の全体で送れる。 */
 	libusb_set_auto_detach_kernel_driver(usb_dev_.handle, 1);
 	int usb_ret = libusb_claim_interface(usb_dev_.handle, CX23102_TS_INTERFACE);
@@ -191,7 +264,24 @@ int T2hybridDevice::Init()
 		return -EBUSY;
 	}
 	interface_claimed_ = true;
-	libusb_set_interface_alt_setting(usb_dev_.handle, CX23102_TS_INTERFACE, 0);
+#else
+	/*
+	 * Windows は、INF が複合デバイスの全体へ WinUSB を割り当てる (UT100B と同じ)。開いたハンドルはインターフェース 0
+	 * (リモコン) で、TS のインターフェース 2 は、関連インターフェースの 1 番 (インターフェース 1 が 0 番) から得る。
+	 * 制御転送は、機器宛てなので、開いたハンドルで送る。
+	 */
+	control_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	if (!control_event_)
+		return -EIO;
+	if (!WinUsb_GetAssociatedInterface(usb_dev_.winusb, CX23102_TS_INTERFACE - 1, &ts_interface_)) {
+		msg_err("T2hybrid: WinUsb_GetAssociatedInterface(%d) failed: %lu\n", CX23102_TS_INTERFACE - 1,
+			static_cast<unsigned long>(GetLastError()));
+		return -ENODEV;
+	}
+	stream_usb_dev_ = usb_dev_;
+	stream_usb_dev_.winusb = ts_interface_;
+#endif
+	SetAltSetting(0);
 
 	static const struct t2hybrid_ops ops = {
 		&T2hybridDevice::ControlCallback,
@@ -212,7 +302,12 @@ int T2hybridDevice::Init()
 
 	stream_bus_.dev = &dev_;
 	stream_bus_.type = ITEDTV_BUS_USB;
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 	stream_bus_.usb.dev = &usb_dev_;
+#else
+	/* isochronous の読み出しは、TS のインターフェース (関連インターフェース) のハンドルで行う。 */
+	stream_bus_.usb.dev = &stream_usb_dev_;
+#endif
 	stream_bus_.usb.ctrl_timeout = kControlTimeoutMs;
 	stream_bus_.usb.streaming.endpoint = CX23102_TS_ENDPOINT;
 	stream_bus_.usb.streaming.urb_num = max_urbs_;
@@ -270,10 +365,21 @@ void T2hybridDevice::Term()
 			itedtv_bus_term(&stream_bus_);
 			bus_initialized_ = false;
 		}
+#if defined(__APPLE__) || defined(PX4_USERLAND)
 		if (interface_claimed_) {
 			libusb_release_interface(usb_dev_.handle, CX23102_TS_INTERFACE);
 			interface_claimed_ = false;
 		}
+#else
+		if (ts_interface_) {
+			WinUsb_Free(ts_interface_);
+			ts_interface_ = nullptr;
+		}
+		if (control_event_) {
+			CloseHandle(control_event_);
+			control_event_ = nullptr;
+		}
+#endif
 		/* 受信機の破棄は、クライアントの Close() を待つため、機材のロックを解いてから行う。 */
 		receiver = std::move(receiver_);
 		buffer_.reset();
@@ -332,9 +438,9 @@ int T2hybridDevice::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
-	int usb_ret = libusb_set_interface_alt_setting(usb_dev_.handle, CX23102_TS_INTERFACE, CX23102_TS_ALT_OFFICIAL);
-	if (usb_ret < 0)
-		return usb_ret == LIBUSB_ERROR_NO_DEVICE ? NoteResult(-ENODEV) : -EIO;
+	int alt_ret = SetAltSetting(CX23102_TS_ALT_OFFICIAL);
+	if (alt_ret)
+		return NoteResult(alt_ret);
 	int ret = NoteResult(cx23102_ts_start(&core_.bridge));
 	if (!ret) {
 		t230c_ts_sync_reset(&sync_);
@@ -342,7 +448,7 @@ int T2hybridDevice::StartUsbStream()
 	}
 	if (ret) {
 		if (available_)
-			libusb_set_interface_alt_setting(usb_dev_.handle, CX23102_TS_INTERFACE, 0);
+			SetAltSetting(0);
 		return ret;
 	}
 	streaming_ = true;
@@ -358,9 +464,9 @@ int T2hybridDevice::StopUsbStream()
 	const bool was_streaming = streaming_;
 	streaming_ = false;
 	if (was_streaming && available_) {
-		const int usb_ret = libusb_set_interface_alt_setting(usb_dev_.handle, CX23102_TS_INTERFACE, 0);
-		if (usb_ret < 0 && !ret)
-			ret = usb_ret == LIBUSB_ERROR_NO_DEVICE ? NoteResult(-ENODEV) : -EIO;
+		const int alt_ret = SetAltSetting(0);
+		if (alt_ret && !ret)
+			ret = NoteResult(alt_ret);
 	}
 	t230c_ts_sync_reset(&sync_);
 	return ret;

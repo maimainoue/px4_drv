@@ -16,9 +16,7 @@
 #include "dt295_device.hpp"
 #include "hz2w_device.hpp"
 #include "ut100b_device.hpp"
-#if defined(__APPLE__) || defined(PX4_USERLAND)
 #include "t2hybrid_device.hpp"
-#endif
 
 namespace px4 {
 
@@ -114,13 +112,8 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 		/* 地上波 1 受信機と内蔵カード。warm (3275:7020) だけ。cold は HZ2W の定義が firmware を送る。 */
 		return Make<Ut100bDevice>(path, definition, index, receiver_manager);
 	case DeviceType::T2HYBRID:
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-		/* ISDB-C 専用の 1 受信機。TS は isochronous 転送で、libusb 版だけが対応する。 */
+		/* ISDB-C 専用の 1 受信機。TS は isochronous 転送 (libusb と WinUSB)。 */
 		return Make<T2hybridDevice>(path, definition, index, receiver_manager);
-#else
-		/* WinUSB の isochronous 転送と INF が未実装のため、Windows 版は対象外。 */
-		break;
-#endif
 	default:
 		break;
 	}

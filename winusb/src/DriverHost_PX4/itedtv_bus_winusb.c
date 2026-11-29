@@ -11,6 +11,12 @@
 #include <process.h>
 
 #include <windows.h>
+#include <winusb.h>
+
+#ifndef USBD_SUCCESS
+/* USBD_STATUS は、負の値 (上位ビットが立つ) が失敗。 */
+#define USBD_SUCCESS(Status) ((LONG)(Status) >= 0)
+#endif
 
 #include "itedtv_bus.h"
 #include "usb_history.h"
@@ -50,6 +56,16 @@ struct itedtv_usb_context {
 	volatile LONG64 wait_errors;
 	volatile LONG64 max_completion_interval_us;
 	volatile LONG last_error;
+	/* isochronous (T2hybrid)。1 つの大きなバッファーを登録し、転送ごとにその一部を読む。 */
+	bool iso;
+	uint32_t iso_packets;
+	uint32_t iso_packet_size;
+	WINUSB_ISOCH_BUFFER_HANDLE iso_handle;
+	void *iso_buffer;
+	size_t iso_buffer_size;
+	USBD_ISO_PACKET_DESCRIPTOR *iso_desc;
+	/* 状態が異常だったパケットの数 */
+	volatile LONG64 iso_packet_errors;
 };
 
 static void itedtv_usb_record_error(struct itedtv_usb_context *ctx,
@@ -526,6 +542,295 @@ exit:
 	return 0;
 }
 
+
+/*
+ * isochronous 転送の完了後、データのあるパケットだけを、その転送の領域の先頭へ詰める。長さは詰めた後の合計。
+ * パケットの位置は、パケットの長さの固定の間隔 (iso_packet_size) とする。状態が異常なパケットは捨てる。
+ */
+static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t index)
+{
+	const uint32_t packets = ctx->iso_packets;
+	const uint32_t packet_size = ctx->iso_packet_size;
+	unsigned char *base = (unsigned char *)ctx->iso_buffer + (size_t)index * packets * packet_size;
+	USBD_ISO_PACKET_DESCRIPTOR *desc = ctx->iso_desc + (size_t)index * packets;
+	size_t out = 0;
+
+	for (uint32_t i = 0; i < packets; i++) {
+		if (!USBD_SUCCESS(desc[i].Status)) {
+			InterlockedIncrement64(&ctx->iso_packet_errors);
+		} else if (desc[i].Length) {
+			size_t len = desc[i].Length > packet_size ? packet_size : desc[i].Length;
+			if (out != (size_t)i * packet_size)
+				memmove(base + out, base + (size_t)i * packet_size, len);
+			out += len;
+		}
+	}
+	return out;
+}
+
+static BOOL itedtv_usb_iso_submit(struct itedtv_usb_context *ctx, uint32_t index, BOOL continue_stream)
+{
+	const uint32_t packets = ctx->iso_packets;
+	const uint32_t transfer_size = packets * ctx->iso_packet_size;
+	USBD_ISO_PACKET_DESCRIPTOR *desc = ctx->iso_desc + (size_t)index * packets;
+
+	for (uint32_t i = 0; i < packets; i++) {
+		desc[i].Offset = i * ctx->iso_packet_size;
+		desc[i].Length = 0;
+		desc[i].Status = 0;
+	}
+	ResetEvent(ctx->works[index].ol.hEvent);
+	return WinUsb_ReadIsochPipeAsap(ctx->iso_handle, index * transfer_size, transfer_size, continue_stream,
+					packets, desc, &ctx->works[index].ol);
+}
+
+static unsigned __stdcall itedtv_winusb_iso_worker(void *arg)
+{
+	struct itedtv_usb_context *ctx = arg;
+	struct itedtv_bus *bus = ctx->bus;
+	struct itedtv_usb_work *works = ctx->works;
+	WINUSB_INTERFACE_HANDLE winusb = bus->usb.dev->winusb;
+	const UCHAR endpoint = bus->usb.streaming.endpoint;
+	const uint32_t num = ctx->num_urb;
+	const uint32_t transfer_size = ctx->iso_packets * ctx->iso_packet_size;
+	uint32_t i, next_idx = 0;
+	int startup_result = 0;
+
+	dev_dbg(bus->dev, "itedtv_winusb_iso_worker: start\n");
+
+	/* 最初の転送だけ、すぐに始める。以後の転送は、前の転送の続きとして、間を空けずに予約する。 */
+	for (i = 0; i < num; i++) {
+		works[i].can_submit = false;
+		if (itedtv_usb_iso_submit(ctx, i, i ? TRUE : FALSE) || GetLastError() == ERROR_IO_PENDING)
+			continue;
+		{
+			DWORD error = GetLastError();
+			itedtv_usb_record_error(ctx, &ctx->submit_errors, error);
+			SetLastError(error);
+			startup_result = -winerr_to_errno(bus->dev);
+			dev_err(bus->dev, "itedtv_winusb_iso_worker: WinUsb_ReadIsochPipeAsap() failed. (%u, %u)\n", i, error);
+		}
+		works[i].can_submit = true;
+		goto startup_failed;
+	}
+
+	InterlockedExchange(&ctx->startup_result, 0);
+	SetEvent(ctx->startup_event);
+
+	while (ctx->streaming) {
+		uint32_t idx = next_idx;
+		struct itedtv_usb_work *work = &works[idx];
+		DWORD ret, rlen = 0;
+
+		ret = WaitForSingleObject(work->ol.hEvent, 500);
+		if (!ctx->streaming)
+			break;
+		if (ret == WAIT_TIMEOUT) {
+			InterlockedIncrement64(&ctx->wait_timeouts);
+			continue;
+		} else if (ret == WAIT_FAILED) {
+			itedtv_usb_record_error(ctx, &ctx->wait_errors, GetLastError());
+			ctx->stream_handler(ctx->ctx, NULL, 0);
+			break;
+		}
+
+		if (WinUsb_GetOverlappedResult(winusb, &work->ol, &rlen, TRUE)) {
+			size_t actual = itedtv_usb_iso_compact(ctx, idx);
+
+			InterlockedIncrement64(&ctx->completed_reads);
+			InterlockedExchangeAdd64(&ctx->completed_bytes, (LONG64)actual);
+			if (actual) {
+				void *base = (unsigned char *)ctx->iso_buffer + (size_t)idx * transfer_size;
+				if (ctx->stream_handler(ctx->ctx, base, (uint32_t)actual) && bus->usb.streaming.fail_on_error) {
+					work->can_submit = true;
+					ctx->stream_handler(ctx->ctx, NULL, 0);
+					break;
+				}
+			}
+		} else {
+			DWORD error = GetLastError();
+
+			InterlockedIncrement64(&ctx->read_errors);
+			InterlockedExchange(&ctx->last_error, (LONG)error);
+			if (bus->usb.streaming.fail_on_error && error != ERROR_SEM_TIMEOUT) {
+				work->can_submit = true;
+				ctx->stream_handler(ctx->ctx, NULL, 0);
+				break;
+			}
+		}
+
+		next_idx = (idx + 1) % num;
+		if (itedtv_usb_iso_submit(ctx, idx, TRUE) || GetLastError() == ERROR_IO_PENDING)
+			continue;
+		{
+			DWORD error = GetLastError();
+			itedtv_usb_record_error(ctx, &ctx->submit_errors, error);
+			dev_err(bus->dev, "itedtv_winusb_iso_worker: WinUsb_ReadIsochPipeAsap() 2 failed. (%u, %u)\n", idx, error);
+		}
+		work->can_submit = true;
+		ctx->stream_handler(ctx->ctx, NULL, 0);
+		break;
+	}
+
+	WinUsb_AbortPipe(winusb, endpoint);
+	/* Abort の後も完了を回収してから、OVERLAPPED とバッファーを解放する。 */
+	for (i = 0; i < num; i++) {
+		ULONG transferred;
+		if (!works[i].can_submit)
+			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, TRUE);
+	}
+	goto exit;
+
+startup_failed:
+	WinUsb_AbortPipe(winusb, endpoint);
+	for (i = 0; i < num; i++) {
+		ULONG transferred;
+		if (!works[i].can_submit)
+			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, TRUE);
+	}
+	InterlockedExchange(&ctx->streaming, 0);
+	InterlockedExchange(&ctx->startup_result, startup_result ? startup_result : -EIO);
+	SetEvent(ctx->startup_event);
+
+exit:
+	dev_dbg(bus->dev, "itedtv_winusb_iso_worker: exit\n");
+	return 0;
+}
+
+/* isochronous の受信を始める。呼び出し側は ctx->lock を持つ。 */
+static int itedtv_usb_start_iso_streaming(struct itedtv_bus *bus, struct itedtv_usb_context *ctx)
+{
+	const uint32_t packets = bus->usb.streaming.iso_packets;
+	const uint32_t packet_size = bus->usb.streaming.iso_packet_size;
+	const uint32_t num = bus->usb.streaming.urb_num;
+	const UCHAR endpoint = bus->usb.streaming.endpoint;
+	int ret = 0;
+	uint32_t i;
+
+	if (!packet_size || !num || num > 64 || !endpoint || packets > UINT32_MAX / packet_size ||
+	    (size_t)packets * packet_size > UINT32_MAX / num)
+		return -EINVAL;
+
+	if (ctx->works) {
+		itedtv_usb_free_work_buffers(ctx);
+		free(ctx->works);
+		ctx->works = NULL;
+	}
+	ctx->num_works = num;
+	ctx->works = calloc(num, sizeof(*ctx->works));
+	if (!ctx->works)
+		return -ENOMEM;
+	for (i = 0; i < num; i++) {
+		ctx->works[i].ctx = ctx;
+		ctx->works[i].ol.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+		if (!ctx->works[i].ol.hEvent) {
+			ret = -ENOMEM;
+			goto fail;
+		}
+		ctx->works[i].can_submit = true;
+	}
+	ctx->num_urb = num;
+	ctx->iso = true;
+	ctx->iso_packets = packets;
+	ctx->iso_packet_size = packet_size;
+	ctx->iso_buffer_size = (size_t)packets * packet_size * num;
+	ctx->iso_buffer = VirtualAlloc(NULL, ctx->iso_buffer_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	ctx->iso_desc = calloc((size_t)packets * num, sizeof(*ctx->iso_desc));
+	if (!ctx->iso_buffer || !ctx->iso_desc) {
+		ret = -ENOMEM;
+		goto fail;
+	}
+	if (!WinUsb_RegisterIsochBuffer(bus->usb.dev->winusb, endpoint, ctx->iso_buffer, (ULONG)ctx->iso_buffer_size,
+					&ctx->iso_handle)) {
+		ret = -winerr_to_errno(bus->dev);
+		dev_err(bus->dev, "itedtv_usb_start_iso_streaming: WinUsb_RegisterIsochBuffer() failed.\n");
+		if (!ret)
+			ret = -EIO;
+		goto fail;
+	}
+
+	ctx->startup_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (!ctx->startup_event) {
+		ret = -winerr_to_errno(bus->dev);
+		goto fail;
+	}
+	InterlockedExchange(&ctx->startup_result, -EIO);
+	InterlockedExchange64(&ctx->iso_packet_errors, 0);
+	InterlockedExchange(&ctx->streaming, 1);
+
+	ctx->worker_thread = (HANDLE)_beginthreadex(NULL, 0, itedtv_winusb_iso_worker, ctx, 0, NULL);
+	if (!ctx->worker_thread) {
+		ret = -EAGAIN;
+		goto fail;
+	}
+	if (!SetThreadPriority(ctx->worker_thread, THREAD_PRIORITY_TIME_CRITICAL))
+		dev_dbg(bus->dev, "itedtv_usb_start_iso_streaming: SetThreadPriority() failed.\n");
+
+	/* 最初の転送を予約できたことを確認してから、開始を成功として返す。 */
+	{
+		DWORD wait_result = WaitForSingleObject(ctx->startup_event, bus->usb.ctrl_timeout);
+		if (wait_result == WAIT_OBJECT_0)
+			ret = InterlockedCompareExchange(&ctx->startup_result, 0, 0);
+		else if (wait_result == WAIT_TIMEOUT)
+			ret = -ETIMEDOUT;
+		else
+			ret = -EIO;
+	}
+	if (ret)
+		goto fail;
+	CloseHandle(ctx->startup_event);
+	ctx->startup_event = NULL;
+	return 0;
+
+fail:
+	InterlockedExchange(&ctx->streaming, 0);
+	if (ctx->worker_thread) {
+		WaitForSingleObject(ctx->worker_thread, INFINITE);
+		CloseHandle(ctx->worker_thread);
+		ctx->worker_thread = NULL;
+	}
+	if (ctx->startup_event) {
+		CloseHandle(ctx->startup_event);
+		ctx->startup_event = NULL;
+	}
+	return ret;
+}
+
+/* isochronous の登録とバッファーを解放する。ワーカーが終わった後で呼ぶ。 */
+static void itedtv_usb_clean_iso(struct itedtv_usb_context *ctx)
+{
+	uint32_t i;
+
+	if (!ctx->iso && !ctx->iso_handle && !ctx->iso_buffer)
+		return;
+	if (ctx->iso_handle) {
+		WinUsb_UnregisterIsochBuffer(ctx->iso_handle);
+		ctx->iso_handle = NULL;
+	}
+	if (ctx->iso_buffer) {
+		VirtualFree(ctx->iso_buffer, 0, MEM_RELEASE);
+		ctx->iso_buffer = NULL;
+	}
+	free(ctx->iso_desc);
+	ctx->iso_desc = NULL;
+	if (ctx->works) {
+		for (i = 0; i < ctx->num_works; i++) {
+			if (ctx->works[i].ol.hEvent) {
+				CloseHandle(ctx->works[i].ol.hEvent);
+				ctx->works[i].ol.hEvent = NULL;
+			}
+		}
+		free(ctx->works);
+		ctx->works = NULL;
+	}
+	ctx->num_urb = 0;
+	ctx->num_works = 0;
+	ctx->iso = false;
+	ctx->iso_buffer_size = 0;
+	ctx->stream_handler = NULL;
+	ctx->ctx = NULL;
+}
+
 static int itedtv_usb_start_streaming(struct itedtv_bus *bus, itedtv_bus_stream_handler_t stream_handler, void *context)
 {
 	int ret = 0;
@@ -544,6 +849,14 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus, itedtv_bus_stream_
 	ctx->stream_handler = stream_handler;
 	ctx->ctx = context;
 	ctx->no_raw_io = bus->usb.streaming.no_raw_io;
+
+	if (bus->usb.streaming.iso_packets) {
+		ret = itedtv_usb_start_iso_streaming(bus, ctx);
+		if (ret)
+			itedtv_usb_clean_iso(ctx);
+		LeaveCriticalSection(&ctx->lock);
+		return ret;
+	}
 
 	buf_size = bus->usb.streaming.urb_buffer_size;
 	requested_buf_size = buf_size;
@@ -664,14 +977,20 @@ static int itedtv_usb_stop_streaming(struct itedtv_bus *bus)
 		return 0;
 	}
 	InterlockedExchange(&ctx->streaming, 0);
-	if (bus->usb.streaming.fail_on_error)
+	if (bus->usb.streaming.fail_on_error || ctx->iso)
 		WinUsb_AbortPipe(bus->usb.dev->winusb, bus->usb.streaming.endpoint ? bus->usb.streaming.endpoint : 0x84);
 
 	WaitForSingleObject(ctx->worker_thread, INFINITE);
 	CloseHandle(ctx->worker_thread);
 	ctx->worker_thread = NULL;
 
-	itedtv_usb_clean_context(ctx);
+	if (ctx->iso) {
+		if (ctx->iso_packet_errors)
+			dev_err(bus->dev, "itedtv_usb_stop_streaming: %lld isochronous packets had errors\n", (long long)ctx->iso_packet_errors);
+		itedtv_usb_clean_iso(ctx);
+	} else {
+		itedtv_usb_clean_context(ctx);
+	}
 
 	LeaveCriticalSection(&ctx->lock);
 
@@ -703,7 +1022,9 @@ int itedtv_bus_init(struct itedtv_bus *bus)
 		}
 
 		raw_io = bus->usb.streaming.endpoint && bus->usb.streaming.no_raw_io ? 0 : 1;
-		if (!WinUsb_SetPipePolicy(bus->usb.dev->winusb, (bus->usb.streaming.endpoint ? bus->usb.streaming.endpoint : 0x84), RAW_IO, sizeof(raw_io), &raw_io)) {
+		/* RAW_IO はバルクの機能で、isochronous のパイプには設定しない。 */
+		if (!bus->usb.streaming.iso_packets &&
+		    !WinUsb_SetPipePolicy(bus->usb.dev->winusb, (bus->usb.streaming.endpoint ? bus->usb.streaming.endpoint : 0x84), RAW_IO, sizeof(raw_io), &raw_io)) {
 			ret = -winerr_to_errno(bus->dev);
 			break;
 		}

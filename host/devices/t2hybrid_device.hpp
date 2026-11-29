@@ -21,7 +21,8 @@ namespace px4 {
  *
  * 制御転送 (電源、GPIO、I2C) は共通層 (driver/common/t2hybrid/) が組み立て、このクラスは USB の制御転送だけを渡す。
  * TS はインターフェース 2 の isochronous エンドポイント (0x81、代替設定 4) を、libusb の非同期転送で受ける。
- * WinUSB の isochronous 転送は未実装のため、Windows 版は選局までで、受信の開始は -ENOSYS を返す。
+ * Windows は、INF が複合デバイスの全体へ WinUSB を割り当て (UT100B と同じ)、TS のインターフェース 2 の関連ハンドルから、
+ * WinUsb_ReadIsochPipeAsap で受ける。
  * 設計と検証の範囲は docs/20261129_t2hybrid_design.md と docs/t2hybrid.md を参照。
  */
 class T2hybridDevice final : public DeviceBase {
@@ -46,6 +47,7 @@ private:
 	static void EmitPacket(void *context, const t230c_ts_u8 *packet);
 
 	int Control(u8 request_type, u8 request, u16 value, u16 index, void *buffer, u16 length, u32 timeout_ms);
+	int SetAltSetting(int alt);
 	int StartUsbStream();
 	int StopUsbStream();
 	/* 転送の失敗が機器の消失 (-ENODEV) なら、以後の操作を止める。 */
@@ -77,6 +79,12 @@ private:
 	/* クライアントが Open した受信機を、まだ Close していない。機材の抜去の後も、Close が戻るまで受信機を破棄しない。 */
 	bool client_open_ = false;
 	std::condition_variable_any close_cond_;
+#if defined(_WIN32) || defined(_WIN64)
+	HANDLE control_event_ = nullptr;
+	/* TS のインターフェース (インターフェース 2) の関連ハンドル。ストリームの転送層は、この usb_device で読む。 */
+	WINUSB_INTERFACE_HANDLE ts_interface_ = nullptr;
+	usb_device stream_usb_dev_ = {};
+#endif
 };
 
 } // namespace px4

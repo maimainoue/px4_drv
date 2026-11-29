@@ -1,0 +1,42 @@
+; Astrometa T2hybrid (15f4:0135, CX23102 + MN88473 + R828D)  --  下書き (カタログ未収録)
+; pkg/inf には置かない。pkg/inf の INF は、同じ変更でカタログ (px4_drv_winusb.cat) の再生成と署名が必要で、
+; その署名鍵 (trustedpub.pfx) をリポジトリに持たないため、署名の準備が済んでから pkg/inf へ移す。
+; UT100B と同じく、複合デバイスの全体へ WinUSB を割り当てる。開いたハンドルはインターフェース 0 (リモコン) で、
+; TS のインターフェース 2 は、ホストが WinUsb_GetAssociatedInterface で得る。
+; 公式 (AMDVBT2Hybrid) からの切り替えと戻し方は、Geniatech (T230C) と同じ形式で、利用者向け文書に書く。
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=11/30/2026,26.11.30.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=T2Hybrid_WinUSB,ntx86,ntamd64,ntarm64
+
+[T2Hybrid_WinUSB.ntx86]
+%T2Hybrid.DeviceDesc%=T2Hybrid.DeviceInstall,USB\VID_15F4&PID_0135
+[T2Hybrid_WinUSB.ntamd64]
+%T2Hybrid.DeviceDesc%=T2Hybrid.DeviceInstall,USB\VID_15F4&PID_0135
+[T2Hybrid_WinUSB.ntarm64]
+%T2Hybrid.DeviceDesc%=T2Hybrid.DeviceInstall,USB\VID_15F4&PID_0135
+
+[T2Hybrid.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=T2Hybrid.DeviceSetup.AddProperty
+[T2Hybrid.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[T2Hybrid.DeviceInstall.HW]
+AddReg=T2Hybrid.DeviceSetup.AddReg
+[T2Hybrid.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{424c49b9-6b07-466f-82a1-0366e0fd50fa}"
+
+[T2Hybrid.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+T2Hybrid.DeviceDesc="Astrometa T2hybrid ISDB-C Receiver (WinUSB)"
