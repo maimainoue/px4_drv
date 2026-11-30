@@ -683,8 +683,17 @@ void ReceiverBase::StreamBuffer::RestartTsmf() noexcept
 {
 	std::lock_guard<std::mutex> lock(tsmf_mtx_);
 
-	if (tsmf_)
-		tsmf_filter_init(tsmf_filter_.get(), tsmf_filter_->stream_index, tsmf_filter_->discard_null_packets, tsmf_filter_->stale_packets);
+	if (!tsmf_)
+		return;
+
+	tsmf_filter_init(tsmf_filter_.get(), tsmf_filter_->stream_index, tsmf_filter_->discard_null_packets, tsmf_filter_->stale_packets);
+	/*
+	 * 選局の開始からロックまでの間に、前の搬送波の TS が TSMF の分離を通って、出力側のリングバッファに入ることがある。
+	 * ロックの確認では、新しい搬送波のヘッダーを探し直す (上の初期化) ため、出力側に残る前の搬送波の TS もここで捨てる。
+	 * 分離の結果が出始める前に行うので、受信の途中のフレームを捨てて連続性エラーを起こす PURGE の命令とは異なる。
+	 * 読み書きが止まらず捨てられなかったときは、内容を残したまま戻る (Purge() の契約)。
+	 */
+	ringbuf_.Purge();
 }
 
 tsmf_filter_state ReceiverBase::StreamBuffer::GetTsmfState() noexcept
