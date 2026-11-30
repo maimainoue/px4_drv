@@ -171,17 +171,22 @@ static bool itedtv_usb_any_submitted(const struct itedtv_usb_context *ctx)
  * isochronous 転送の完了後、データのあるパケットだけを先頭へ詰める。長さは詰めた後の合計。
  * 状態が異常なパケットは捨てる (TS の同期は、上位が 188 バイトの境界で回復する)。
  */
-static size_t itedtv_usb_iso_compact(struct libusb_transfer *transfer, uint32_t *errors)
+static size_t itedtv_usb_iso_compact(struct libusb_transfer *transfer, uint32_t *errors,
+				     uint32_t *gaps, uint32_t *ngaps)
 {
 	unsigned char *base = transfer->buffer;
 	size_t out = 0, in = 0;
 
+	*ngaps = 0;
 	for (int i = 0; i < transfer->num_iso_packets; i++) {
 		const struct libusb_iso_packet_descriptor *desc = &transfer->iso_packet_desc[i];
 
-		if (desc->status != LIBUSB_TRANSFER_COMPLETED)
+		if (desc->status != LIBUSB_TRANSFER_COMPLETED) {
 			(*errors)++;
-		else if (desc->actual_length) {
+			/* 捨てたパケットの前後は、バイト列として連続しない。位置を記録して、受け側の同期を切る。 */
+			if (*ngaps < ITEDTV_BUS_ISO_MAX_GAPS && (!*ngaps || gaps[*ngaps - 1] != out))
+				gaps[(*ngaps)++] = (uint32_t)out;
+		} else if (desc->actual_length) {
 			if (out != in)
 				memmove(base + out, base + in, desc->actual_length);
 			out += desc->actual_length;
@@ -200,25 +205,32 @@ static void LIBUSB_CALL itedtv_usb_transfer_callback(struct libusb_transfer *tra
 	bool notify_failure = false;
 	int handler_result = 0;
 	uint32_t iso_errors = 0;
+	uint32_t gaps[ITEDTV_BUS_ISO_MAX_GAPS];
+	uint32_t ngaps = 0;
 	size_t actual = (size_t)transfer->actual_length;
 
 	/* isochronous は actual_length が 0 のため、パケットごとの長さを詰めて合計を使う。 */
 	if (transfer->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS && transfer->status == LIBUSB_TRANSFER_COMPLETED)
-		actual = itedtv_usb_iso_compact(transfer, &iso_errors);
+		actual = itedtv_usb_iso_compact(transfer, &iso_errors, gaps, &ngaps);
 
 	pthread_mutex_lock(&ctx->lock);
 	ctx->iso_errors += iso_errors;
 	if ((transfer->status == LIBUSB_TRANSFER_COMPLETED ||
 	    (ctx->bus->usb.streaming.fail_on_error && transfer->status == LIBUSB_TRANSFER_TIMED_OUT)) &&
-	    actual > 0 && ctx->streaming) {
+	    (actual > 0 || ngaps) && ctx->streaming) {
 		handler = ctx->stream_handler;
 		handler_ctx = ctx->handler_ctx;
 	}
 	pthread_mutex_unlock(&ctx->lock);
 
 	/* 受信処理中もsubmittedを保持し、停止側がhandlerの終了まで待てるようにする。 */
-	if (handler)
-		handler_result = handler(handler_ctx, transfer->buffer, (uint32_t)actual);
+	if (handler) {
+		if (ngaps)
+			handler_result = itedtv_bus_deliver_iso(handler, ctx->bus->usb.streaming.iso_gap_handler,
+								handler_ctx, transfer->buffer, actual, gaps, ngaps);
+		else
+			handler_result = handler(handler_ctx, transfer->buffer, (uint32_t)actual);
+	}
 
 	pthread_mutex_lock(&ctx->lock);
 	work->submitted = false;
@@ -321,7 +333,7 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus,
 	num      = bus->usb.streaming.urb_num;
 	if (iso_packets) {
 		/* isochronous の転送の長さは、パケット数 × パケットの長さ。 */
-		if (!iso_packet_size || iso_packets > INT_MAX / iso_packet_size) {
+		if (!iso_packet_size || iso_packets > INT_MAX / iso_packet_size || iso_packets > ITEDTV_BUS_ISO_MAX_GAPS) {
 			pthread_mutex_unlock(&ctx->lock);
 			return -EINVAL;
 		}
