@@ -1,6 +1,6 @@
 # Astrometa T2hybrid の利用
 
-対象は USB `15f4:0135` の Astrometa T2hybrid (CX23102、MN88473、R828D) です。ISDB-C だけを受信します。J.83 Annex B と地上波 (DVB-T/T2) は対象外です。設計と調査の経緯は [設計メモ](20261129_t2hybrid_design.md) と [調査メモ](20261129_t2hybrid_isdbc_investigation.md) を参照してください。実機の確認は Linux だけです。Windows は、WinUSB の転送のコードを実装し、ビルドは通りますが、INF の署名が無く、実機で未確認です。macOS は、同じソースですが、未確認です。
+対象は USB `15f4:0135` の Astrometa T2hybrid (CX23102、MN88473、R828D) です。ISDB-C だけを受信します。J.83 Annex B と地上波 (DVB-T/T2) は対象外です。設計と調査の経緯は [設計メモ](20261129_t2hybrid_design.md) と [調査メモ](20261129_t2hybrid_isdbc_investigation.md) を参照してください。実機の確認は Linux だけです。Windows は、仮想マシンへ USB を渡した x64 で確認しました (範囲は「Windows で使う」を参照)。macOS は、同じソースでビルドと自動試験が通りますが、実機の受信は未確認です。
 
 ## ファームウェア
 
@@ -53,7 +53,7 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **ファームウェア:** `dvb-demod-mn88473-01.fw` を、実行ファイルと同じディレクトリか `/lib/firmware/` へ置きます (`DriverHost_PX4.ini` の `Mn88473Firmware` で名前を変えられます)。
 - **カーネルのドライバーとの切り分け:** 同じ機器を、カーネルの `px4_drv` (`px4_usb`) と同時に使えません。ホストを起動する前に、`px4_drv` を外します (`rmmod px4_drv`)。標準の `cx231xx` が bind している場合は、上の手順で外します。ホストは、インターフェース 2 だけを libusb で取ります。
 - **チャンネル:** `px4rec C <13〜63> --freq-khz <kHz>` で、ISDB-C の中心周波数を指定します。物理チャンネル番号が 63 を超える UHF の波も、`C 63` に `--freq-khz` で周波数を渡して選局できます。
-- **macOS:** 同じソースですが、macOS の実機は無く、ビルドも確認していません。
+- **macOS:** 同じソースで、Intel Mac (macOS 11.7.11) でのビルドと自動試験 (ctest 36/36) は通りました。T2hybrid を接続した受信は、未確認です。
 - **Windows:** WinUSB の isochronous 転送 (`WinUsb_RegisterIsochBuffer` と `WinUsb_ReadIsochPipeAsap`) を実装し、`DriverHost_PX4` の x64 と x86 のビルドが通ります。INF (`winusb/pkg/inf/Astrometa-T2hybrid.inf`) は、他の機種と同じカタログ (`px4_drv_winusb.cat`) に収録し、署名しています。実機の確認は、仮想マシンへ USB を渡した条件の x64 だけです。この条件で、369 MHz と 441 MHz の往復 12 回と 10 分の受信、開始と停止の 100 回の繰り返し、USB の抜去と再接続で、同期喪失、transport error、continuity error が 0 でした。実機へ直接つないだ Windows、x86、30 分以上の受信は、未確認です。
 
 ## Windows で使う
@@ -63,6 +63,13 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 1. **ドライバー:** [README](../README.md) の手順で `cert-install.jse` を実行し、自己署名証明書を入れてから、`Driver\Astrometa-T2hybrid.inf` をインストールします。デバイスマネージャーから INF を指定するか、管理者 PowerShell で `pnputil /add-driver Astrometa-T2hybrid.inf /install` を実行します。公式の Astrometa ドライバーから WinUSB へ切り替わり、複合デバイスの全体を WinUSB が受け持つため、公式ドライバーのリモコンとキャプチャは使えなくなります。公式ドライバーへ戻す手順は、実機で確認していません。
 2. **ファームウェア:** `dvb-demod-mn88473-01.fw` を、`DriverHost_PX4.exe` と同じフォルダーへ置きます。入手先は、上の「ファームウェア」を参照してください。ファイルが無いと、復調器を初期化できず、受信できません。名前を変えるときは、`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` の `Mn88473Firmware` を書き換えます。
 3. **BonDriver:** 録画ソフトへ `BonDriver_T2hybrid.dll` を指定します。同じフォルダーの `BonDriver_T2hybrid.ini` と `BonDriver_T2hybrid-C.ChSet.txt` が、チャンネルの定義です。チャンネル表は、他の ISDB-C の機種と同じ形式で、中心周波数は物理チャンネル番号から BonDriver が求めます。受信できる周波数は、上の「受信できる周波数」と同じです。
+
+### Windows 版の実装上の注意
+
+- **シリアル番号を読みません:** T2hybrid の `iSerialNumber` は、存在しない文字列を指します。読むと不正な値 (`bLength` と種別が 0xff) が返り、再接続後は読み取りが失敗します。そのため、`DriverHost_PX4` は VID `15f4` と PID `0135` のときだけ、シリアル番号を読みません。他の機種では、不正なシリアルの記述子を異常として扱います。macOS の libusb では、読み取りが失敗しても、受信に影響しません。
+- **通常の停止で ISO を取り消しません:** `WinUsb_AbortPipe` で、実行中の isochronous 転送を取り消すと、仮想マシンの USB パススルーでデバイスがリセットされ、以降の制御転送が `ERROR_BAD_COMMAND` (22) で失敗しました。通常の停止では、4 ms の読み取りが自然に終わるのを待ち、1000 ms を過ぎたときだけ取り消します。異常終了の経路では、取り消します。
+- **リモートの BonDriver は使えません:** `DriverHost_PX4` の名前付きパイプは、リモートのクライアントを拒否します (`PIPE_REJECT_REMOTE_CLIENTS`)。BonDriver は同じ PC の DriverHost を起動して使うため、別の PC の BonDriver から接続できません。
+- **制御転送の失敗:** 失敗したときは、`request_type`、`request`、`value`、`index` と Win32 のエラー番号を `T2hybrid: control transfer failed` としてログへ残します。
 
 内蔵のカードリーダーは無いため、`WinSCard.dll` は配布物に入っていません。B-CAS の処理には、外付けのカードリーダーを使います。
 
@@ -97,4 +104,4 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **条件:** 64QAM の ISDB-C、スクランブル番組の復号、30 分を超える受信、複数台の同時使用、定期処理 (公式の約 0.93 秒周期の状態取得) の受信中の実行。
 - **カード:** 内蔵カードリーダーはありません。
 - **Windows:** 実機へ直接つないだ環境、x86、30 分以上の受信が未確認です。
-- **macOS:** 同じソースですが、macOS の実機とビルドは確認していません。
+- **macOS:** ビルドと自動試験は確認済みです。T2hybrid を接続した受信、開始と停止の繰り返し、抜去と再接続、Apple Silicon と macOS 12 以降は、未確認です。
