@@ -21,7 +21,7 @@ if ((Get-Command msbuild -ErrorAction SilentlyContinue) -eq $null) {
     $vswhere_path = Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Microsoft Visual Studio\Installer\vswhere.exe'
 
     if ((Test-Path $vswhere_path) -eq $True) {
-        $msbuild_file_path = & $vswhere_path -latest -version '[17.0,18.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
+        $msbuild_file_path = & $vswhere_path -latest -products * -version '[17.0,18.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
 
         if ($msbuild_file_path -ne $null) {
             $msbuild_dir_path = Split-Path $msbuild_file_path -Parent
