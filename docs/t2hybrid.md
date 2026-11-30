@@ -68,6 +68,17 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 
 `DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` では、`T2hybridMaxUrbs` (同時に出す isochronous 転送の本数、既定は 4) と `ReceiverMaxPackets` (受信バッファーの大きさ) を調整できます。
 
+### TVTest での視聴 (検証環境の VM)
+
+検証用の VM (Windows 10、x64) で、TVTest 0.10.0 (64 ビット) から `BonDriver_T2hybrid.dll` を使い、視聴できることを確認しました。B-CAS カードは、VM へ USB で渡した外付けのカードリーダー (SCM SCR3310) に入れ、TVTest の `B25.tvcas` (WinSCard 経由) で復号しました。
+
+- **有料の BS 番組の復号:** CATV 局が BS の番組を ISDB-C (TSMF) へ変換して再送信している搬送波で、スクランブルされた番組 (WOWOW ライブ、1920×1080) を、復号して表示できました。TVTest のステータスバーは、`D 0 / E 0 / S 0`、29.35 dB、26.18 Mbps でした。
+- **BS の再送信の範囲:** 受信できるのは、BS を ISDB-C へ変換した再送信 (トランスモジュレーション) です。BS アンテナの IF (1032〜2072 MHz) をそのまま流すパススルーは、チューナーの範囲 (93〜773 MHz) の外で、変調も ISDB-S のため、対象外です。
+- **復号が要らない放送:** 検証環境の 25 チャンネルを 5 秒ずつ受信して調べたところ、映像がスクランブルされていない放送は、C16、C45、C52、C53 にありました。C16 は 4K (HEVC)、C45、C52、C53 は MPEG-2 です。C53 は、1440×1080 の映像を ffmpeg で復号して確認しました。この一覧は、検証した CATV 局の編成で、局によって変わります。
+- **4K (HEVC) の視聴:** TVTest 同梱の `TVTestVideoDecoder.ax` は MPEG-2 専用です。H.265 のデコーダーが無い Windows では、TVTest が「H.265 デコーダが見付かりません」と表示して、視聴できません。この場合は、H.265 の DirectShow デコーダーを別に入れる必要があります。
+
+視聴の確認は、TVTest のウィンドウで、短い時間だけ行いました。長時間のドロップは、この確認の対象外です。
+
 ## 実機で確認した範囲 (Linux)
 
 検証環境は、Debian 13 (カーネル 6.12.118) の仮想マシンへ USB パススルーした T2hybrid です。
