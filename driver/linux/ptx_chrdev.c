@@ -163,6 +163,13 @@ static ssize_t ptx_chrdev_read(struct file *file,
 			break;
 		}
 
+		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
+		if (unlikely(atomic_read(&chrdev->stale_bytes))) {
+			ringbuffer_discard(chrdev->ringbuf, atomic_xchg(&chrdev->stale_bytes, 0));
+			if (!ringbuffer_is_readable(chrdev->ringbuf))
+				continue;
+		}
+
 		len = remain;
 		ret = ringbuffer_read_user(chrdev->ringbuf, p, &len);
 		if (unlikely(ret || !len))
@@ -433,6 +440,14 @@ static int ptx_chrdev_tune(struct ptx_chrdev *chrdev, enum ptx_system_type syste
 	if (!ret && chrdev->tsmf_active)
 		ret = ptx_chrdev_wait_tsmf(chrdev);
 
+	/*
+	 * 受信中の再選局では、前の搬送波の TS がリングバッファに残る。TSMF の分離は新しい搬送波のヘッダーを探し直すが、
+	 * 出力済みの TS は消えない。受信中のリングバッファは書き込みと読み出しが並行して動き、reset は呼べないため、
+	 * 現時点の量を記録して、読み出し側が次の read() で捨てる。
+	 */
+	if (!ret && chrdev->tsmf_active && chrdev->streaming)
+		atomic_set(&chrdev->stale_bytes, ringbuffer_readable_size(chrdev->ringbuf));
+
 	return ret;
 }
 
@@ -592,6 +607,7 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		}
 
 		chrdev->ringbuf_write_size = 0;
+		atomic_set(&chrdev->stale_bytes, 0);
 
 		/* 選局の確認の後に受信を一度止めているため、搬送波の判断は保ったまま、フレームの途中の状態だけを捨てる
 		 * 判断をやり直すと、選局し直していない受信の開始でも、先頭の転送1回分と判断までのパケットを捨ててしまう */
@@ -1147,6 +1163,7 @@ int ptx_chrdev_context_add_group(struct ptx_chrdev_context *chrdev_ctx,
 
 		mutex_init(&chrdev->lock);
 		atomic_set(&chrdev->open, 0);
+		atomic_set(&chrdev->stale_bytes, 0);
 		chrdev->system_cap = chrdev_config->system_cap;
 		chrdev->current_system = PTX_UNSPECIFIED_SYSTEM;
 		chrdev->ops = chrdev_config->ops;

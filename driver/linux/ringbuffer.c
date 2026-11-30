@@ -282,6 +282,38 @@ bool ringbuffer_is_running(struct ringbuffer *ringbuf)
 	return !!atomic_read_acquire(&ringbuf->state);
 }
 
+size_t ringbuffer_readable_size(struct ringbuffer *ringbuf)
+{
+	return atomic_read_acquire(&ringbuf->actual_size);
+}
+
+/*
+ * 読み出し側が、書き込み済みのデータを max バイトまで読まずに捨てる。head を進めるのは読み出し側だけなので、
+ * 書き込み側と競合せずに、受信中のリングバッファからデータを捨てられる (reset は停止中にしか呼べない)。
+ * read_user() と同じスレッドから呼ぶ。
+ */
+size_t ringbuffer_discard(struct ringbuffer *ringbuf, size_t max)
+{
+	size_t actual_size, head, n;
+
+	atomic_add_return_acquire(1, &ringbuf->rw_count);
+
+	actual_size = atomic_read_acquire(&ringbuf->actual_size);
+	n = max < actual_size ? max : actual_size;
+	if (n) {
+		head = atomic_read(&ringbuf->head);
+		head = (head + n) % ringbuf->size;
+		atomic_xchg(&ringbuf->head, head);
+		atomic_sub_return_release(n, &ringbuf->actual_size);
+	}
+
+	if (unlikely(!atomic_sub_return(1, &ringbuf->rw_count) &&
+	    atomic_read(&ringbuf->wait_count)))
+		wake_up(&ringbuf->wait);
+
+	return n;
+}
+
 bool ringbuffer_is_readable(struct ringbuffer *ringbuf)
 {
 	return !!atomic_read_acquire(&ringbuf->actual_size);

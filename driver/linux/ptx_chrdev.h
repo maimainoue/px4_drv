@@ -91,6 +91,8 @@ struct ptx_chrdev {
 	wait_queue_head_t ringbuf_wait;
 	size_t ringbuf_threshold_size;
 	size_t ringbuf_write_size;
+	/* 受信中の再選局の完了時に、リングバッファに残っていた前の搬送波の TS の量。読み出し側が、次の read() で捨てる。 */
+	atomic_t stale_bytes;
 	/* ISDB-C を受信できる機種がキャラクタデバイスを作った後に設定する (ほかの機種では 0 のまま使わない)
 	 * ブリッジで null パケットを除いているか (TSMF を分離する受信機は、TS を選んだ後で除く) */
 	bool discard_null_packets;
