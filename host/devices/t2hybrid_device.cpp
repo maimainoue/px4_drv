@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <thread>
@@ -26,6 +27,8 @@
 namespace px4 {
 namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
+	/* 制御転送の取り消し後に、完了を待つ最長の時間 */
+	constexpr unsigned int kControlCancelWaitMs = 1000;
 	/* 選局に使う周波数 (kHz) の範囲。公式と標準の cx231xx の双方で、これより外は受信できない。 */
 	constexpr std::uint32_t kMinFreqKhz = 93000;
 	constexpr std::uint32_t kMaxFreqKhz = 773000;
@@ -172,27 +175,45 @@ int T2hybridDevice::Control(u8 request_type, u8 request, u16 value, u16 index, v
 	setup.Index = index;
 	setup.Length = length;
 	ULONG transferred = 0;
-	OVERLAPPED overlapped = {};
+	/*
+	 * 取り消しが完了しないドライバーでは、要求の完了までカーネルが OVERLAPPED と転送バッファーを参照し続ける。
+	 * 呼び出しの戻りでスタックと呼び出し側のバッファーが無効になるため、これらはヒープの一時領域に置き、
+	 * 完了を確認できないときだけ解放せずに残す。
+	 */
+	struct PendingControl {
+		OVERLAPPED overlapped = {};
+		std::vector<UCHAR> buffer;
+	};
+	auto pending = std::make_unique<PendingControl>();
+	pending->buffer.assign(buffer ? static_cast<const UCHAR *>(buffer) : nullptr,
+			       buffer ? static_cast<const UCHAR *>(buffer) + length : nullptr);
+	OVERLAPPED &overlapped = pending->overlapped;
 	overlapped.hEvent = control_event_;
-	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup, static_cast<PUCHAR>(buffer), length, &transferred,
-				    &overlapped)) {
+	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup, length ? pending->buffer.data() : nullptr, length,
+				    &transferred, &overlapped)) {
 		DWORD error = GetLastError();
 		if (error == ERROR_IO_PENDING) {
 			const DWORD wait = WaitForSingleObject(overlapped.hEvent, timeout_ms);
-			if (wait == WAIT_TIMEOUT) {
-				/* 転送を取り消し、完了するまで OVERLAPPED を保持する。 */
-				CancelIoEx(usb_dev_.dev, &overlapped);
-				WaitForSingleObject(overlapped.hEvent, INFINITE);
-				return -ETIMEDOUT;
-			}
 			if (wait != WAIT_OBJECT_0) {
+				/*
+				 * 取り消しは完了を保証しない。待ちに期限を設け、期限内に完了しないときは機器を使用不能として
+				 * 制御のロックを手放す。要求が残るため、一時領域と制御用イベントは解放しない。
+				 */
 				CancelIoEx(usb_dev_.dev, &overlapped);
-				WaitForSingleObject(overlapped.hEvent, INFINITE);
-				return -EIO;
+				if (WaitForSingleObject(overlapped.hEvent, kControlCancelWaitMs) != WAIT_OBJECT_0) {
+					msg_err("T2hybrid: control transfer did not complete after cancellation; device marked unavailable\n");
+					available_ = false;
+					(void)pending.release();
+					control_event_ = nullptr;
+					return -ETIMEDOUT;
+				}
+				return wait == WAIT_TIMEOUT ? -ETIMEDOUT : -EIO;
 			}
 			error = GetOverlappedResult(usb_dev_.dev, &overlapped, &transferred, FALSE) ? ERROR_SUCCESS
-												   : GetLastError();
+												       : GetLastError();
 		}
+		if (error == ERROR_SUCCESS && length && buffer && (request_type & 0x80))
+			memcpy(buffer, pending->buffer.data(), (std::min<size_t>)(transferred, length));
 		if (error == ERROR_SUCCESS)
 			return static_cast<int>(transferred);
 		if (error == ERROR_SEM_TIMEOUT)
@@ -204,6 +225,8 @@ int T2hybridDevice::Control(u8 request_type, u8 request, u16 value, u16 index, v
 			request_type, request, value, index, static_cast<unsigned long>(error));
 		return -EIO;
 	}
+	if (length && buffer && (request_type & 0x80))
+		memcpy(buffer, pending->buffer.data(), (std::min<size_t>)(transferred, length));
 	return static_cast<int>(transferred);
 #endif
 }
@@ -283,7 +306,14 @@ int T2hybridDevice::Init()
 	stream_usb_dev_ = usb_dev_;
 	stream_usb_dev_.winusb = ts_interface_;
 #endif
-	SetAltSetting(0);
+	/* 代替設定 0 を確立できない機器は、TS の経路が使えない。受信機として登録しない。 */
+	{
+		const int alt_ret = SetAltSetting(0);
+		if (alt_ret) {
+			msg_err("T2hybrid: setting alternate setting 0 failed: %d\n", alt_ret);
+			return NoteResult(alt_ret);
+		}
+	}
 
 	static const struct t2hybrid_ops ops = {
 		&T2hybridDevice::ControlCallback,
@@ -315,6 +345,7 @@ int T2hybridDevice::Init()
 	stream_bus_.usb.streaming.urb_num = max_urbs_;
 	stream_bus_.usb.streaming.iso_packets = CX23102_TS_ISO_PACKETS_PER_URB;
 	stream_bus_.usb.streaming.iso_packet_size = CX23102_TS_ISO_PACKET_SIZE;
+	stream_bus_.usb.streaming.iso_gap_handler = IsoGapHandler;
 	stream_bus_.usb.streaming.fail_on_error = true;
 	ret = itedtv_bus_init(&stream_bus_);
 	if (ret)
@@ -416,6 +447,13 @@ void T2hybridDevice::EmitPacket(void *context, const t230c_ts_u8 *packet)
 	auto &device = *static_cast<T2hybridDevice *>(context);
 	std::size_t length = T230C_TS_PACKET_SIZE;
 	device.buffer_->Write(packet, length);
+}
+
+/* 異常な ISO パケットを捨てた位置。前後は連続しないため、同期層の端数を捨てて、次の境界から同期し直す。 */
+void T2hybridDevice::IsoGapHandler(void *context)
+{
+	auto &device = *static_cast<T2hybridDevice *>(context);
+	t230c_ts_sync_reset(&device.sync_);
 }
 
 int T2hybridDevice::StreamHandler(void *context, void *data, std::uint32_t size)
@@ -660,6 +698,11 @@ bool T2hybridDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 				result = state == TSMF_FILTER_FOUND;
 				if (!result)
 					ret = -ENODATA;
+				break;
+			}
+			/* 抜去や転送の失敗で TS が来なくなると、状態は SEARCHING のままになる。期限まで待たずに、失敗として戻る。 */
+			if (parent_.stream_failed_) {
+				ret = -EIO;
 				break;
 			}
 			const auto remaining = parent_.deadline_ - std::chrono::steady_clock::now();

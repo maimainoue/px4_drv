@@ -44,6 +44,7 @@ private:
 	static void SleepCallback(void *context, unsigned int milliseconds);
 	static u64 NowCallback(void *context);
 	static int StreamHandler(void *context, void *data, std::uint32_t size);
+	static void IsoGapHandler(void *context);
 	static void EmitPacket(void *context, const t230c_ts_u8 *packet);
 
 	int Control(u8 request_type, u8 request, u16 value, u16 index, void *buffer, u16 length, u32 timeout_ms);

@@ -64,6 +64,11 @@ struct itedtv_usb_context {
 	void *iso_buffer;
 	size_t iso_buffer_size;
 	USBD_ISO_PACKET_DESCRIPTOR *iso_desc;
+	/*
+	 * Abort の後も完了しない転送が残った。完了するまでドライバーが OVERLAPPED とバッファーを参照するため、
+	 * 解放せずに手放す (itedtv_usb_clean_iso())。ワーカーが立て、ワーカーの終了後に読む。
+	 */
+	bool iso_abandoned;
 	/* 状態が異常だったパケットの数 */
 	volatile LONG64 iso_packet_errors;
 };
@@ -547,7 +552,7 @@ exit:
  * isochronous 転送の完了後、データのあるパケットだけを、その転送の領域の先頭へ詰める。長さは詰めた後の合計。
  * パケットの位置は、パケットの長さの固定の間隔 (iso_packet_size) とする。状態が異常なパケットは捨てる。
  */
-static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t index)
+static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t index, uint32_t *gaps, uint32_t *ngaps)
 {
 	const uint32_t packets = ctx->iso_packets;
 	const uint32_t packet_size = ctx->iso_packet_size;
@@ -555,9 +560,13 @@ static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t in
 	USBD_ISO_PACKET_DESCRIPTOR *desc = ctx->iso_desc + (size_t)index * packets;
 	size_t out = 0;
 
+	*ngaps = 0;
 	for (uint32_t i = 0; i < packets; i++) {
 		if (!USBD_SUCCESS(desc[i].Status)) {
 			InterlockedIncrement64(&ctx->iso_packet_errors);
+			/* 捨てたパケットの前後は、バイト列として連続しない。位置を記録して、受け側の同期を切る。 */
+			if (*ngaps < ITEDTV_BUS_ISO_MAX_GAPS && (!*ngaps || gaps[*ngaps - 1] != out))
+				gaps[(*ngaps)++] = (uint32_t)out;
 		} else if (desc[i].Length) {
 			size_t len = desc[i].Length > packet_size ? packet_size : desc[i].Length;
 			if (out != (size_t)i * packet_size)
@@ -567,6 +576,9 @@ static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t in
 	}
 	return out;
 }
+
+static void itedtv_usb_iso_reap(struct itedtv_usb_context *ctx, struct itedtv_usb_work *works, uint32_t num,
+				WINUSB_INTERFACE_HANDLE winusb);
 
 static BOOL itedtv_usb_iso_submit(struct itedtv_usb_context *ctx, uint32_t index, BOOL continue_stream)
 {
@@ -635,13 +647,16 @@ static unsigned __stdcall itedtv_winusb_iso_worker(void *arg)
 		}
 
 		if (WinUsb_GetOverlappedResult(winusb, &work->ol, &rlen, TRUE)) {
-			size_t actual = itedtv_usb_iso_compact(ctx, idx);
+			uint32_t gaps[ITEDTV_BUS_ISO_MAX_GAPS];
+			uint32_t ngaps = 0;
+			size_t actual = itedtv_usb_iso_compact(ctx, idx, gaps, &ngaps);
 
 			InterlockedIncrement64(&ctx->completed_reads);
 			InterlockedExchangeAdd64(&ctx->completed_bytes, (LONG64)actual);
-			if (actual) {
-				void *base = (unsigned char *)ctx->iso_buffer + (size_t)idx * transfer_size;
-				if (ctx->stream_handler(ctx->ctx, base, (uint32_t)actual) && bus->usb.streaming.fail_on_error) {
+			if (actual || ngaps) {
+				unsigned char *base = (unsigned char *)ctx->iso_buffer + (size_t)idx * transfer_size;
+				if (itedtv_bus_deliver_iso(ctx->stream_handler, bus->usb.streaming.iso_gap_handler, ctx->ctx, base,
+							   actual, gaps, ngaps) && bus->usb.streaming.fail_on_error) {
 					work->can_submit = true;
 					ctx->stream_handler(ctx->ctx, NULL, 0);
 					break;
@@ -688,21 +703,13 @@ static unsigned __stdcall itedtv_winusb_iso_worker(void *arg)
 			}
 		}
 	}
-	/* 完了を回収してから、OVERLAPPED とバッファーを解放する。 */
-	for (i = 0; i < num; i++) {
-		ULONG transferred;
-		if (!works[i].can_submit)
-			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, TRUE);
-	}
+	/* 完了を回収してから、OVERLAPPED とバッファーを解放する (回収できなければ、解放せずに手放す)。 */
+	itedtv_usb_iso_reap(ctx, works, num, winusb);
 	goto exit;
 
 startup_failed:
 	WinUsb_AbortPipe(winusb, endpoint);
-	for (i = 0; i < num; i++) {
-		ULONG transferred;
-		if (!works[i].can_submit)
-			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, TRUE);
-	}
+	itedtv_usb_iso_reap(ctx, works, num, winusb);
 	InterlockedExchange(&ctx->streaming, 0);
 	InterlockedExchange(&ctx->startup_result, startup_result ? startup_result : -EIO);
 	SetEvent(ctx->startup_event);
@@ -710,6 +717,28 @@ startup_failed:
 exit:
 	dev_dbg(bus->dev, "itedtv_winusb_iso_worker: exit\n");
 	return 0;
+}
+
+/*
+ * Abort 後の転送を回収する。待ちには上限を設け、機器が応答しなくても停止処理を戻す。
+ * 上限内に完了しなかった転送がある場合は、そのバッファーを解放できないため、iso_abandoned を立てる。
+ */
+#define ITEDTV_ISO_REAP_TIMEOUT_MS 1000
+static void itedtv_usb_iso_reap(struct itedtv_usb_context *ctx, struct itedtv_usb_work *works, uint32_t num,
+				WINUSB_INTERFACE_HANDLE winusb)
+{
+	uint32_t i;
+
+	for (i = 0; i < num; i++) {
+		ULONG transferred;
+
+		if (works[i].can_submit)
+			continue;
+		if (WaitForSingleObject(works[i].ol.hEvent, ITEDTV_ISO_REAP_TIMEOUT_MS) == WAIT_OBJECT_0)
+			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, FALSE);
+		else
+			ctx->iso_abandoned = true;
+	}
 }
 
 /* isochronous の受信を始める。呼び出し側は ctx->lock を持つ。 */
@@ -722,7 +751,7 @@ static int itedtv_usb_start_iso_streaming(struct itedtv_bus *bus, struct itedtv_
 	int ret = 0;
 	uint32_t i;
 
-	if (!packet_size || !num || num > 64 || !endpoint || packets > UINT32_MAX / packet_size ||
+	if (!packet_size || !num || num > 64 || !endpoint || packets > ITEDTV_BUS_ISO_MAX_GAPS || packets > UINT32_MAX / packet_size ||
 	    (size_t)packets * packet_size > UINT32_MAX / num)
 		return -EINVAL;
 
@@ -735,6 +764,8 @@ static int itedtv_usb_start_iso_streaming(struct itedtv_bus *bus, struct itedtv_
 	ctx->works = calloc(num, sizeof(*ctx->works));
 	if (!ctx->works)
 		return -ENOMEM;
+	/* 途中で失敗しても、確保済みのイベントと works を itedtv_usb_clean_iso() が解放できるよう、先に印を付ける。 */
+	ctx->iso = true;
 	for (i = 0; i < num; i++) {
 		ctx->works[i].ctx = ctx;
 		ctx->works[i].ol.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -818,6 +849,21 @@ static void itedtv_usb_clean_iso(struct itedtv_usb_context *ctx)
 
 	if (!ctx->iso && !ctx->iso_handle && !ctx->iso_buffer)
 		return;
+	if (ctx->iso_abandoned) {
+		/* 完了しない転送が OVERLAPPED、イベント、登録済みバッファーを参照している。解放せずに、参照だけ手放す。 */
+		ctx->iso_abandoned = false;
+		ctx->iso_handle = NULL;
+		ctx->iso_buffer = NULL;
+		ctx->iso_desc = NULL;
+		ctx->works = NULL;
+		ctx->num_urb = 0;
+		ctx->num_works = 0;
+		ctx->iso = false;
+		ctx->iso_buffer_size = 0;
+		ctx->stream_handler = NULL;
+		ctx->ctx = NULL;
+		return;
+	}
 	if (ctx->iso_handle) {
 		WinUsb_UnregisterIsochBuffer(ctx->iso_handle);
 		ctx->iso_handle = NULL;
