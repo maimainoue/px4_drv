@@ -200,6 +200,8 @@ int T2hybridDevice::Control(u8 request_type, u8 request, u16 value, u16 index, v
 		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_GEN_FAILURE || error == ERROR_NO_SUCH_DEVICE ||
 		    error == ERROR_FILE_NOT_FOUND)
 			return -ENODEV;
+		msg_err("T2hybrid: control transfer failed: request_type=0x%02x request=0x%02x value=0x%04x index=0x%04x error=%lu\n",
+			request_type, request, value, index, static_cast<unsigned long>(error));
 		return -EIO;
 	}
 	return static_cast<int>(transferred);

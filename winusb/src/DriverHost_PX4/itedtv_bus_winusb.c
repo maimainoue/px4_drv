@@ -672,8 +672,23 @@ static unsigned __stdcall itedtv_winusb_iso_worker(void *arg)
 		break;
 	}
 
-	WinUsb_AbortPipe(winusb, endpoint);
-	/* Abort の後も完了を回収してから、OVERLAPPED とバッファーを解放する。 */
+	/*
+	 * 通常の停止 (streaming が 0) では、予約済みの転送を取り消さず、自然な完了を待つ。isochronous の 1 転送は
+	 * 32 マイクロフレーム (4 ミリ秒) で終わる。実行中の isochronous 転送を WinUsb_AbortPipe で取り消すと、
+	 * 検証環境 (Proxmox の USB パススルー) では、機器が USB リセットされ、以後の制御転送が ERROR_BAD_COMMAND で
+	 * 失敗し続けた。完了しない場合 (機器の消失など) と、受信側の失敗で止める場合だけ、取り消す。
+	 */
+	if (ctx->streaming) {
+		WinUsb_AbortPipe(winusb, endpoint);
+	} else {
+		for (i = 0; i < num; i++) {
+			if (!works[i].can_submit && WaitForSingleObject(works[i].ol.hEvent, 1000) == WAIT_TIMEOUT) {
+				WinUsb_AbortPipe(winusb, endpoint);
+				break;
+			}
+		}
+	}
+	/* 完了を回収してから、OVERLAPPED とバッファーを解放する。 */
 	for (i = 0; i < num; i++) {
 		ULONG transferred;
 		if (!works[i].can_submit)
@@ -977,7 +992,8 @@ static int itedtv_usb_stop_streaming(struct itedtv_bus *bus)
 		return 0;
 	}
 	InterlockedExchange(&ctx->streaming, 0);
-	if (bus->usb.streaming.fail_on_error || ctx->iso)
+	/* isochronous は、ワーカーが予約済みの転送の完了を待つ (取り消すと機器がリセットされた)。 */
+	if (bus->usb.streaming.fail_on_error && !ctx->iso)
 		WinUsb_AbortPipe(bus->usb.dev->winusb, bus->usb.streaming.endpoint ? bus->usb.streaming.endpoint : 0x84);
 
 	WaitForSingleObject(ctx->worker_thread, INFINITE);
