@@ -105,7 +105,7 @@ static u8 r828d_bitrev8(u8 v)
 
 int r828d_plan(u32 freq_khz, struct r828d_plan *plan)
 {
-	u32 lo = freq_khz + R828D_IF_KHZ;
+	u32 lo;
 	u32 pll_ref = R828D_XTAL_KHZ;
 	u32 mix_div = 2;
 	u32 vco, nint, fra;
@@ -118,6 +118,13 @@ int r828d_plan(u32 freq_khz, struct r828d_plan *plan)
 	if (!plan || !freq_khz)
 		return -EINVAL;
 	memset(plan, 0, sizeof(*plan));
+	/*
+	 * 分周比 2 でも、LO が VCO の上限の半分以上なら範囲外。32 ビットの加算と乗算の折り返しで、
+	 * 範囲外の周波数が VCO の範囲に入って受理されないよう、先に 64 ビットで判定する。
+	 */
+	if ((u64)freq_khz + R828D_IF_KHZ >= R828D_VCO_MAX_KHZ / 2)
+		return -ERANGE;
+	lo = freq_khz + R828D_IF_KHZ;
 	plan->lo_khz = lo;
 
 	for (i = 0; i + 1 < R828D_NUM_RANGES; i++) {
@@ -221,8 +228,18 @@ static int r828d_write(struct r828d *dev, u8 reg, const u8 *data, u16 len)
 		return ret;
 	ret = dev->ops->write(dev->priv, reg, data, len);
 	if (ret) {
-		if (ret == -ENODEV)
+		if (ret == -ENODEV) {
 			r828d_set_available(dev, false);
+		} else {
+			/*
+			 * タイムアウトや短い転送のように、機器が書き込みを適用したか分からない失敗では、シャドウと
+			 * チップの値が食い違う可能性がある。シャドウは、次の選局で未変更のビットとレジスタ 0x10 の
+			 * 書き戻しに使うため、状態を無効にして、初期化からやり直させる (期限切れは、機器へ書く前の
+			 * 中断で、シャドウはチップと一致しているため、ここへは来ない)。
+			 */
+			dev->state_valid = false;
+			dev->has_lock = false;
+		}
 		return ret;
 	}
 	for (i = 0; i < len; i++) {
@@ -513,11 +530,11 @@ int r828d_tune(struct r828d *dev, u32 freq_khz)
 		return -ENODEV;
 	if (!dev->state_valid)
 		return -ENXIO;
+	/* 選局の要求を受けた時点で、前回のロックは無効。範囲外でプランを作れずに戻る場合も含む。 */
+	dev->has_lock = false;
 	ret = r828d_plan(freq_khz, &p);
 	if (ret)
 		return ret;
-
-	dev->has_lock = false;
 
 	/*
 	 * 前半: 公式は、選局のたびに、レジスタを書き直す。初期化の直後 (チップが初期値の状態) と、選局を

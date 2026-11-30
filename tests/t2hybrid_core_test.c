@@ -1746,6 +1746,27 @@ static void test_requires_state(void)
 	CHECK(m.calls == 0);
 }
 
+/* 範囲外の周波数と無効な IMR は、最初の転送より前に断り、ポートと状態を変えない。 */
+static void test_invalid_arguments_before_transfer(void)
+{
+	struct mock m;
+	struct t2hybrid dev;
+	const struct warm_vec *v = &warm_vecs[1];
+
+	setup(&m, &dev, &ops_noclock);
+	make_warm(&dev, v);
+	CHECK(t2hybrid_tune(&dev, 2000000) == -ERANGE);
+	CHECK(t2hybrid_tune(&dev, 2148478578U) == -ERANGE);
+	CHECK(t2hybrid_tune(&dev, 0) == -EINVAL);
+	CHECK(m.calls == 0);
+	CHECK(dev.tuner.state_valid);
+	/* t2hybrid_start() も同じ。復調器が動作していても、転送しない。 */
+	CHECK(t2hybrid_start(&dev, 2000000, 0x22, 0x00, 0x23, 0x21) == -ERANGE);
+	CHECK(t2hybrid_start(&dev, 369000, 0xc2, 0x00, 0x23, 0x21) == -EINVAL);
+	CHECK(t2hybrid_start(&dev, 369000, 0x22, 0x00, 0x23, 0xe1) == -EINVAL);
+	CHECK(m.calls == 0);
+}
+
 /* 操作全体の期限が過ぎていれば、転送せずに -ETIMEDOUT。 */
 static void test_deadline(void)
 {
@@ -1891,6 +1912,15 @@ static void test_poll_refused_outside_demod_port(void)
 	CHECK(t2hybrid_poll(&dev, &r) == -EAGAIN);
 	CHECK(m.calls == 0);
 	CHECK(t2hybrid_poll(&dev, NULL) == -EINVAL);
+	/* ロックと C/N の読み出しも、同じ状態では復調器へ送らない (選局の失敗でチューナーのポートが残った場合) */
+	{
+		bool locked = true;
+		s32 cnr = 0;
+
+		CHECK(t2hybrid_read_lock(&dev, &locked) == -EAGAIN);
+		CHECK(t2hybrid_read_cnr(&dev, &cnr) == -EAGAIN);
+		CHECK(m.calls == 0);
+	}
 	/* 復調器のポートへ切り替えると、定期処理ができる */
 	CHECK(cx23102_select_demod_port(&dev.bridge) == 0);
 	m.calls = 0;
@@ -1927,6 +1957,8 @@ static void test_read_lock_and_cnr(void)
 
 	setup(&m, &dev, &ops_noclock);
 	dev.demod.active = true;
+	/* 復調器のポートが選ばれていないと、読み出しは断られる (test_poll_refused_outside_demod_port) */
+	CHECK(cx23102_select_demod_port(&dev.bridge) == 0);
 	m.reply[0] = 0x9f; /* 0x85 のビット 6 が 0、0x89 のビット 0 が 1 */
 	CHECK(t2hybrid_read_lock(&dev, &locked) == 0 && locked);
 	m.reply[0] = 0x14; /* 0x89 のビット 0 が 0 */
@@ -1969,6 +2001,7 @@ int main(void)
 	test_failure_aborts_tune();
 	test_disconnect_discards_all_layers();
 	test_requires_state();
+	test_invalid_arguments_before_transfer();
 	test_deadline();
 	test_tuner_wire_formats();
 	test_demod_wire_formats();

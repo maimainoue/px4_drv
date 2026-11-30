@@ -215,6 +215,19 @@ int t2hybrid_start(struct t2hybrid *dev, u32 freq_khz, u8 init_imr_gain, u8 init
 		return -ENODEV;
 	if (!dev->demod.active)
 		return -ENXIO;
+	/*
+	 * 最初の転送より前に、引数を検査する。復調器の準備とチューナーポートへの切り替えの後で失敗すると、
+	 * 復調器のポートへ戻れないまま残る。無効な要求では、現在のポートと状態を変えない。
+	 */
+	if (init_imr_gain & 0xc0 || init_imr_phase & 0xc0 || tune_imr_gain & 0xc0 || tune_imr_phase & 0xc0)
+		return -EINVAL;
+	{
+		struct r828d_plan plan;
+
+		ret = r828d_plan(freq_khz, &plan);
+		if (ret)
+			return ret;
+	}
 	STEP(cx23102_digital_prepare(&dev->bridge, true));
 	STEP(mn88473_prepare_tune(&dev->demod));
 	STEP(cx23102_select_tuner_port(&dev->bridge));
@@ -237,6 +250,14 @@ int t2hybrid_tune(struct t2hybrid *dev, u32 freq_khz)
 		return -ENODEV;
 	if (!dev->demod.active || !dev->tuner.state_valid)
 		return -ENXIO;
+	/* 範囲外の周波数は、最初の転送より前に断り、現在のポートと状態を変えない (t2hybrid_start() も同じ)。 */
+	{
+		struct r828d_plan plan;
+
+		ret = r828d_plan(freq_khz, &plan);
+		if (ret)
+			return ret;
+	}
 	STEP(cx23102_digital_prepare(&dev->bridge, false));
 	STEP(mn88473_prepare_tune(&dev->demod));
 	STEP(cx23102_select_tuner_port(&dev->bridge));
@@ -247,10 +268,23 @@ out:
 	return t2hybrid_finish(dev, ret);
 }
 
+/*
+ * 復調器のポートが選ばれていない間 (選局の途中や、失敗して戻れなかった後) は、復調器への転送を断る。
+ * チューナーのポートのまま復調器のレジスタを読むと、I2C の要求がチューナーへ届き、選局の列を乱す。
+ * 切断と未初期化のときは、断らずに、下位層が -ENODEV などを返す。
+ */
+static bool t2hybrid_demod_port_blocked(const struct t2hybrid *dev)
+{
+	return dev->demod.available && dev->bridge.available &&
+	       !(dev->bridge.pwr_ctl_valid && dev->bridge.pwr_ctl == CX23102_PWR_DEMOD_PORT);
+}
+
 int t2hybrid_read_lock(struct t2hybrid *dev, bool *locked)
 {
 	if (!dev)
 		return -EINVAL;
+	if (t2hybrid_demod_port_blocked(dev))
+		return -EAGAIN;
 	return t2hybrid_finish(dev, mn88473_read_lock(&dev->demod, locked));
 }
 
@@ -258,6 +292,8 @@ int t2hybrid_read_cnr(struct t2hybrid *dev, s32 *cnr_mdb)
 {
 	if (!dev)
 		return -EINVAL;
+	if (t2hybrid_demod_port_blocked(dev))
+		return -EAGAIN;
 	return t2hybrid_finish(dev, mn88473_read_cnr(&dev->demod, cnr_mdb));
 }
 
@@ -266,8 +302,7 @@ int t2hybrid_poll(struct t2hybrid *dev, struct mn88473_poll *out)
 	if (!dev || !out)
 		return -EINVAL;
 	/* チューナーのポートが選ばれている間 (選局の途中) の復調器への転送は、選局の列を乱すため、断る。 */
-	if (dev->demod.available && dev->bridge.available &&
-	    !(dev->bridge.pwr_ctl_valid && dev->bridge.pwr_ctl == CX23102_PWR_DEMOD_PORT))
+	if (t2hybrid_demod_port_blocked(dev))
 		return -EAGAIN;
 	return t2hybrid_finish(dev, mn88473_poll(&dev->demod, out));
 }

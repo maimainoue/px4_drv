@@ -1851,6 +1851,9 @@ static void test_write_failure_aborts(void)
 		CHECK(m.writes == k + 1);
 		CHECK(!dev.has_lock);
 		CHECK(dev.available);
+		/* 機器が書き込みを適用したか分からない失敗では、シャドウを機器の状態として使わせない (次の選局は初期化から) */
+		CHECK(!dev.state_valid);
+		CHECK(r828d_tune(&dev, v->freq_khz) == -ENXIO);
 		/* 失敗した書き込みのレジスタは、その選局の中で、それより前に別の書き込みが無い限り、元の値のまま */
 		if (k == 0)
 			CHECK(!memcmp(before, dev.shadow, sizeof(before)));
@@ -1982,7 +1985,11 @@ static void test_plan_range(void)
 	CHECK(r828d_plan(0, &p) == -EINVAL);
 	CHECK(r828d_plan(369000, NULL) == -EINVAL);
 	setup(&m, &dev, v);
+	/* 前回の選局でロックしていても、範囲外の要求で、ロックの記録は残らない */
+	dev.has_lock = true;
 	CHECK(r828d_tune(&dev, 2000000) == -ERANGE);
+	CHECK(!dev.has_lock);
+	CHECK(dev.state_valid);
 	CHECK(m.total_calls == 0);
 }
 
@@ -2035,6 +2042,10 @@ static void test_range_boundaries(void)
 		CHECK(at.range_index == i);
 		CHECK(below.range_index == i - 1);
 	}
+	/* 32 ビットの折り返しで、範囲外の周波数が VCO の範囲に入って受理されないこと (2148478578 kHz は 2 倍で 2000000 に折り返す)。 */
+	CHECK(r828d_plan(2148478578U, &(struct r828d_plan){ 0 }) == -ERANGE);
+	CHECK(r828d_plan(0xffffffffU, &(struct r828d_plan){ 0 }) == -ERANGE);
+	CHECK(r828d_plan(0xffffffffU - R828D_IF_KHZ + 1, &(struct r828d_plan){ 0 }) == -ERANGE);
 	/* 採取で確認した帯の境界は、成功すること (VCO の範囲に入っている)。 */
 	CHECK(r828d_plan(588000 - R828D_IF_KHZ, &(struct r828d_plan){ 0 }) == 0);
 	CHECK(r828d_plan(450000 - R828D_IF_KHZ, &(struct r828d_plan){ 0 }) == 0);

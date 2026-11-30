@@ -133,8 +133,15 @@ int cx23102_reg_write(struct cx23102 *dev, u16 reg, u32 value)
 	cx23102_put_le32(buf, value);
 	ret = cx23102_transfer(dev, CX23102_REQ_OUT, CX23102_REQ_REG_WRITE, CX23102_REG_VALUE, reg,
 			       buf, sizeof(buf));
-	if (ret)
+	if (ret) {
+		/*
+		 * タイムアウトや短い転送では、機器が書き込みを適用したか分からない。記録を残すと、実際に切り替わった
+		 * ポートと食い違い、定期処理などが誤ったポートへ転送する。次の書き込みの成功まで、記録を無効にする。
+		 */
+		if (reg == CX23102_REG_PWR_CTL_EN)
+			dev->pwr_ctl_valid = false;
 		return ret;
+	}
 	if (reg == CX23102_REG_PWR_CTL_EN) {
 		dev->pwr_ctl = value;
 		dev->pwr_ctl_valid = true;

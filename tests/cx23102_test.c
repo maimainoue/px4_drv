@@ -303,7 +303,10 @@ static void test_epipe_keeps_state(void)
 	m.fail_ret = -EPIPE;
 	CHECK(cx23102_reg_write(&dev, CX23102_REG_PWR_CTL_EN, 0x15f) == -EPIPE);
 	CHECK(dev.available);
-	/* 失敗した書き込みの値は、記録しない。 */
+	/* 失敗した書き込みは、機器が適用したか分からない。前の値も、新しい値も、有効な記録として残さない。 */
+	CHECK(!dev.pwr_ctl_valid);
+	/* 次の書き込みが成功すると、記録は戻る。 */
+	CHECK(cx23102_reg_write(&dev, CX23102_REG_PWR_CTL_EN, 0x15e) == 0);
 	CHECK(dev.pwr_ctl_valid && dev.pwr_ctl == 0x15e);
 }
 
