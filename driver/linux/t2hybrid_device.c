@@ -43,6 +43,8 @@
 #define T2HYBRID_TUNE_IMR_PHASE 0x21
 /* 1 回の選局全体の期限 (チューナーの初期化と校正を含む冷えた状態の開始が、最長で約 3 秒) */
 #define T2HYBRID_TUNE_DEADLINE_MS 8000U
+/* 完了処理から出し直せなかった ISO URB を、ワークで出し直す間隔 */
+#define T2HYBRID_RESUBMIT_RETRY_MS 10U
 
 static void t2hybrid_device_release(struct kref *kref);
 
@@ -128,6 +130,20 @@ static void t2hybrid_stream_feed(struct t2hybrid_stream_context *stream, const u
 	spin_unlock_irqrestore(&stream->lock, flags);
 }
 
+/*
+ * 異常な ISO パケットを捨てた位置。前後の断片は、バイト列として連続しない。同期済みの状態では、同期層は先頭の
+ * 同期バイトと長さしか確認しないため、残った端数に次の断片を連結すると、混成パケットを出力する。
+ * 端数を捨てて、次の境界から同期し直す。欠落のない短い転送では、端数を保持する必要があるため、呼ばない。
+ */
+static void t2hybrid_stream_gap(struct t2hybrid_stream_context *stream)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&stream->lock, flags);
+	t230c_ts_sync_reset(&stream->synchronizer);
+	spin_unlock_irqrestore(&stream->lock, flags);
+}
+
 static void t2hybrid_stream_flush(struct t2hybrid_stream_context *stream)
 {
 	unsigned long flags;
@@ -151,13 +167,16 @@ static void t2hybrid_iso_complete(struct urb *urb)
 	if (urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN ||
 	    urb->status == -ENODEV)
 		return;
-	if (urb->status)
+	if (urb->status) {
 		atomic_inc(&device->iso_errors);
+		t2hybrid_stream_gap(&device->stream);
+	}
 	for (i = 0; i < (unsigned int)urb->number_of_packets; i++) {
 		struct usb_iso_packet_descriptor *desc = &urb->iso_frame_desc[i];
 
 		if (desc->status) {
 			atomic_inc(&device->iso_errors);
+			t2hybrid_stream_gap(&device->stream);
 		} else if (desc->actual_length) {
 			t2hybrid_stream_feed(&device->stream, (u8 *)urb->transfer_buffer + desc->offset,
 					     desc->actual_length);
@@ -169,8 +188,44 @@ static void t2hybrid_iso_complete(struct urb *urb)
 	if (!atomic_read(&device->iso_running))
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
-	if (ret && ret != -ENODEV && ret != -ESHUTDOWN)
+	if (ret && ret != -ENODEV && ret != -ESHUTDOWN) {
 		atomic_inc(&device->iso_resubmit_failures);
+		/*
+		 * 完了処理から出し直せない URB は、この URB が戻らない限り次の完了処理が来ない。4 本すべてが失敗すると
+		 * 受信が止まったまま、受信中の状態だけが残るため、ワークで出し直す。
+		 */
+		atomic_set(&iso->need_resubmit, 1);
+		schedule_delayed_work(&device->resubmit_work, msecs_to_jiffies(T2HYBRID_RESUBMIT_RETRY_MS));
+	}
+}
+
+static void t2hybrid_iso_resubmit_work(struct work_struct *work)
+{
+	struct t2hybrid_device *device = container_of(to_delayed_work(work), struct t2hybrid_device, resubmit_work);
+	bool retry = false;
+	unsigned int i;
+
+	for (i = 0; i < T2HYBRID_ISO_URB_NUM; i++) {
+		struct t2hybrid_iso_urb *iso = &device->iso[i];
+		int ret;
+
+		/* 停止の処理が iso_running を 0 にした後は、新しい URB を出さない (停止側がこのワークの終了を待つ) */
+		if (!atomic_read(&device->iso_running))
+			return;
+		if (!atomic_read(&iso->need_resubmit))
+			continue;
+		ret = usb_submit_urb(iso->urb, GFP_KERNEL);
+		if (!ret || ret == -ENODEV || ret == -ESHUTDOWN) {
+			atomic_set(&iso->need_resubmit, 0);
+		} else {
+			atomic_inc(&device->iso_resubmit_failures);
+			retry = true;
+		}
+	}
+	if (retry && atomic_read(&device->iso_running)) {
+		dev_warn_ratelimited(device->dev, "T2hybrid: ISO URB の出し直しに失敗しています。再試行します\n");
+		schedule_delayed_work(&device->resubmit_work, msecs_to_jiffies(T2HYBRID_RESUBMIT_RETRY_MS));
+	}
 }
 
 static void t2hybrid_iso_free(struct t2hybrid_device *device)
@@ -194,6 +249,15 @@ static void t2hybrid_iso_kill(struct t2hybrid_device *device)
 	atomic_set(&device->iso_running, 0);
 	for (i = 0; i < T2HYBRID_ISO_URB_NUM; i++)
 		usb_kill_urb(device->iso[i].urb);
+	/*
+	 * 完了処理が出し直しワークを予約した後に、URB を解放してはならない。URB を止めて完了処理の終了を待ってから、
+	 * ワークの終了を待ち、ワークが出した URB をもう一度止める (ワークは iso_running が 0 なら新しく出さない)。
+	 */
+	cancel_delayed_work_sync(&device->resubmit_work);
+	for (i = 0; i < T2HYBRID_ISO_URB_NUM; i++) {
+		atomic_set(&device->iso[i].need_resubmit, 0);
+		usb_kill_urb(device->iso[i].urb);
+	}
 }
 
 /* 呼び出し側は operation_lock を持つ。代替設定を切り替えた後で呼ぶ。 */
@@ -214,6 +278,7 @@ static int t2hybrid_iso_start(struct t2hybrid_device *device)
 		struct urb *urb;
 
 		iso->device = device;
+		atomic_set(&iso->need_resubmit, 0);
 		iso->buffer = kmalloc(T2HYBRID_ISO_PACKETS * T2HYBRID_ISO_PACKET_SIZE, GFP_KERNEL);
 		urb = usb_alloc_urb(T2HYBRID_ISO_PACKETS, GFP_KERNEL);
 		if (!iso->buffer || !urb) {
@@ -265,6 +330,7 @@ static int t2hybrid_start_stream(struct t2hybrid_device *device)
 	ret = usb_set_interface(device->usb_dev, device->interface_number, CX23102_TS_ALT_OFFICIAL);
 	if (ret)
 		return ret;
+	device->alt_restore_pending = false;
 	ret = cx23102_ts_start(&device->core.bridge);
 	if (ret)
 		goto fail_alt;
@@ -285,16 +351,26 @@ static int t2hybrid_stop_stream(struct t2hybrid_device *device)
 {
 	int ret = 0;
 
-	if (!device->streaming)
+	if (!device->streaming && !device->alt_restore_pending)
 		return 0;
-	t2hybrid_iso_kill(device);
-	if (atomic_read(&device->iso_errors) || atomic_read(&device->iso_resubmit_failures))
-		dev_info(device->dev, "T2hybrid: ISO errors %d, resubmit failures %d\n",
-			 atomic_read(&device->iso_errors), atomic_read(&device->iso_resubmit_failures));
-	t2hybrid_iso_free(device);
-	if (atomic_read(&device->available))
+	if (device->streaming) {
+		t2hybrid_iso_kill(device);
+		if (atomic_read(&device->iso_errors) || atomic_read(&device->iso_resubmit_failures))
+			dev_info(device->dev, "T2hybrid: ISO errors %d, resubmit failures %d\n",
+				 atomic_read(&device->iso_errors), atomic_read(&device->iso_resubmit_failures));
+		t2hybrid_iso_free(device);
+		device->streaming = false;
+	}
+	/*
+	 * 代替設定 0 への切り替えに失敗すると、失敗後にどの代替設定が有効かは保証されない。URB は回収済みなので、
+	 * 次の停止の要求では、切り替えだけをやり直す。切断済みなら、機器へ書けないため、やり直しは不要。
+	 */
+	if (atomic_read(&device->available)) {
 		ret = usb_set_interface(device->usb_dev, device->interface_number, 0);
-	device->streaming = false;
+		device->alt_restore_pending = ret != 0;
+	} else {
+		device->alt_restore_pending = false;
+	}
 	return ret;
 }
 
@@ -353,8 +429,13 @@ static int t2hybrid_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_param
 		goto out;
 	}
 	/* 受信中の選局は、前のチャンネルの TS と端数を引き継がないよう、いったん止めてから行う */
-	resume = device->streaming;
-	if (resume)
+	/*
+	 * 再開の判断は、URB が動いているかではなく、上位層が受信を求めているか (capture_enabled) で行う。
+	 * 選局に失敗した後は URB が止まったまま受信の要求だけが残るため、同じ選局の再試行で URB を再開できなければ、
+	 * チューナーがロックしても TS が届かず、再試行は EAGAIN になり続ける。
+	 */
+	resume = READ_ONCE(device->capture_enabled);
+	if (device->streaming)
 		t2hybrid_stop_stream(device);
 	t2hybrid_set_deadline(&device->core, t2hybrid_now_ms() + T2HYBRID_TUNE_DEADLINE_MS);
 	if (!device->started) {
@@ -507,6 +588,7 @@ int t2hybrid_device_init(struct t2hybrid_device *device, struct device *dev, str
 	kref_init(&device->kref);
 	atomic_set(&device->available, 0);
 	atomic_set(&device->iso_running, 0);
+	INIT_DELAYED_WORK(&device->resubmit_work, t2hybrid_iso_resubmit_work);
 	device->dev = dev;
 	device->usb_dev = usb_dev;
 	device->interface_number = CX23102_TS_INTERFACE;
@@ -548,12 +630,21 @@ int t2hybrid_device_init(struct t2hybrid_device *device, struct device *dev, str
 	group_config.minor_base = 0;
 	group_config.chrdev_num = T2HYBRID_CHRDEV_NUM;
 	group_config.chrdev_config = &chrdev_config;
+	/*
+	 * デバイスファイルは add_group の中で公開される。公開の直後に別の CPU が開いて選局すると、
+	 * stream.chrdev を設定する前に TS の受信が始まり、完了処理が NULL を逆参照する。open、tune、set_capture は
+	 * operation_lock を取るため、設定が終わるまでこのロックを保持して、それらを待たせる。
+	 */
+	mutex_lock(&device->operation_lock);
 	ret = ptx_chrdev_context_add_group(chrdev_ctx, dev, &group_config, &chrdev_group);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&device->operation_lock);
 		goto fail_available;
+	}
 	device->chrdev_group = chrdev_group;
 	device->chrdev = &chrdev_group->chrdev[0];
 	device->stream.chrdev = device->chrdev;
+	mutex_unlock(&device->operation_lock);
 	dev_info(dev, "Astrometa T2hybrid receiver registered (ISDB-C, isochronous IN 0x81)\n");
 	return 0;
 

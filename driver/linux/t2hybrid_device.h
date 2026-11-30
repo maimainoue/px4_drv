@@ -29,6 +29,8 @@ struct t2hybrid_iso_urb {
 	struct t2hybrid_device *device;
 	struct urb *urb;
 	u8 *buffer;
+	/* 完了処理の中で出し直せなかった (GFP_ATOMIC の確保に失敗した) URB。ワークが GFP_KERNEL で出し直す。 */
+	atomic_t need_resubmit;
 };
 
 struct t2hybrid_stream_context {
@@ -60,9 +62,13 @@ struct t2hybrid_device {
 	bool started;
 	bool capture_enabled;
 	bool streaming;
+	/* URB を回収した後の、代替設定 0 への切り替えに失敗した。停止の再試行でやり直す (operation_lock の下)。 */
+	bool alt_restore_pending;
 	/* 受信を止める最中は、完了処理から URB を出し直さない */
 	atomic_t iso_running;
 	struct t2hybrid_iso_urb iso[T2HYBRID_ISO_URB_NUM];
+	/* 出し直しに失敗した URB を、完了処理の外で出し直す。全 URB が失敗しても、次の完了処理は来ないため必要になる。 */
+	struct delayed_work resubmit_work;
 	struct t2hybrid_stream_context stream;
 	/* 診断用の計数 (受信ごとに止めるときに記録する) */
 	atomic_t iso_errors;
