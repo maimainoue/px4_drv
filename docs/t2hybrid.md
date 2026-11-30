@@ -54,7 +54,7 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **カーネルのドライバーとの切り分け:** 同じ機器を、カーネルの `px4_drv` (`px4_usb`) と同時に使えません。ホストを起動する前に、`px4_drv` を外します (`rmmod px4_drv`)。標準の `cx231xx` が bind している場合は、上の手順で外します。ホストは、インターフェース 2 だけを libusb で取ります。
 - **チャンネル:** `px4rec C <13〜63> --freq-khz <kHz>` で、ISDB-C の中心周波数を指定します。物理チャンネル番号が 63 を超える UHF の波も、`C 63` に `--freq-khz` で周波数を渡して選局できます。
 - **macOS:** 同じソースですが、macOS の実機は無く、ビルドも確認していません。
-- **Windows:** WinUSB の isochronous 転送 (`WinUsb_RegisterIsochBuffer` と `WinUsb_ReadIsochPipeAsap`) を実装し、`DriverHost_PX4` の x64 と x86 のビルドは通りますが、**実機で動かしていません**。INF は、署名とカタログを用意できていないため、下書き (`winusb/pkg/inf-draft/Astrometa-T2hybrid.inf`) の段階で、`pkg/inf` には置いていません。このため、Windows で T2hybrid は使えません。
+- **Windows:** WinUSB の isochronous 転送 (`WinUsb_RegisterIsochBuffer` と `WinUsb_ReadIsochPipeAsap`) を実装し、`DriverHost_PX4` の x64 と x86 のビルドが通ります。INF (`winusb/pkg/inf/Astrometa-T2hybrid.inf`) は、他の機種と同じカタログ (`px4_drv_winusb.cat`) に収録し、署名しています。実機の確認は、仮想マシンへ USB を渡した条件の x64 だけです。この条件で、369 MHz と 441 MHz の往復 12 回と 10 分の受信、開始と停止の 100 回の繰り返し、USB の抜去と再接続で、同期喪失、transport error、continuity error が 0 でした。実機へ直接つないだ Windows、x86、30 分以上の受信は、未確認です。
 
 ## 実機で確認した範囲 (Linux)
 
@@ -73,5 +73,5 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **仮想マシン以外の環境:** 検証は、仮想マシン上で USB パススルーしたものだけです。ISO の URB を取り消すとき、仮想マシンの xHCI が `ERROR Transfer event TRB DMA ptr not part of current TD` を出します。標準の `cx231xx` でも出ており、このドライバー固有の問題ではありませんが、実機への直結では確認していません。
 - **条件:** 64QAM の ISDB-C、スクランブル番組の復号、30 分を超える受信、複数台の同時使用、定期処理 (公式の約 0.93 秒周期の状態取得) の受信中の実行。
 - **カード:** 内蔵カードリーダーはありません。
-- **Windows:** コードはビルドできますが、INF の署名とカタログが無く、実機で未確認です。
+- **Windows:** 実機へ直接つないだ環境、x86、30 分以上の受信が未確認です。
 - **macOS:** 同じソースですが、macOS の実機とビルドは確認していません。
