@@ -1,9 +1,7 @@
-; Astrometa T2hybrid (15f4:0135, CX23102 + MN88473 + R828D)  --  下書き (カタログ未収録)
-; pkg/inf には置かない。pkg/inf の INF は、同じ変更でカタログ (px4_drv_winusb.cat) の再生成と署名が必要で、
-; その署名鍵 (trustedpub.pfx) をリポジトリに持たないため、署名の準備が済んでから pkg/inf へ移す。
-; UT100B と同じく、複合デバイスの全体へ WinUSB を割り当てる。開いたハンドルはインターフェース 0 (リモコン) で、
-; TS のインターフェース 2 は、ホストが WinUsb_GetAssociatedInterface で得る。
-; 公式 (AMDVBT2Hybrid) からの切り替えと戻し方は、Geniatech (T230C) と同じ形式で、利用者向け文書に書く。
+; Astrometa T2hybrid (15f4:0135, CX23102 + MN88473 + R828D): ISDB-C only
+; This binds the composite device itself to WinUSB (same layout as Quixun-QRS-UT100B.inf), so the remote-control
+; interface (MI_00) and the official capture interface (MI_01) are not exposed. DriverHost_PX4 opens interface 0 and
+; gets the TS interface (interface 2) with WinUsb_GetAssociatedInterface.
 [Version]
 Signature="$Windows NT$"
 Class=Media
