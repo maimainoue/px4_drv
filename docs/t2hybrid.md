@@ -56,6 +56,18 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 - **macOS:** 同じソースですが、macOS の実機は無く、ビルドも確認していません。
 - **Windows:** WinUSB の isochronous 転送 (`WinUsb_RegisterIsochBuffer` と `WinUsb_ReadIsochPipeAsap`) を実装し、`DriverHost_PX4` の x64 と x86 のビルドが通ります。INF (`winusb/pkg/inf/Astrometa-T2hybrid.inf`) は、他の機種と同じカタログ (`px4_drv_winusb.cat`) に収録し、署名しています。実機の確認は、仮想マシンへ USB を渡した条件の x64 だけです。この条件で、369 MHz と 441 MHz の往復 12 回と 10 分の受信、開始と停止の 100 回の繰り返し、USB の抜去と再接続で、同期喪失、transport error、continuity error が 0 でした。実機へ直接つないだ Windows、x86、30 分以上の受信は、未確認です。
 
+## Windows で使う
+
+ビルド済みの配布物では、`BonDriver_T2hybrid_64bit` (32 ビットの録画ソフトでは `BonDriver_T2hybrid_32bit`) と `Driver` フォルダーを使います。実機の確認は、仮想マシンへ USB を渡した x64 だけです (範囲は、上の「ユーザー空間のホスト」の Windows の項目を参照)。
+
+1. **ドライバー:** [README](../README.md) の手順で `cert-install.jse` を実行し、自己署名証明書を入れてから、`Driver\Astrometa-T2hybrid.inf` をインストールします。デバイスマネージャーから INF を指定するか、管理者 PowerShell で `pnputil /add-driver Astrometa-T2hybrid.inf /install` を実行します。公式の Astrometa ドライバーから WinUSB へ切り替わり、複合デバイスの全体を WinUSB が受け持つため、公式ドライバーのリモコンとキャプチャは使えなくなります。公式ドライバーへ戻す手順は、実機で確認していません。
+2. **ファームウェア:** `dvb-demod-mn88473-01.fw` を、`DriverHost_PX4.exe` と同じフォルダーへ置きます。入手先は、上の「ファームウェア」を参照してください。ファイルが無いと、復調器を初期化できず、受信できません。名前を変えるときは、`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` の `Mn88473Firmware` を書き換えます。
+3. **BonDriver:** 録画ソフトへ `BonDriver_T2hybrid.dll` を指定します。同じフォルダーの `BonDriver_T2hybrid.ini` と `BonDriver_T2hybrid-C.ChSet.txt` が、チャンネルの定義です。チャンネル表は、他の ISDB-C の機種と同じ形式で、中心周波数は物理チャンネル番号から BonDriver が求めます。受信できる周波数は、上の「受信できる周波数」と同じです。
+
+内蔵のカードリーダーは無いため、`WinSCard.dll` は配布物に入っていません。B-CAS の処理には、外付けのカードリーダーを使います。
+
+`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` では、`T2hybridMaxUrbs` (同時に出す isochronous 転送の本数、既定は 4) と `ReceiverMaxPackets` (受信バッファーの大きさ) を調整できます。
+
 ## 実機で確認した範囲 (Linux)
 
 検証環境は、Debian 13 (カーネル 6.12.118) の仮想マシンへ USB パススルーした T2hybrid です。
