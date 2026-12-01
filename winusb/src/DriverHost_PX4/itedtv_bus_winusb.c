@@ -751,7 +751,11 @@ static int itedtv_usb_start_iso_streaming(struct itedtv_bus *bus, struct itedtv_
 	int ret = 0;
 	uint32_t i;
 
-	if (!packet_size || !num || num > 64 || !endpoint || packets > ITEDTV_BUS_ISO_MAX_GAPS || packets > UINT32_MAX / packet_size ||
+	/*
+	 * 転送枠が 1 本だと、完了した転送を再投入するときに他の予約済みの転送がなく、続けて予約できない
+	 * (フレームの欠落になる)。常に 2 本以上を予約済みにするため、2 本未満は断る。
+	 */
+	if (!packet_size || num < 2 || num > 64 || !endpoint || packets > ITEDTV_BUS_ISO_MAX_GAPS || packets > UINT32_MAX / packet_size ||
 	    (size_t)packets * packet_size > UINT32_MAX / num)
 		return -EINVAL;
 

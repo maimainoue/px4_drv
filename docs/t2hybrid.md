@@ -73,7 +73,7 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 
 内蔵のカードリーダーは無いため、`WinSCard.dll` は配布物に入っていません。B-CAS の処理には、外付けのカードリーダーを使います。
 
-`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` では、`T2hybridMaxUrbs` (同時に出す isochronous 転送の本数、既定は 4) と `ReceiverMaxPackets` (受信バッファーの大きさ) を調整できます。
+`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` では、`T2hybridMaxUrbs` (同時に出す isochronous 転送の本数、既定は 4。連続して受けるため、2 から 64 の範囲) と `ReceiverMaxPackets` (受信バッファーの大きさ) を調整できます。
 
 ### TVTest での視聴 (検証環境の VM)
 

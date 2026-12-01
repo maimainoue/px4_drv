@@ -269,7 +269,7 @@ int T2hybridDevice::Init()
 	const auto &config = device_def_.configs;
 	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
 	max_urbs_ = util::wtoui(config.Get(L"T2hybridMaxUrbs", L"4"));
-	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U || !max_urbs_ || max_urbs_ > 64)
+	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U || max_urbs_ < 2 || max_urbs_ > 64)
 		return -EINVAL;
 	receiver_packets_ = packets;
 
@@ -604,9 +604,13 @@ int T2hybridDevice::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_ || !parent_.started_)
 		return -ENODEV;
+	/* 選局 (SetFrequency) の終了で共通層の期限を無期限へ戻しているため、ロックの読み出しと、ロック後の
+	 * 受信開始の制御転送も、選局の絶対期限の内で終える。選局の外 (deadline_ が無期限) では、従来どおり。 */
+	parent_.SetCoreDeadline(parent_.deadline_);
 	int ret = parent_.NoteResult(t2hybrid_read_lock(&parent_.core_, &locked));
 	if (!ret && locked && parent_.buffer_started_)
 		ret = parent_.StartUsbStream();
+	parent_.SetCoreDeadline((std::chrono::steady_clock::time_point::max)());
 	return ret;
 }
 
