@@ -1726,6 +1726,9 @@ struct mock {
 	unsigned int total_calls;
 	u64 now;
 	unsigned int slept_ms;
+	/* 注入した書き込み失敗の時点の total_calls と slept_ms。失敗後に読み出しや待機へ進まないことの確認に使う。 */
+	unsigned int calls_at_fail;
+	unsigned int slept_at_fail;
 };
 
 /* ロック中の読み出し。公式の採取: 69 c0 0e (チップが返したまま)。ビットを反転すると data[2] = 0x70 で、ビット 6 が立つ。 */
@@ -1740,10 +1743,13 @@ static int mock_write(void *priv, u8 reg, const u8 *data, u16 len)
 	unsigned int n = m->writes++;
 
 	m->total_calls++;
-	if (m->fail_write_at >= 0 && n == (unsigned int)m->fail_write_at)
+	if (m->fail_write_at >= 0 && n == (unsigned int)m->fail_write_at) {
+		m->calls_at_fail = m->total_calls;
+		m->slept_at_fail = m->slept_ms;
 		return m->fail_ret;
+	}
 	/* 選局のレジスタ 0x0a だけ、公式の採取 (0xc9) から意図して変えている (R828D_TUNE_REG0A)。 */
-	if (e && e->type == EV_WRITE && e->reg == 0x0a && len == 1 && e->len == 1 && e->data[0] == 0xc9 &&
+	if (e && e->type == EV_WRITE && reg == 0x0a && e->reg == 0x0a && len == 1 && e->len == 1 && e->data[0] == 0xc9 &&
 	    data[0] == R828D_TUNE_REG0A) {
 		m->reg0a_deviations++;
 		m->pos++;
@@ -1849,6 +1855,8 @@ static void test_write_failure_aborts(void)
 		ret = r828d_tune(&dev, v->freq_khz);
 		CHECK(ret == -EPIPE);
 		CHECK(m.writes == k + 1);
+		/* 失敗後に、読み出しも待機も行わない */
+		CHECK(m.total_calls == m.calls_at_fail && m.slept_ms == m.slept_at_fail);
 		CHECK(!dev.has_lock);
 		CHECK(dev.available);
 		/* 機器が書き込みを適用したか分からない失敗では、シャドウを機器の状態として使わせない (次の選局は初期化から) */
@@ -2036,9 +2044,9 @@ static void test_range_boundaries(void)
 		struct r828d_plan below, at;
 		u32 lo_at = (u32)starts[i] * 1000;
 
-		/* RF の kHz = LO - IF。LO が範囲外 (VCO の範囲) の帯は、-ERANGE になるため、成功したものだけを見る。 */
-		if (r828d_plan(lo_at - R828D_IF_KHZ, &at) || r828d_plan(lo_at - R828D_IF_KHZ - 1, &below))
-			continue;
+		/* RF の kHz = LO - IF。どの帯の開始周波数も VCO の範囲に入るため、-ERANGE は試験の失敗として扱う。 */
+		CHECK(r828d_plan(lo_at - R828D_IF_KHZ, &at) == 0);
+		CHECK(r828d_plan(lo_at - R828D_IF_KHZ - 1, &below) == 0);
 		CHECK(at.range_index == i);
 		CHECK(below.range_index == i - 1);
 	}

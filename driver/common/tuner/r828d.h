@@ -105,7 +105,7 @@ struct r828d {
 	/* 操作全体の絶対期限 (now_ms と同じ時計)。~0 は期限なし。 */
 	u64 deadline_ms;
 	bool available;
-	/* r828d_import_state で状態を与えたか。与える前の選局は -ENXIO で断る。 */
+	/* r828d_init が成功したか、r828d_import_state で状態を与えたとき true。それまでの選局は -ENXIO で断る。 */
 	bool state_valid;
 	u8 shadow[R828D_SHADOW_START + R828D_NUM_REGS];
 	/*
@@ -151,7 +151,8 @@ void r828d_set_deadline(struct r828d *dev, u64 deadline_ms);
 
 /*
  * 初期化済みのシャドウレジスタ (レジスタ 0x05〜0x1f の 27 バイト) と IMR の保存値を与える。
- * 初期化と校正は、この層では行わないため、すでに初期化されたチップの状態を与える。
+ * r828d_init の代わりに、すでに初期化と校正が済んだチップを引き継ぐ経路。この層は初期化と校正を行わず、
+ * 与えられた状態を選局の前提にする。
  */
 int r828d_import_state(struct r828d *dev, const u8 shadow[R828D_NUM_REGS], u8 imr_gain,
 		       u8 imr_phase);

@@ -8,7 +8,7 @@
 
 #define CX23102_LOG(dev, level, ...)                                                   \
 	do {                                                                           \
-		if ((dev)->ops->log)                                                   \
+		if ((dev)->ops && (dev)->ops->log)                                     \
 			(dev)->ops->log((dev)->priv, (level), __VA_ARGS__);            \
 	} while (0)
 

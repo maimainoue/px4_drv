@@ -501,6 +501,16 @@ static void test_init_defaults(void)
 	CHECK(m.last_timeout_ms == CX23102_DEFAULT_TIMEOUT_MS);
 }
 
+/* ops が NULL の機器でも、転送は -EINVAL で失敗し、ログの参照でクラッシュしないこと。 */
+static void test_null_ops(void)
+{
+	struct cx23102 dev;
+
+	cx23102_init(&dev, NULL, NULL, 0);
+	CHECK(cx23102_reg_write(&dev, 0x74, 0x15f) == -EINVAL);
+	CHECK(cx23102_digital_prepare(&dev, true) == -EINVAL);
+}
+
 /* TS の転送の定数は、採取の値 (公式の ISO 転送は 32 パケット、22,784 バイト) と一致する。 */
 static void test_ts_constants(void)
 {
@@ -572,6 +582,7 @@ int main(void)
 	test_deadline_expires_mid_sequence();
 	test_deadline_without_clock();
 	test_init_defaults();
+	test_null_ops();
 	printf("cx23102_test: %d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }
