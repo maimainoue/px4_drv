@@ -213,12 +213,16 @@ static void t2hybrid_iso_resubmit_work(struct work_struct *work)
 		/* 停止の処理が iso_running を 0 にした後は、新しい URB を出さない (停止側がこのワークの終了を待つ) */
 		if (!atomic_read(&device->iso_running))
 			return;
-		if (!atomic_read(&iso->need_resubmit))
+		/*
+		 * 要求は送信の前に取り出す。送信が成功した直後に完了処理が走り、出し直しに失敗して要求を立てることがあり、
+		 * 送信の後に 0 へ戻すと、その要求が消えて、予約済みのワークが何も出さず、この URB が失われる。
+		 * 失敗して戻っていない URB の要求だけを、再試行のために 1 へ戻す (成功時と切断では変更しない)。
+		 */
+		if (!atomic_xchg(&iso->need_resubmit, 0))
 			continue;
 		ret = usb_submit_urb(iso->urb, GFP_KERNEL);
-		if (!ret || ret == -ENODEV || ret == -ESHUTDOWN) {
-			atomic_set(&iso->need_resubmit, 0);
-		} else {
+		if (ret && ret != -ENODEV && ret != -ESHUTDOWN) {
+			atomic_set(&iso->need_resubmit, 1);
 			atomic_inc(&device->iso_resubmit_failures);
 			retry = true;
 		}
