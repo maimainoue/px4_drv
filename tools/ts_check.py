@@ -14,7 +14,7 @@
 continuity_counter の規則 (ISO/IEC 13818-1):
   - ペイロードを持つパケットだけ 1 ずつ増える
   - adaptation field のみのパケットは増えない
-  - 同じ値の重複は 1 回まで許される
+  - 同じ値の重複は、直前と内容が一致する (PCR を除く) 場合に 1 回まで許される
   - discontinuity_indicator が立つパケットは検査しない
   - TEI が立ったパケットは PID を信用できないため、検査へ使わない
 
@@ -23,10 +23,12 @@ TSMF を多重した ISDB-C の TS (PID 0x002F を含む) では、PID ごとの
 (docs/t230c.md の C18 の記載を参照)。
 
 終了コード: 0 = 同期喪失 / TEI / cc / gap のすべてが 0、1 = いずれかが検出された、
-2 = 入力なし。失敗を警告だけにする指定は用意しない。
+2 = 入力なし。終端が 188 バイトに満たないパケットは、同期喪失と同じ扱いで 1 になる。失敗を警告だけにする指定は用意しない。
 """
 
 import argparse
+import os
+import select
 import sys
 import time
 
@@ -50,8 +52,18 @@ class Stats:
         self.last_cc = {}
         self.last_had_payload = {}
         self.last_was_dup = {}
+        self.last_pkt = {}
+        self.truncated_bytes = 0
         self.max_gap_ms = 0.0
         self.gaps_over = 0
+
+
+def comparable(p):
+    """重複の比較用に、PCR (adaptation field のフラグ 0x10 が立つとき 6 バイト) を除いた内容を返す。"""
+    afc = (p[3] >> 4) & 0x3
+    if afc in (2, 3) and 0 < p[4] <= 183 and p[5] & 0x10 and p[4] >= 7:
+        return bytes(p[:6]) + bytes(p[12:])
+    return bytes(p)
 
 
 def check_packet(p, st):
@@ -81,8 +93,10 @@ def check_packet(p, st):
         expected = (prev + 1) & 0xF if has_payload else prev
         if cc != expected:
             # 同一値の重複は 1 回だけ許す (ペイロードありの再送)
+            # H.222.0 の重複は、CC が同じで、PCR を除く内容も一致するパケットに限る
             dup = (has_payload and cc == prev and st.last_had_payload.get(pid, False)
-                   and not st.last_was_dup.get(pid, False))
+                   and not st.last_was_dup.get(pid, False)
+                   and comparable(p) == st.last_pkt.get(pid))
             if not dup:
                 st.cc_errors += 1
                 st.cc_by_pid[pid] = st.cc_by_pid.get(pid, 0) + 1
@@ -93,6 +107,7 @@ def check_packet(p, st):
         st.last_was_dup[pid] = False
     st.last_cc[pid] = cc
     st.last_had_payload[pid] = has_payload
+    st.last_pkt[pid] = comparable(p)
 
 
 class Framer:
@@ -130,6 +145,15 @@ class Framer:
             del self.buf[:PKT]
         return out
 
+    def finish(self):
+        """EOF で、188 バイトに満たない端数を異常として数える。"""
+        if self.buf:
+            if self.synced:
+                self.st.truncated_bytes += len(self.buf)
+            else:
+                self.st.dropped_bytes += len(self.buf)
+            self.buf.clear()
+
     def _find_sync(self):
         b = self.buf
         for i in range(0, max(0, len(b) - PKT * 2)):
@@ -138,15 +162,46 @@ class Framer:
         return -1
 
 
+def read_chunk(stream, size, timeout):
+    """最大 size バイトを読む。timeout 秒 (None = 無期限) の間、データも EOF も来なければ None を返す。
+
+    --duration を、データが止まった入力 (外れたデバイスなど) でも守るため、fd を持ち、select が
+    使える入力だけで待機を打ち切る。それ以外 (ファイル、Windows のパイプ) は、読み出しが戻るまで待つ。
+    """
+    if timeout is not None and os.name != "nt":
+        try:
+            fd = stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+        if fd is not None:
+            ready, _, _ = select.select([fd], [], [], max(0.0, timeout))
+            if not ready:
+                return None
+            return os.read(fd, size)
+    return stream.read(size)
+
+
 def run(stream, args):
     st = Stats()
     fr = Framer(st)
     start = last_read = last_report = time.monotonic()
     report_bytes = 0
     while True:
-        chunk = stream.read(PKT * 512)
+        remaining = None
+        if args.duration:
+            remaining = start + args.duration - time.monotonic()
+        chunk = read_chunk(stream, PKT * 512, remaining)
         now = time.monotonic()
+        if chunk is None:
+            # 期限まで入力が来なかった。その区間も gap として集計して終える
+            if args.live and st.packets > 0:
+                gap = (now - last_read) * 1000.0
+                st.max_gap_ms = max(st.max_gap_ms, gap)
+                if gap > args.gap_ms:
+                    st.gaps_over += 1
+            break
         if not chunk:
+            fr.finish()
             break
         gap = (now - last_read) * 1000.0
         if args.live and st.packets > 0:
@@ -179,6 +234,7 @@ def report(st, elapsed):
     for pid, n in sorted(st.cc_by_pid.items(), key=lambda kv: -kv[1])[:8]:
         print(f"    PID 0x{pid:04X}: {n}")
     print(f"bad AF length  : {st.bad_af}")
+    print(f"truncated tail : {st.truncated_bytes} bytes")
     print(f"max read gap   : {st.max_gap_ms:.0f} ms  (count over limit: {st.gaps_over})")
     if st.tsmf_seen:
         print("WARNING: TSMF (PID 0x002F) を検出。PID ごとの CC は参考値。")
@@ -186,7 +242,7 @@ def report(st, elapsed):
 
 def verdict(st):
     return 0 if (st.sync_losses == 0 and st.tei == 0 and st.cc_errors == 0
-                 and st.bad_af == 0 and st.gaps_over == 0) else 1
+                 and st.bad_af == 0 and st.gaps_over == 0 and st.truncated_bytes == 0) else 1
 
 
 def make_packet(pid, cc, afc=1, tei=False, disc=False):
@@ -237,6 +293,23 @@ def selftest():
     # 先頭にごみがあっても同期を回復する
     st = go(ok, prefix=b"\x00" * 77)
     assert st.packets == 40 and st.cc_errors == 0 and st.dropped_bytes == 77, vars(st)
+
+    # EOF の端数 (次のパケットの先頭 50 バイトだけ) は異常
+    st = go(ok[:3] + [ok[3][:50]])
+    assert st.truncated_bytes == 50 and verdict(st) == 1, vars(st)
+    assert verdict(go(ok[:3])) == 0
+    # 重複は、内容も一致するときだけ許す
+    other = bytearray(ok[9])
+    other[10] ^= 0xFF
+    assert go(ok[:10] + [bytes(other)] + ok[10:]).cc_errors == 1
+    # PCR だけが違う重複は許す
+    def with_pcr(v):
+        q = bytearray(make_packet(0x300, 4, afc=3))
+        q[5] = 0x10
+        q[6:12] = v
+        return bytes(q)
+    pre = [make_packet(0x300, 3)]
+    assert go(pre + [with_pcr(bytes(6)), with_pcr(b"" * 6)]).cc_errors == 0
 
     # NULL PID は検査しない
     nul = [make_packet(NULL_PID, 5) for _ in range(10)]
