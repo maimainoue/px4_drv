@@ -577,6 +577,16 @@ static size_t itedtv_usb_iso_compact(struct itedtv_usb_context *ctx, uint32_t in
 	return out;
 }
 
+#define ITEDTV_ISO_REAP_TIMEOUT_MS 1000
+
+/* 絶対期限 (GetTickCount64 の値) までの残り時間。期限を過ぎていれば 0 (待たずに状態だけを確かめる)。 */
+static DWORD itedtv_usb_remaining_ms(ULONGLONG deadline)
+{
+	const ULONGLONG now = GetTickCount64();
+
+	return now >= deadline ? 0 : (DWORD)(deadline - now);
+}
+
 static void itedtv_usb_iso_reap(struct itedtv_usb_context *ctx, struct itedtv_usb_work *works, uint32_t num,
 				WINUSB_INTERFACE_HANDLE winusb);
 
@@ -696,8 +706,12 @@ static unsigned __stdcall itedtv_winusb_iso_worker(void *arg)
 	if (ctx->streaming) {
 		WinUsb_AbortPipe(winusb, endpoint);
 	} else {
+		/* 完了の待ちは、転送の本数に比例させず、全体で 1000 ms の絶対期限にする */
+		const ULONGLONG natural_deadline = GetTickCount64() + ITEDTV_ISO_REAP_TIMEOUT_MS;
+
 		for (i = 0; i < num; i++) {
-			if (!works[i].can_submit && WaitForSingleObject(works[i].ol.hEvent, 1000) == WAIT_TIMEOUT) {
+			if (!works[i].can_submit &&
+			    WaitForSingleObject(works[i].ol.hEvent, itedtv_usb_remaining_ms(natural_deadline)) == WAIT_TIMEOUT) {
 				WinUsb_AbortPipe(winusb, endpoint);
 				break;
 			}
@@ -720,13 +734,14 @@ exit:
 }
 
 /*
- * Abort 後の転送を回収する。待ちには上限を設け、機器が応答しなくても停止処理を戻す。
- * 上限内に完了しなかった転送がある場合は、そのバッファーを解放できないため、iso_abandoned を立てる。
+ * Abort 後の転送を回収する。待ちには、開始時に決めた 1 つの絶対期限を設け、転送の本数によらず、
+ * 機器が応答しなくても停止処理を戻す。期限の後も、待ち時間 0 で完了済みの転送は回収する。
+ * 期限内に完了しなかった転送がある場合は、そのバッファーを解放できないため、iso_abandoned を立てる。
  */
-#define ITEDTV_ISO_REAP_TIMEOUT_MS 1000
 static void itedtv_usb_iso_reap(struct itedtv_usb_context *ctx, struct itedtv_usb_work *works, uint32_t num,
 				WINUSB_INTERFACE_HANDLE winusb)
 {
+	const ULONGLONG deadline = GetTickCount64() + ITEDTV_ISO_REAP_TIMEOUT_MS;
 	uint32_t i;
 
 	for (i = 0; i < num; i++) {
@@ -734,7 +749,7 @@ static void itedtv_usb_iso_reap(struct itedtv_usb_context *ctx, struct itedtv_us
 
 		if (works[i].can_submit)
 			continue;
-		if (WaitForSingleObject(works[i].ol.hEvent, ITEDTV_ISO_REAP_TIMEOUT_MS) == WAIT_OBJECT_0)
+		if (WaitForSingleObject(works[i].ol.hEvent, itedtv_usb_remaining_ms(deadline)) == WAIT_OBJECT_0)
 			WinUsb_GetOverlappedResult(winusb, &works[i].ol, &transferred, FALSE);
 		else
 			ctx->iso_abandoned = true;
