@@ -219,7 +219,10 @@ bool ReceiverBase::TuneIsdbC(std::uint32_t timeout, std::uint64_t tune_start_ms)
 			// ロックより前に届いたヘッダーは前の搬送波のものかもしれないため、ロックしてから TSMF を解析し直す
 			if (!lock_seen) {
 				lock_seen = true;
-				stream_buf_->RestartTsmf();
+				if (!stream_buf_->RestartTsmf()) {
+					LogTuneFailure(tune_start_ms, -EIO);
+					return false;
+				}
 				/* 最初の TS packet までの時間は、ロックを確認した時点から保持する。 */
 				stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
 							   msg_now_ms() - tune_start_ms, params_.system,
@@ -600,9 +603,15 @@ ReceiverBase::StreamBuffer::ReadResult ReceiverBase::StreamBuffer::HandleRead(st
 		if (stopped())
 			return ReadResult::Ended;
 
-		/* 異常通知の後も、受信済みのデータを配信し終えてから異常として戻る。 */
-		if (!ringbuf_.GetReadableSize())
-			return ReadResult::Failed;
+		/*
+		 * 異常通知の後も、受信済みのデータを配信し終えてから異常として戻る。残量があると確かめた後に、
+		 * Purge() が内容を捨てて 0 になることがある。異常の通知がなければ、異常として戻らず、待機へ戻る。
+		 */
+		if (!ringbuf_.GetReadableSize()) {
+			if (failed())
+				return ReadResult::Failed;
+			continue;
+		}
 
 		/*
 		 * 配信先への書き込みは詰まる可能性がある。mtx_ を手放し、停止要求と
@@ -679,21 +688,22 @@ void ReceiverBase::StreamBuffer::StopTsmf() noexcept
 	tsmf_ = false;
 }
 
-void ReceiverBase::StreamBuffer::RestartTsmf() noexcept
+bool ReceiverBase::StreamBuffer::RestartTsmf() noexcept
 {
 	std::lock_guard<std::mutex> lock(tsmf_mtx_);
 
 	if (!tsmf_)
-		return;
+		return true;
 
 	tsmf_filter_init(tsmf_filter_.get(), tsmf_filter_->stream_index, tsmf_filter_->discard_null_packets, tsmf_filter_->stale_packets);
 	/*
 	 * 選局の開始からロックまでの間に、前の搬送波の TS が TSMF の分離を通って、出力側のリングバッファに入ることがある。
 	 * ロックの確認では、新しい搬送波のヘッダーを探し直す (上の初期化) ため、出力側に残る前の搬送波の TS もここで捨てる。
 	 * 分離の結果が出始める前に行うので、受信の途中のフレームを捨てて連続性エラーを起こす PURGE の命令とは異なる。
-	 * 読み書きが止まらず捨てられなかったときは、内容を残したまま戻る (Purge() の契約)。
+	 * 読み書きが止まらず捨てられなかったときは、内容を残したまま false で戻る (Purge() の契約)。前の搬送波の TS が
+	 * 残ったまま新しい TSMF を見つけても選局を成功にしないよう、呼び出し側が失敗として扱う。
 	 */
-	ringbuf_.Purge();
+	return ringbuf_.Purge();
 }
 
 tsmf_filter_state ReceiverBase::StreamBuffer::GetTsmfState() noexcept

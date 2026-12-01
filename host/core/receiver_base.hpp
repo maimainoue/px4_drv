@@ -87,7 +87,8 @@ public:
 		// J.83B を除く ISDB-C の選局から次の選局までの間だけ、TSMF の指定した TS を選び、ヘッダーのない搬送波は TS0 の指定でそのまま出力する
 		bool StartTsmf(std::uint32_t stream_index, bool discard_null_packets, unsigned int stale_packets) noexcept;
 		void StopTsmf() noexcept;
-		void RestartTsmf() noexcept;
+		/* 出力側のリングバッファを捨てられなかったとき false (前の搬送波の TS が残っている)。 */
+		bool RestartTsmf() noexcept;
 		tsmf_filter_state GetTsmfState() noexcept;
 
 	private:
