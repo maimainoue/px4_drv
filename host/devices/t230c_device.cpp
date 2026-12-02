@@ -697,7 +697,7 @@ bool T230CDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 		 * 指定した TS が見つかるか、ないと分かるまで同じ期限で待つ。 */
 		stage = "tsmf";
 		/* 前の搬送波の TS を捨てられなかったときは、新しい TSMF を見つけても成功にしない */
-		if (!stream_buf_->RestartTsmf())
+		if (!stream_buf_->RestartTsmf(parent_.deadline_))
 			ret = -EIO;
 		result = false;
 		while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {

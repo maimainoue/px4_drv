@@ -695,7 +695,7 @@ bool T2hybridDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 		/* ロックより前に届いた TS で判断しないよう、ロック後に TSMF の解析をやり直し、
 		 * 指定した TS が見つかるか、ないと分かるまで同じ期限で待つ (T230C の受信機と同じ流れ)。 */
 		/* 前の搬送波の TS を捨てられなかったときは、新しい TSMF を見つけても成功にしない */
-		if (!stream_buf_->RestartTsmf())
+		if (!stream_buf_->RestartTsmf(parent_.deadline_))
 			ret = -EIO;
 		result = false;
 		while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {

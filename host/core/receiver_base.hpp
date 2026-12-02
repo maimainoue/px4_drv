@@ -88,7 +88,7 @@ public:
 		bool StartTsmf(std::uint32_t stream_index, bool discard_null_packets, unsigned int stale_packets) noexcept;
 		void StopTsmf() noexcept;
 		/* 出力側のリングバッファを捨てられなかったとき false (前の搬送波の TS が残っている)。 */
-		bool RestartTsmf() noexcept;
+		bool RestartTsmf(std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)()) noexcept;
 		tsmf_filter_state GetTsmfState() noexcept;
 
 	private:
