@@ -36,7 +36,7 @@ static u8 reverse_bits(u8 v)
 	return v;
 }
 
-void hz2w_card_init(struct hz2w_card *card, struct hz2w_bridge *bridge)
+void hz2w_card_init(struct hz2w_card *card, struct asv5211_bridge *bridge)
 {
 	memset(card, 0, sizeof(*card));
 	card->bridge = bridge;
@@ -85,18 +85,18 @@ static void sleep_ms(struct hz2w_card *card, unsigned int ms)
 
 static int wr(struct hz2w_card *card, u8 reg, u8 value)
 {
-	return hz2w_reg_write(card->bridge, HZ2W_ASIE_ADDR, reg, value);
+	return asv5211_reg_write(card->bridge, HZ2W_ASIE_ADDR, reg, value);
 }
 
 static int rr(struct hz2w_card *card, u8 reg, u8 *value)
 {
-	return hz2w_reg_read(card->bridge, HZ2W_ASIE_ADDR, reg, value);
+	return asv5211_reg_read(card->bridge, HZ2W_ASIE_ADDR, reg, value);
 }
 
 /* 要求 0x1a は呼ぶたびに新しい 16 バイトを返す。ガード付きの操作の前に取り直す。 */
 static int new_nonce(struct hz2w_card *card)
 {
-	int ret = hz2w_ctl_in(card->bridge, 0x1a, 0, 0, card->nonce, sizeof(card->nonce));
+	int ret = asv5211_ctl_in(card->bridge, 0x1a, 0, 0, card->nonce, sizeof(card->nonce));
 
 	card->nonce_valid = !ret;
 	return ret;
@@ -116,7 +116,7 @@ static int guarded_write(struct hz2w_card *card, u8 reg, u8 value)
 		return -EINVAL;
 	r = (u8)((card->bridge->ops->now_ms(card->bridge->priv) ^ 0xcd) + card->guard_seed++);
 	e = (u8)(value ^ guard_table[r & 15] ^ card->nonce[r >> 4]);
-	ret = hz2w_ctl_in(card->bridge, 0x1c, (u16)(HZ2W_ASIE_ADDR | (reg << 8)),
+	ret = asv5211_ctl_in(card->bridge, 0x1c, (u16)(HZ2W_ASIE_ADDR | (reg << 8)),
 			  (u16)(e | ((r ^ e) << 8)), buf, 2);
 	if (ret)
 		return ret;
@@ -132,7 +132,7 @@ static int guarded_read(struct hz2w_card *card, u8 reg, u8 *value)
 
 	if (!card->nonce_valid)
 		return -EINVAL;
-	ret = hz2w_ctl_in(card->bridge, 0x1b, (u16)(HZ2W_ASIE_ADDR | (reg << 8)), 0, buf, 3);
+	ret = asv5211_ctl_in(card->bridge, 0x1b, (u16)(HZ2W_ASIE_ADDR | (reg << 8)), 0, buf, 3);
 	if (ret)
 		return ret;
 	if (buf[0] != 1)
@@ -349,7 +349,7 @@ static int card_reset(struct hz2w_card *card)
 		return ret;
 	if (!present)
 		return -ENXIO;
-	hz2w_gpio(card->bridge, false, 0xff, 0x01, NULL);
+	asv5211_gpio(card->bridge, false, 0xff, 0x01, NULL);
 	ret = wr(card, CARD_REG_CMD, 0x08);
 	if (!ret)
 		ret = wr(card, CARD_REG_STATE, 0x80);

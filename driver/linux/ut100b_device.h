@@ -36,7 +36,7 @@ struct ut100b_device {
 	 */
 	struct mutex bus_lock;
 	struct itedtv_bus stream_bus;
-	struct hz2w_bridge bridge;
+	struct asv5211_bridge bridge;
 	struct hz2w_card card;
 	struct px4_card *card_dev;
 	/* 復号の表を含み 40 KB を超えるため、ヒープに置く */

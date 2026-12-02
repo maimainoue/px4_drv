@@ -78,7 +78,7 @@ private:
 	std::mutex keepalive_mutex_;
 	std::condition_variable keepalive_cond_;
 	bool keepalive_stop_ = false;
-	struct hz2w_bridge bridge_ = {};
+	struct asv5211_bridge bridge_ = {};
 	struct hz2w_card card_ = {};
 	struct itedtv_bus stream_bus_ = {};
 	/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、受け始めを捨てる状態へ戻す。 */

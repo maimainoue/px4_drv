@@ -68,7 +68,7 @@ private:
 	std::mutex keepalive_mutex_;
 	std::condition_variable keepalive_cond_;
 	bool keepalive_stop_ = false;
-	struct hz2w_bridge bridge_ = {};
+	struct asv5211_bridge bridge_ = {};
 	struct hz2w_card card_ = {};
 	std::vector<std::uint8_t> firmware_;
 	bool cold_ = false;

@@ -105,18 +105,18 @@ static void ut100b_ops_log(void *priv, int level, const char *format, ...)
 	va_start(args, format);
 	vaf.fmt = format;
 	vaf.va = &args;
-	if (level <= HZ2W_LOG_ERR && READ_ONCE(device->stopping))
+	if (level <= ASV5211_LOG_ERR && READ_ONCE(device->stopping))
 		dev_dbg(device->dev, "%pV\n", &vaf);
-	else if (level <= HZ2W_LOG_ERR)
+	else if (level <= ASV5211_LOG_ERR)
 		dev_err(device->dev, "%pV\n", &vaf);
-	else if (level == HZ2W_LOG_INFO)
+	else if (level == ASV5211_LOG_INFO)
 		dev_info(device->dev, "%pV\n", &vaf);
 	else
 		dev_dbg(device->dev, "%pV\n", &vaf);
 	va_end(args);
 }
 
-static const struct hz2w_ops ut100b_operations = {
+static const struct asv5211_ops ut100b_operations = {
 	.control = ut100b_ops_control,
 	.msleep = ut100b_ops_msleep,
 	.now_ms = ut100b_ops_now_ms,
@@ -170,9 +170,9 @@ static int ut100b_keepalive_thread(void *data)
 			}
 			/* watchdog はカード状態の成否と独立に送る (状態の要求が続けて失敗しても 0x22 を止めない) */
 			if (ret != -ENODEV && now >= next_watchdog) {
-				const int wd = hz2w_keepalive_watchdog(&device->bridge);
+				const int wd = asv5211_keepalive_watchdog(&device->bridge);
 
-				next_watchdog = now + HZ2W_KEEPALIVE_WATCHDOG_PERIOD_US / 1000;
+				next_watchdog = now + ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US / 1000;
 				if (!ret || wd == -ENODEV)
 					ret = wd;
 			}
@@ -678,7 +678,7 @@ int ut100b_device_init(struct ut100b_device *device, struct device *dev, struct 
 		goto fail_device;
 	device->bus_initialized = true;
 
-	hz2w_bridge_init(&device->bridge, &ut100b_operations, device);
+	asv5211_bridge_init(&device->bridge, &ut100b_operations, device);
 	ut100b_card_init(&device->card, &device->bridge);
 	/* 起動中も制御転送を受け付ける。失敗したら fail_board で戻す。 */
 	atomic_set(&device->available, 1);

@@ -29,7 +29,7 @@ namespace {
 	constexpr unsigned int kFirmwareControlTimeoutMs = 3000;
 	/* ベンダーのドライバーを usbmon で測った周期 */
 	constexpr auto kCardStatePeriod = std::chrono::microseconds(HZ2W_KEEPALIVE_CARD_PERIOD_US);
-	constexpr auto kWatchdogPeriod = std::chrono::microseconds(HZ2W_KEEPALIVE_WATCHDOG_PERIOD_US);
+	constexpr auto kWatchdogPeriod = std::chrono::microseconds(ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US);
 	/* 周期処理の連続失敗がこの回数に達したら、機器が止まったとみて利用者へ知らせる。 */
 	constexpr unsigned int kKeepaliveFailureReport = 5;
 }
@@ -45,7 +45,7 @@ Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definit
 		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
 	const auto product = static_cast<unsigned long>(
 		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
-	if (vendor == HZ2W_USB_VENDOR_COLD && product == HZ2W_USB_PRODUCT_COLD)
+	if (vendor == ASV5211_USB_VENDOR_COLD && product == ASV5211_USB_PRODUCT_COLD)
 		cold_ = true;
 	else if (vendor != HZ2W_USB_VENDOR_WARM || product != HZ2W_USB_PRODUCT_WARM)
 		throw DeviceError("HZ2W: unexpected USB ID in the device definition.");
@@ -81,9 +81,9 @@ void Hz2wDevice::LogCallback(void *context, int level, const char *format, ...)
 	va_start(args, format);
 	std::vsnprintf(text, sizeof(text), format, args);
 	va_end(args);
-	if (level <= HZ2W_LOG_ERR)
+	if (level <= ASV5211_LOG_ERR)
 		msg_err("HZ2W %s: %s\n", device->dev_.device_name, text);
-	else if (level == HZ2W_LOG_INFO)
+	else if (level == ASV5211_LOG_INFO)
 		msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "HZ2W %s: %s\n", device->dev_.device_name, text);
 	else
 		msg_log_at(PX4_LOG_DEBUG, PX4_LOG_CAT_DEVICE, "HZ2W %s: %s\n", device->dev_.device_name, text);
@@ -95,7 +95,7 @@ int Hz2wDevice::Control(u8 request_type, u8 request, u16 value, u16 index, void 
 		return -ENODEV;
 	if (length && !buffer)
 		return -EINVAL;
-	unsigned int timeout = request_type == HZ2W_REQ_OUT ? kFirmwareControlTimeoutMs : kControlTimeoutMs;
+	unsigned int timeout = request_type == ASV5211_REQ_OUT ? kFirmwareControlTimeoutMs : kControlTimeoutMs;
 	/* カードの操作中 (bus_mutex_ を持つ呼び出し側) は、各転送を操作の残り時間で打ち切る。 */
 	if (card_op_active_ && card_.deadline_ms) {
 		const u64 now = NowCallback(nullptr);
@@ -191,21 +191,21 @@ int Hz2wDevice::LoadFirmware()
 		return -ENOENT;
 	}
 	firmware_.assign(std::istreambuf_iterator<char>(stream), {});
-	if (firmware_.size() != HZ2W_FIRMWARE_SIZE) {
-		msg_err("HZ2W: unexpected firmware size %zu (expected %d)\n", firmware_.size(), HZ2W_FIRMWARE_SIZE);
+	if (firmware_.size() != ASV5211_FIRMWARE_SIZE) {
+		msg_err("HZ2W: unexpected firmware size %zu (expected %d)\n", firmware_.size(), ASV5211_FIRMWARE_SIZE);
 		return -EINVAL;
 	}
 	/* 起動アドレスは firmware の版で決まる。主の版は 0x5583。別の版を使うときだけ設定で変える。 */
 	const unsigned long boot = std::wcstoul(device_def_.configs.Get(L"Hz2wBootIndex", L"0x5583").c_str(), nullptr, 0);
 	if (!boot || boot > 0xffff)
 		return -EINVAL;
-	const int ret = hz2w_fw_load(&bridge_, firmware_.data(), firmware_.size(), static_cast<u16>(boot));
+	const int ret = asv5211_fw_load(&bridge_, firmware_.data(), firmware_.size(), static_cast<u16>(boot));
 	if (ret < 0) {
 		/* 途中の転送の失敗は、再列挙とは区別して元のエラーを返す。 */
 		msg_err("HZ2W: firmware transfer failed: %d\n", ret);
 		return ret;
 	}
-	/* 全て成功したか、最後の転送の直後に機器が切り離された (HZ2W_FW_REENUMERATING)。どちらも warm の到着を待つ。 */
+	/* 全て成功したか、最後の転送の直後に機器が切り離された (ASV5211_FW_REENUMERATING)。どちらも warm の到着を待つ。 */
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "HZ2W: firmware sent, waiting for re-enumeration\n");
 	return -ENODEV;
 }
@@ -221,13 +221,13 @@ int Hz2wDevice::Init()
 			return -EIO;
 	}
 #endif
-	static const struct hz2w_ops ops = {
+	static const struct asv5211_ops ops = {
 		&Hz2wDevice::ControlCallback,
 		&Hz2wDevice::SleepCallback,
 		&Hz2wDevice::NowCallback,
 		&Hz2wDevice::LogCallback,
 	};
-	hz2w_bridge_init(&bridge_, &ops, this);
+	asv5211_bridge_init(&bridge_, &ops, this);
 	hz2w_card_init(&card_, &bridge_);
 	if (cold_)
 		return LoadFirmware();
@@ -284,7 +284,7 @@ void Hz2wDevice::KeepaliveThread()
 			}
 			/* watchdog はカード状態の成否と独立に送る (状態の要求が続けて失敗しても 0x22 を止めない) */
 			if (ret != -ENODEV && now >= next_watchdog) {
-				const int wd = hz2w_keepalive_watchdog(&bridge_);
+				const int wd = asv5211_keepalive_watchdog(&bridge_);
 				next_watchdog = now + kWatchdogPeriod;
 				if (!ret || wd == -ENODEV)
 					ret = wd;

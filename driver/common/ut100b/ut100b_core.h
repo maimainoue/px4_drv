@@ -2,7 +2,7 @@
 /*
  * ut100b_core.h - Quixun QRS-UT100B (ASICEN ASV5211 + ASIE5606) の共通層 (地上波の受信とカード)
  *
- * OS に依存しない。USB の制御転送と時刻は、HZ2W の共通層 (hz2w_core.h) の struct hz2w_ops で受ける。
+ * OS に依存しない。USB の制御転送と時刻は、HZ2W の共通層 (hz2w_core.h) の struct asv5211_ops で受ける。
  * 同じ ASV5211 と ASIE5606 を使うため、firmware の送信、周期処理、内蔵カードの処理は HZ2W の共通層をそのまま使い、
  * この層は、復調器、チューナー、TS の設定と、TS の暗号の解除だけを持つ。
  *
@@ -41,34 +41,34 @@ extern "C" {
  * warm (3275:7020) の機器に対して呼ぶ。成功したら、周期処理 (hz2w_keepalive_*) を直ちに始める必要がある。
  * 内蔵カード用の hz2w_card は、ut100b_card_init() で作る。
  */
-int ut100b_board_open(struct hz2w_bridge *bridge);
+int ut100b_board_open(struct asv5211_bridge *bridge);
 
 /*
  * 閉じる手順 (受信の停止、フィルターのリセット、カード側のレジスタを 0、チューナーの電源を切る)。
  * 周期処理を止める前に呼ぶ。失敗しても最後まで進める。
  */
-void ut100b_board_close(struct hz2w_bridge *bridge);
+void ut100b_board_close(struct asv5211_bridge *bridge);
 
 /* 地上波の中心周波数 (kHz) を選局する。freq_khz は 473143 など (UHF 13ch の中心)。TS は流し始めない (ut100b_stream_start)。 */
-int ut100b_tune(struct hz2w_bridge *bridge, unsigned int freq_khz);
+int ut100b_tune(struct asv5211_bridge *bridge, unsigned int freq_khz);
 
 /*
  * TS を流し始める (TS フィルターの設定と、受信の開始)。機器の中の FIFO (約 260 KB) は、始めた時点から溜まり、読み出されないと
  * 満杯のまま止まるため、ロックと安定の待ちが済み、読み出し (URB) を始める直前に呼ぶ。
  */
-int ut100b_stream_start(struct hz2w_bridge *bridge);
+int ut100b_stream_start(struct asv5211_bridge *bridge);
 
 /* 受信を止める (チャンネルの切り替えの前、読み出しを止めるとき、または閉じる前)。 */
-int ut100b_stream_stop(struct hz2w_bridge *bridge);
+int ut100b_stream_stop(struct asv5211_bridge *bridge);
 
 /* 復調器が地上波を捕まえているか (TC90522 と同じ判定: レジスタ 0x80 の bit 3、5 が 0、かつレジスタ 0xb0 の下位 4 ビットが 8 以上)。 */
-int ut100b_is_locked(struct hz2w_bridge *bridge, bool *locked);
+int ut100b_is_locked(struct asv5211_bridge *bridge, bool *locked);
 
 /* 復調器の C/N の生の値 (24 ビット)。 */
-int ut100b_read_cndat(struct hz2w_bridge *bridge, u32 *cndat);
+int ut100b_read_cndat(struct asv5211_bridge *bridge, u32 *cndat);
 
 /* 内蔵カードの hz2w_card を、UT100B 用に初期化する (TS の暗号の設定を壊さないよう、ASIE5606 を初期値へ戻さない)。 */
-void ut100b_card_init(struct hz2w_card *card, struct hz2w_bridge *bridge);
+void ut100b_card_init(struct hz2w_card *card, struct asv5211_bridge *bridge);
 
 /*
  * TS の暗号の解除 (ASIE5606 が USB 転送でかける DES) と、188 バイトへの区切りは、HZ2W と共有する asie5606_stream.h にある。

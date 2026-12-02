@@ -11,7 +11,7 @@
 #ifndef ASIE5606_STREAM_H
 #define ASIE5606_STREAM_H
 
-#include "hz2w_core.h"
+#include "asv5211.h"
 
 #define ASIE5606_TS_PACKET_SIZE 188
 

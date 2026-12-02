@@ -71,7 +71,7 @@ struct mock {
 	int short_after;	/* この番号の制御転送から短い転送を返す (0 は無効) */
 	int status_bad;		/* 状態が 1 でない応答を返す番号 (0 は無効) */
 	int calls;
-	u8 fw[HZ2W_FIRMWARE_SIZE];
+	u8 fw[ASV5211_FIRMWARE_SIZE];
 	u8 buf[256];		/* ASIE5606B のカードバッファ (反転済みのバイト)。レジスタ 0x40-0x7f が 64 バイトの窓で、reg 0x3a がページ */
 	u8 long_resp[130];	/* 次の命令への応答 (ISO のバイト列)。長さが 0 でなければ、exec_command がこれを返す */
 	u8 long_resp_len;
@@ -154,13 +154,13 @@ static int mock_control(void *priv, u8 rt, u8 req, u16 value, u16 index, void *b
 	m->calls++;
 	m->now += m->tick_per_call;
 	e = add_ev(m, rt, req, value, index, len);
-	if (rt == HZ2W_REQ_OUT) {
+	if (rt == ASV5211_REQ_OUT) {
 		if (m->fw_fail_chunk && ++m->out_calls == m->fw_fail_chunk)
 			return m->fw_fail_err;
 		if (len > sizeof(e->data))
 			return -EINVAL;
 		memcpy(e->data, buf, len);
-		if ((u32)value + len <= HZ2W_FIRMWARE_SIZE)
+		if ((u32)value + len <= ASV5211_FIRMWARE_SIZE)
 			memcpy(m->fw + value, buf, len);
 		return len;
 	}
@@ -303,7 +303,7 @@ static void mock_log(void *priv, int level, const char *fmt, ...)
 	(void)priv; (void)level; (void)fmt;
 }
 
-static const struct hz2w_ops ops = { mock_control, mock_sleep, mock_now, mock_log };
+static const struct asv5211_ops ops = { mock_control, mock_sleep, mock_now, mock_log };
 
 static struct mock *new_mock(void)
 {
@@ -336,26 +336,26 @@ static int count_req(struct mock *m, u8 req)
 static void test_firmware(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
-	u8 fw[HZ2W_FIRMWARE_SIZE];
+	struct asv5211_bridge b;
+	u8 fw[ASV5211_FIRMWARE_SIZE];
 	int i;
 
-	for (i = 0; i < HZ2W_FIRMWARE_SIZE; i++)
+	for (i = 0; i < ASV5211_FIRMWARE_SIZE; i++)
 		fw[i] = (u8)(i * 31 + 7);
-	hz2w_bridge_init(&b, &ops, m);
-	CHECK(hz2w_fw_load(&b, fw, HZ2W_FIRMWARE_SIZE, HZ2W_BOOT_INDEX_MAIN) == 0);
+	asv5211_bridge_init(&b, &ops, m);
+	CHECK(asv5211_fw_load(&b, fw, ASV5211_FIRMWARE_SIZE, ASV5211_BOOT_INDEX_MAIN) == 0);
 	CHECK(m->n == 4);
 	CHECK(m->ev[0].type == 0x40 && m->ev[0].req == 0xab && m->ev[0].value == 0x0000 && m->ev[0].len == 0xc00);
 	CHECK(m->ev[1].req == 0xab && m->ev[1].value == 0x2000 && m->ev[1].len == 0x400);
 	CHECK(m->ev[2].req == 0xab && m->ev[2].value == 0x2800 && m->ev[2].len == 0x1000);
 	CHECK(m->ev[3].req == 0xac && m->ev[3].value == 0x3800 && m->ev[3].len == 0x800);
 	for (i = 0; i < 4; i++)
-		CHECK(m->ev[i].index == HZ2W_BOOT_INDEX_MAIN);
+		CHECK(m->ev[i].index == ASV5211_BOOT_INDEX_MAIN);
 	CHECK(memcmp(m->ev[2].data, fw + 0x2800, 0x1000) == 0);
 	/* 大きさの違う firmware は 1 回も送らない */
 	m->n = 0;
-	CHECK(hz2w_fw_load(&b, fw, HZ2W_FIRMWARE_SIZE - 1, HZ2W_BOOT_INDEX_MAIN) == -EINVAL);
-	CHECK(hz2w_fw_load(&b, NULL, HZ2W_FIRMWARE_SIZE, HZ2W_BOOT_INDEX_MAIN) == -EINVAL);
+	CHECK(asv5211_fw_load(&b, fw, ASV5211_FIRMWARE_SIZE - 1, ASV5211_BOOT_INDEX_MAIN) == -EINVAL);
+	CHECK(asv5211_fw_load(&b, NULL, ASV5211_FIRMWARE_SIZE, ASV5211_BOOT_INDEX_MAIN) == -EINVAL);
 	CHECK(m->n == 0);
 	free_mock(m);
 }
@@ -363,10 +363,10 @@ static void test_firmware(void)
 static void test_board_open_close(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	int i, first_gpio = -1, first_ext = -1;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(hz2w_board_open(&b) == 0);
 	for (i = 0; i < m->n; i++) {
 		if (first_gpio < 0 && m->ev[i].req == 0x08)
@@ -424,43 +424,43 @@ static void test_board_open_close(void)
 /* firmware 送信: 最後の転送の切断だけが再列挙の始まり。途中の失敗は元のエラーで返す */
 static void test_firmware_failures(void)
 {
-	struct hz2w_bridge b;
-	static u8 fw[HZ2W_FIRMWARE_SIZE];
+	struct asv5211_bridge b;
+	static u8 fw[ASV5211_FIRMWARE_SIZE];
 	struct mock *m = new_mock();
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->fw_fail_chunk = 4;
 	m->fw_fail_err = -ENODEV;
-	CHECK(hz2w_fw_load(&b, fw, HZ2W_FIRMWARE_SIZE, HZ2W_BOOT_INDEX_MAIN) == HZ2W_FW_REENUMERATING);
+	CHECK(asv5211_fw_load(&b, fw, ASV5211_FIRMWARE_SIZE, ASV5211_BOOT_INDEX_MAIN) == ASV5211_FW_REENUMERATING);
 	free_mock(m);
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->fw_fail_chunk = 2;
 	m->fw_fail_err = -EIO;
-	CHECK(hz2w_fw_load(&b, fw, HZ2W_FIRMWARE_SIZE, HZ2W_BOOT_INDEX_MAIN) == -EIO);
+	CHECK(asv5211_fw_load(&b, fw, ASV5211_FIRMWARE_SIZE, ASV5211_BOOT_INDEX_MAIN) == -EIO);
 	CHECK(m->n == 2);	/* 残りは送らない */
 	free_mock(m);
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->fw_fail_chunk = 1;
 	m->fw_fail_err = -ENODEV;
-	CHECK(hz2w_fw_load(&b, fw, HZ2W_FIRMWARE_SIZE, HZ2W_BOOT_INDEX_MAIN) == -ENODEV);
+	CHECK(asv5211_fw_load(&b, fw, ASV5211_FIRMWARE_SIZE, ASV5211_BOOT_INDEX_MAIN) == -ENODEV);
 	free_mock(m);
 }
 
 static void test_board_open_failures(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	/* 短い転送の応答を成功として扱わない */
 	m->short_after = 1;
 	CHECK(hz2w_board_open(&b) == -EIO);
 	free_mock(m);
 	/* 状態が 1 でない書き込み応答は失敗 */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->status_bad = 11;	/* 版を読む 0x02 */
 	CHECK(hz2w_board_open(&b) != 0);
 	free_mock(m);
@@ -469,20 +469,20 @@ static void test_board_open_failures(void)
 static void test_keepalive(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(hz2w_keepalive_card_state(&b) == 0);
 	CHECK(m->ev[0].req == 0x02 && m->ev[0].value == 0x044a && m->ev[0].len == 2);
 	m->n = 0;
-	CHECK(hz2w_keepalive_watchdog(&b) == 0);
+	CHECK(asv5211_keepalive_watchdog(&b) == 0);
 	CHECK(m->n == 2 && m->ev[0].req == 0x22 && m->ev[0].value == 0 && m->ev[1].req == 0x22 && m->ev[1].value == 1);
 	free_mock(m);
 }
 
-static void power_card(struct mock *m, struct hz2w_bridge *b, struct hz2w_card *c)
+static void power_card(struct mock *m, struct asv5211_bridge *b, struct hz2w_card *c)
 {
-	hz2w_bridge_init(b, &ops, m);
+	asv5211_bridge_init(b, &ops, m);
 	hz2w_card_init(c, b);
 	CHECK(hz2w_board_open(b) == 0);
 }
@@ -490,7 +490,7 @@ static void power_card(struct mock *m, struct hz2w_bridge *b, struct hz2w_card *
 static void test_card_atr_and_t1(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	u8 out[64], len;
 	bool ready;
@@ -551,7 +551,7 @@ static void test_card_atr_and_t1(void)
 static void test_card_failures(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	const u8 sblock[5] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
 
@@ -614,7 +614,7 @@ static void test_card_failures(void)
 static void test_guard_encoding(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	const u8 sblock[5] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
 	int i, guarded = 0;
@@ -647,7 +647,7 @@ static void test_guard_encoding(void)
 static void test_atr_stale(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	u8 out[33], len = sizeof(out);
 
@@ -669,7 +669,7 @@ static void test_atr_stale(void)
 static void test_card_paging(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	u8 tx[100], out[HZ2W_CARD_RX_MAX + 8], len;
 	int i;
@@ -724,7 +724,7 @@ static void test_card_paging(void)
 	free_mock(m);
 }
 
-static void power_on(struct mock *m, struct hz2w_bridge *b, struct hz2w_card *c)
+static void power_on(struct mock *m, struct asv5211_bridge *b, struct hz2w_card *c)
 {
 	power_card(m, b, c);
 	hz2w_card_set_timeout(c, 5000);
@@ -735,7 +735,7 @@ static void power_on(struct mock *m, struct hz2w_bridge *b, struct hz2w_card *c)
 static void test_card_deadline(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	const u8 sblock[5] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
 	int before;
@@ -760,7 +760,7 @@ static void test_card_deadline(void)
 static void test_card_power_retry(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 	int i, base;
 
@@ -797,9 +797,9 @@ static void test_card_power_retry(void)
 static void test_ic_reset_failure(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->short_after = 2;	/* パルスの 2 つ目の GPIO から失敗 */
 	CHECK(hz2w_card_ic_reset(&b) != 0);
 	CHECK(count_req(m, 0x23) == 0 && count_req(m, 0x21) == 0);

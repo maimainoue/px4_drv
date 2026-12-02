@@ -197,7 +197,7 @@ static void mock_sleep(void *priv, unsigned int ms) { (void)priv; (void)ms; }
 static u64 mock_now(void *priv) { (void)priv; return 0; }
 static void mock_log(void *priv, int level, const char *fmt, ...) { (void)priv; (void)level; (void)fmt; }
 
-static const struct hz2w_ops ops = { mock_control, mock_sleep, mock_now, mock_log };
+static const struct asv5211_ops ops = { mock_control, mock_sleep, mock_now, mock_log };
 
 static int count_req(const struct mock *m, u8 req)
 {
@@ -348,10 +348,10 @@ static void test_aligner(void)
 static void test_board_open(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	int i, first_gpio, last_asie_zero = -1, ts_mode = -1;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(ut100b_board_open(&b) == 0);
 	CHECK(m->ev[0].req == 0x0c);
 	/* 復調器の初期化表 94 個と、0x1c の書き直し 1 個 */
@@ -376,7 +376,7 @@ static void test_board_open(void)
 
 	/* 基板の識別が 3275:7020 でないときは、何も初期化しない */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->bad_info = true;
 	CHECK(ut100b_board_open(&b) == -ENODEV);
 	CHECK(m->n == 1);
@@ -384,7 +384,7 @@ static void test_board_open(void)
 
 	/* DES でない版の ASIE5606 は拒否する */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->asie_version = 0x04;
 	CHECK(ut100b_board_open(&b) == -ENODEV);
 	CHECK(count_reg_writes(m, 0x4a, 0x05) == 0);
@@ -393,7 +393,7 @@ static void test_board_open(void)
 	/* どの転送が失敗しても、成功として扱わない */
 	for (i = 1; i <= 60; i++) {
 		m = new_mock();
-		hz2w_bridge_init(&b, &ops, m);
+		asv5211_bridge_init(&b, &ops, m);
 		m->fail_at = i;
 		CHECK(ut100b_board_open(&b) != 0);
 		free_mock(m);
@@ -403,11 +403,11 @@ static void test_board_open(void)
 static void test_tune_and_close(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	u32 cndat = 0;
 	int i, found_lo = -1, found_hi = -1, start, filter_last;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(ut100b_tune(&b, 557143) == 0);
 	/* 周波数: 557 MHz x 64 = 35648 = 0x8b40。チューナーのレジスター 0x14 (下位) と 0x15 (上位) */
 	for (i = 0; i + 1 < m->n; i++) {
@@ -425,7 +425,7 @@ static void test_tune_and_close(void)
 
 	/* TS の開始: 0x09 (フィルターのリセット)、0x04 (読み出し)、0x05 (書き込み 3 回)、最後に 0x06 (受信の開始) */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(ut100b_stream_start(&b) == 0);
 	start = find_req(m, 0x06, 0);
 	filter_last = -1;
@@ -441,7 +441,7 @@ static void test_tune_and_close(void)
 	/* 途中の転送が失敗したら、受信を始めない */
 	for (i = 1; i <= 5; i++) {
 		m = new_mock();
-		hz2w_bridge_init(&b, &ops, m);
+		asv5211_bridge_init(&b, &ops, m);
 		m->fail_at = i;
 		CHECK(ut100b_stream_start(&b) != 0);
 		CHECK(count_req(m, 0x06) == 0);
@@ -449,14 +449,14 @@ static void test_tune_and_close(void)
 	}
 	/* 受信の停止: 0x07 とフィルターのリセット (0x09) */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(ut100b_stream_stop(&b) == 0);
 	CHECK(m->n == 2 && m->ev[0].req == 0x07 && m->ev[1].req == 0x09);
 	free_mock(m);
 
 	/* 別の周波数 (UHF 13ch の中心 473.143 MHz は 473 MHz へ丸める) */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	CHECK(ut100b_tune(&b, 473143) == 0);
 	found_lo = -1;
 	for (i = 0; i + 1 < m->n; i++) {
@@ -469,7 +469,7 @@ static void test_tune_and_close(void)
 
 	/* 転送の失敗は、選局の失敗として返す (受信を始めない) */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->fail_at = 5;
 	CHECK(ut100b_tune(&b, 557143) != 0);
 	CHECK(count_req(m, 0x06) == 0);
@@ -477,7 +477,7 @@ static void test_tune_and_close(void)
 
 	/* C/N の生の値 */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	m->cndat[0] = 0x01; m->cndat[1] = 0x23; m->cndat[2] = 0x45;
 	CHECK(ut100b_read_cndat(&b, &cndat) == 0 && cndat == 0x012345);
 	free_mock(m);
@@ -487,7 +487,7 @@ static void test_tune_and_close(void)
 		bool locked = true;
 
 		m = new_mock();
-		hz2w_bridge_init(&b, &ops, m);
+		asv5211_bridge_init(&b, &ops, m);
 		m->r80 = 0x00; m->rb0 = 0x08;
 		CHECK(ut100b_is_locked(&b, &locked) == 0 && locked);
 		m->rb0 = 0x07;
@@ -504,7 +504,7 @@ static void test_tune_and_close(void)
 
 	/* 閉じる手順: 受信の停止、フィルターのリセット、カード側のレジスターを 0、チューナーの電源を切る */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	ut100b_board_close(&b);
 	CHECK(m->ev[0].req == 0x07);
 	CHECK(count_reg_writes(m, 0x4a, 0x80) == 1 && count_reg_writes(m, 0x4a, 0x04) == 1 && count_reg_writes(m, 0x4a, 0x00) == 1);
@@ -516,10 +516,10 @@ static void test_tune_and_close(void)
 static void test_card_keeps_ts_settings(void)
 {
 	struct mock *m = new_mock();
-	struct hz2w_bridge b;
+	struct asv5211_bridge b;
 	struct hz2w_card c;
 
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	ut100b_card_init(&c, &b);
 	CHECK(c.keep_ic_state);
 	m->card_state = 0x00;	/* カードなし: 電源投入の前の段階で止まる */
@@ -540,7 +540,7 @@ static void test_card_keeps_ts_settings(void)
 
 	/* HZ2W (従来) は、リセットのパルスと要求 0x23、0x21、レジスター 5 への書き込みを行う */
 	m = new_mock();
-	hz2w_bridge_init(&b, &ops, m);
+	asv5211_bridge_init(&b, &ops, m);
 	hz2w_card_init(&c, &b);
 	CHECK(!c.keep_ic_state);
 	m->card_state = 0x00;

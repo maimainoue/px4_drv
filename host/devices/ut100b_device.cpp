@@ -27,7 +27,7 @@ namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
 	/* ベンダーのドライバーを usbmon で測った周期 (HZ2W と同じ ASV5211) */
 	constexpr auto kCardStatePeriod = std::chrono::microseconds(HZ2W_KEEPALIVE_CARD_PERIOD_US);
-	constexpr auto kWatchdogPeriod = std::chrono::microseconds(HZ2W_KEEPALIVE_WATCHDOG_PERIOD_US);
+	constexpr auto kWatchdogPeriod = std::chrono::microseconds(ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US);
 	/* 周期処理の連続失敗がこの回数に達したら、機器が止まったとみて利用者へ知らせる。 */
 	constexpr unsigned int kKeepaliveFailureReport = 5;
 	constexpr unsigned int kStreamBufferSize = UT100B_URB_SIZE;
@@ -102,9 +102,9 @@ void Ut100bDevice::LogCallback(void *context, int level, const char *format, ...
 	va_start(args, format);
 	std::vsnprintf(text, sizeof(text), format, args);
 	va_end(args);
-	if (level <= HZ2W_LOG_ERR)
+	if (level <= ASV5211_LOG_ERR)
 		msg_err("UT100B %s: %s\n", device->dev_.device_name, text);
-	else if (level == HZ2W_LOG_INFO)
+	else if (level == ASV5211_LOG_INFO)
 		msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "UT100B %s: %s\n", device->dev_.device_name, text);
 	else
 		msg_log_at(PX4_LOG_DEBUG, PX4_LOG_CAT_DEVICE, "UT100B %s: %s\n", device->dev_.device_name, text);
@@ -207,13 +207,13 @@ int Ut100bDevice::Init()
 		return -EINVAL;
 	receiver_packets_ = packets;
 
-	static const struct hz2w_ops ops = {
+	static const struct asv5211_ops ops = {
 		&Ut100bDevice::ControlCallback,
 		&Ut100bDevice::SleepCallback,
 		&Ut100bDevice::NowCallback,
 		&Ut100bDevice::LogCallback,
 	};
-	hz2w_bridge_init(&bridge_, &ops, this);
+	asv5211_bridge_init(&bridge_, &ops, this);
 	try {
 		aligner_.reset(new struct asie5606_aligner());
 	} catch (const std::bad_alloc &) {
@@ -309,7 +309,7 @@ void Ut100bDevice::KeepaliveThread()
 			}
 			/* watchdog はカード状態の成否と独立に送る (状態の要求が続けて失敗しても 0x22 を止めない) */
 			if (ret != -ENODEV && now >= next_watchdog) {
-				const int wd = hz2w_keepalive_watchdog(&bridge_);
+				const int wd = asv5211_keepalive_watchdog(&bridge_);
 				next_watchdog = now + kWatchdogPeriod;
 				if (!ret || wd == -ENODEV)
 					ret = wd;

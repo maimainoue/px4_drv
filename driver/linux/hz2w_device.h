@@ -25,7 +25,7 @@ struct hz2w_device {
 	 * 制御転送を 1 つずつ通すだけでは足りない。カードの命令は、複数の転送の組が 1 つの操作で、間に別の転送が入ると壊れる。
 	 */
 	struct mutex bus_lock;
-	struct hz2w_bridge bridge;
+	struct asv5211_bridge bridge;
 	struct hz2w_card card;
 	struct px4_card *card_dev;
 	/* 周期処理 (0x4a のレジスタ 4 の読み出しと要求 0x22)。止まると、約 20 秒で機器が USB から消える。 */
