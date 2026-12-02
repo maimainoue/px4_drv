@@ -215,7 +215,7 @@ int Ut100bDevice::Init()
 	};
 	hz2w_bridge_init(&bridge_, &ops, this);
 	try {
-		aligner_.reset(new struct ut100b_aligner());
+		aligner_.reset(new struct asie5606_aligner());
 	} catch (const std::bad_alloc &) {
 		return -ENOMEM;
 	}
@@ -455,7 +455,7 @@ int Ut100bDevice::StartUsbStream()
 	}
 	if (ret)
 		return ret;
-	ut100b_aligner_init(aligner_.get());
+	asie5606_aligner_init(aligner_.get(), UT100B_STALE_DISCARD_BYTES);
 	ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
 	if (ret) {
 		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
@@ -501,7 +501,7 @@ int Ut100bDevice::StreamHandler(void *context, void *data, u32 size)
 	if (!device.buffer_ || !device.available_ || !device.aligner_)
 		return -ENODEV;
 	std::array<std::uint8_t, UT100B_ALIGNED_OUT_SIZE> output{};
-	const std::size_t output_size = ut100b_aligner_feed(device.aligner_.get(),
+	const std::size_t output_size = asie5606_aligner_feed(device.aligner_.get(),
 		static_cast<const std::uint8_t *>(data), size, output.data());
 	if (!output_size)
 		return 0;

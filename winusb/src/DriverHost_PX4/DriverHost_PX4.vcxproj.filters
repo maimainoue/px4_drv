@@ -166,7 +166,7 @@
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_core.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_card.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\ut100b\ut100b_core.c"><Filter>ソース ファイル</Filter></ClCompile>
-    <ClCompile Include="..\..\..\driver\common\ut100b\ut100b_stream.c"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="..\..\..\driver\common\asie5606\asie5606_stream.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\tbs5530\tbs5530_core.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\host\devices\dt295_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\host\devices\hz2w_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
@@ -336,6 +336,7 @@
     <ClInclude Include="..\..\..\driver\common\hz2w\hz2w_internal.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\host\devices\hz2w_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\ut100b\ut100b_core.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="..\..\..\driver\common\asie5606\asie5606_stream.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\host\devices\ut100b_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\host\devices\t2hybrid_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\t2hybrid\t2hybrid_core.h"><Filter>ヘッダー ファイル</Filter></ClInclude>

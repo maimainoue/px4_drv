@@ -356,7 +356,7 @@ static int ut100b_stream_handler(void *context, void *buffer, u32 length)
 		return -EOVERFLOW;
 	if (!READ_ONCE(device->capture_enabled))
 		return 0;
-	output_size = ut100b_aligner_feed(device->aligner, buffer, length, device->ts_output);
+	output_size = asie5606_aligner_feed(device->aligner, buffer, length, device->ts_output);
 	if (output_size)
 		ptx_chrdev_put_stream(device->chrdev, device->ts_output, output_size);
 	return 0;
@@ -391,7 +391,7 @@ static int ut100b_start_stream(struct ut100b_device *device)
 	mutex_unlock(&device->bus_lock);
 	if (ret)
 		return ret;
-	ut100b_aligner_init(device->aligner);
+	asie5606_aligner_init(device->aligner, UT100B_STALE_DISCARD_BYTES);
 	ret = itedtv_bus_start_streaming(&device->stream_bus, ut100b_stream_handler, device);
 	if (ret) {
 		if (!ut100b_bus_lock(device)) {

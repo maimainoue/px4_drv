@@ -7,8 +7,8 @@
  * 壊さないこと、TS の DES の解除 (recfriio の Go の標準 DES の結果と一致) と 188 バイトへの区切り。
  * 実機の代用ではない (値の出どころは docs/devices/ut100b.md の実機の確認)。
  *
- * build: gcc -Wall -Wextra -I driver/common/ut100b -I driver/common/hz2w tests/ut100b_core_test.c \
- *            driver/common/ut100b/ut100b_core.c driver/common/ut100b/ut100b_stream.c \
+ * build: gcc -Wall -Wextra -I driver/common/ut100b -I driver/common/asie5606 -I driver/common/hz2w tests/ut100b_core_test.c \
+ *            driver/common/ut100b/ut100b_core.c driver/common/asie5606/asie5606_stream.c \
  *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c -o ut100b_core_test
  */
 #include "ut100b_core.h"
@@ -232,19 +232,19 @@ static int find_req(const struct mock *m, u8 req, int from)
 
 static void test_des_vectors(void)
 {
-	static struct ut100b_cipher c;
+	static struct asie5606_cipher c;
 	u8 out[188];
 
-	ut100b_cipher_init(&c);
-	ut100b_cipher_decrypt_packet(&c, out, vec0_src);
+	asie5606_cipher_init(&c);
+	asie5606_cipher_decrypt_packet(&c, out, vec0_src);
 	CHECK(memcmp(out, vec0_dst, 188) == 0);
-	ut100b_cipher_decrypt_packet(&c, out, vec1_src);
+	asie5606_cipher_decrypt_packet(&c, out, vec1_src);
 	CHECK(memcmp(out, vec1_dst, 188) == 0);
-	ut100b_cipher_decrypt_packet(&c, out, vec2_src);
+	asie5606_cipher_decrypt_packet(&c, out, vec2_src);
 	CHECK(memcmp(out, vec2_dst, 188) == 0);
 	/* dst と src が同じでもよい */
 	memcpy(out, vec1_src, 188);
-	ut100b_cipher_decrypt_packet(&c, out, out);
+	asie5606_cipher_decrypt_packet(&c, out, out);
 	CHECK(memcmp(out, vec1_dst, 188) == 0);
 	/* ヘッダーの 4 バイトはそのまま */
 	CHECK(memcmp(vec0_src, vec0_dst, 4) == 0);
@@ -257,47 +257,47 @@ static void test_des_vectors(void)
  */
 static void test_aligner_false_sync(void)
 {
-	static struct ut100b_aligner a, b;
+	static struct asie5606_aligner a, b;
 	static u8 stream[1 + 188 * 3], expect[188 * 3], out[188 * 4];
 	size_t i, n;
 
-	ut100b_aligner_init(&a);
+	asie5606_aligner_init(&a, UT100B_STALE_DISCARD_BYTES);
 	for (i = 0; i < 3; i++) {
 		u8 *p = stream + 1 + 188 * i;
 
 		memset(p, (int)(0x11 * (i + 1)), 188);
 		p[0] = 0x47;
 		p[187] = 0x00;
-		ut100b_cipher_decrypt_packet(&a.cipher, expect + 188 * i, p);
+		asie5606_cipher_decrypt_packet(&a.cipher, expect + 188 * i, p);
 	}
 	stream[0] = 0x47;
 
 	/* 一括 (a は、期待値を作るときに初期化済み。resyncs などを数え直すため、もう一度初期化する) */
-	ut100b_aligner_init(&a);
+	asie5606_aligner_init(&a, UT100B_STALE_DISCARD_BYTES);
 	a.stale = 0;
-	n = ut100b_aligner_feed(&a, stream, sizeof(stream), out);
+	n = asie5606_aligner_feed(&a, stream, sizeof(stream), out);
 	CHECK(n == 188 * 3);
 	CHECK(memcmp(out, expect, sizeof(expect)) == 0);
 	CHECK(a.resyncs == 1 && a.skipped == 1);
 
 	/* 188 バイトの位置で分ける。候補の確認に使う位置が入力の外にあるため、1 回目は確定せず、何も出力しない。 */
-	ut100b_aligner_init(&b);
+	asie5606_aligner_init(&b, UT100B_STALE_DISCARD_BYTES);
 	b.stale = 0;
-	n = ut100b_aligner_feed(&b, stream, 189, out);
+	n = asie5606_aligner_feed(&b, stream, 189, out);
 	CHECK(n == 0);
-	n = ut100b_aligner_feed(&b, stream + 189, sizeof(stream) - 189, out);
+	n = asie5606_aligner_feed(&b, stream + 189, sizeof(stream) - 189, out);
 	CHECK(n == 188 * 3);
 	CHECK(memcmp(out, expect, sizeof(expect)) == 0);
 
 	/* 先頭に余分な 0x00 と 0x47 を置いた入力を 1 バイトずつ渡しても、同じ結果になる */
-	ut100b_aligner_init(&b);
+	asie5606_aligner_init(&b, UT100B_STALE_DISCARD_BYTES);
 	b.stale = 0;
 	{
 		static u8 all_out[188 * 4];
 		size_t total = 0;
 
 		for (i = 0; i < sizeof(stream); i++)
-			total += ut100b_aligner_feed(&b, stream + i, 1, all_out + total);
+			total += asie5606_aligner_feed(&b, stream + i, 1, all_out + total);
 		CHECK(total == 188 * 2 || total == 188 * 3);
 		CHECK(memcmp(all_out, expect, total) == 0);
 	}
@@ -305,17 +305,17 @@ static void test_aligner_false_sync(void)
 
 static void test_aligner(void)
 {
-	static struct ut100b_aligner a;
+	static struct asie5606_aligner a;
 	u8 in[188 * 3 + 3 + 64], out[188 * 4];
 	static u8 junk[UT100B_STALE_DISCARD_BYTES];
 	size_t n;
 
-	ut100b_aligner_init(&a);
+	asie5606_aligner_init(&a, UT100B_STALE_DISCARD_BYTES);
 	/* 受け始めの UT100B_STALE_DISCARD_BYTES は、中身にかかわらず捨てる (2 回に分けても合計で数える) */
 	memset(junk, 0x47, sizeof(junk));
-	CHECK(ut100b_aligner_feed(&a, junk, 100, out) == 0);
+	CHECK(asie5606_aligner_feed(&a, junk, 100, out) == 0);
 	CHECK(a.stale == UT100B_STALE_DISCARD_BYTES - 100);
-	CHECK(ut100b_aligner_feed(&a, junk, UT100B_STALE_DISCARD_BYTES - 100, out) == 0);
+	CHECK(asie5606_aligner_feed(&a, junk, UT100B_STALE_DISCARD_BYTES - 100, out) == 0);
 	CHECK(a.stale == 0 && a.rest_len == 0);
 
 	/*
@@ -327,20 +327,20 @@ static void test_aligner(void)
 	memcpy(in + 3, vec0_src, 188);
 	memcpy(in + 3 + 188, vec1_src, 188);
 	memcpy(in + 3 + 188 * 2, vec2_src, 188);
-	n = ut100b_aligner_feed(&a, in, 3 + 188 + 50, out);
+	n = asie5606_aligner_feed(&a, in, 3 + 188 + 50, out);
 	CHECK(n == 0);
 	CHECK(a.resyncs == 1 && a.skipped == 3);
 	CHECK(a.rest_len == 188 + 50 && !a.synced);
-	n = ut100b_aligner_feed(&a, in + 3 + 188 + 50, 188 * 2 - 50, out);
+	n = asie5606_aligner_feed(&a, in + 3 + 188 + 50, 188 * 2 - 50, out);
 	CHECK(n == 188 * 3);
 	CHECK(memcmp(out, vec0_dst, 188) == 0 && memcmp(out + 188, vec1_dst, 188) == 0 &&
 	      memcmp(out + 188 * 2, vec2_dst, 188) == 0);
 	CHECK(a.rest_len == 0 && a.resyncs == 1 && a.synced);
-	CHECK(ut100b_aligner_out_capacity(&a, 188 * 3 + 10) == 188 * 3);
+	CHECK(asie5606_aligner_out_capacity(&a, 188 * 3 + 10) == 188 * 3);
 
 	/* 188 バイト未満は、次の入力まで持つ */
-	CHECK(ut100b_aligner_feed(&a, vec0_src, 100, out) == 0 && a.rest_len == 100);
-	CHECK(ut100b_aligner_feed(&a, vec0_src + 100, 88, out) == 188);
+	CHECK(asie5606_aligner_feed(&a, vec0_src, 100, out) == 0 && a.rest_len == 100);
+	CHECK(asie5606_aligner_feed(&a, vec0_src + 100, 88, out) == 188);
 	CHECK(memcmp(out, vec0_dst, 188) == 0);
 	test_aligner_false_sync();
 }

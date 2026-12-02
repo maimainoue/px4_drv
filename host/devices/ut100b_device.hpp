@@ -82,7 +82,7 @@ private:
 	struct hz2w_card card_ = {};
 	struct itedtv_bus stream_bus_ = {};
 	/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、受け始めを捨てる状態へ戻す。 */
-	std::unique_ptr<struct ut100b_aligner> aligner_;
+	std::unique_ptr<struct asie5606_aligner> aligner_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
 	std::unique_ptr<Receiver> receiver_;
 	std::chrono::steady_clock::time_point deadline_ =

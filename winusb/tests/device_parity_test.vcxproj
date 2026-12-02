@@ -33,7 +33,7 @@
     <PX4RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..').Replace('\','/'))</PX4RepoRoot>
     <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\device_parity_test\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\xz;$(MSBuildThisFileDirectory)..\..\driver\common\dt295;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\xz;$(MSBuildThisFileDirectory)..\..\driver\common\dt295;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -77,7 +77,7 @@
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_core.c" />
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_card.c" />
     <ClCompile Include="..\..\driver\common\ut100b\ut100b_core.c" />
-    <ClCompile Include="..\..\driver\common\ut100b\ut100b_stream.c" />
+    <ClCompile Include="..\..\driver\common\asie5606\asie5606_stream.c" />
     <ClCompile Include="..\..\driver\common\tbs5530\tbs5530_core.c" />
     <ClCompile Include="..\..\driver\common\bridge\cx23102.c" />
     <ClCompile Include="..\..\driver\common\tuner\r828d.c" />

@@ -87,6 +87,7 @@ include_directories(
     "${DRIVER_DIR}/common/xz"
     "${DRIVER_DIR}/common/dt295"
     "${DRIVER_DIR}/common/hz2w"
+    "${DRIVER_DIR}/common/asie5606"
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/tbs5530"
     "${DRIVER_DIR}/common/t2hybrid"
@@ -195,7 +196,7 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
     "${DRIVER_DIR}/common/hz2w/hz2w_card.c"
     "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
-    "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
+    "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
     "${DRIVER_DIR}/common/bridge/cx23102.c"
     "${DRIVER_DIR}/common/tuner/r828d.c"
@@ -448,10 +449,10 @@ if(BUILD_TESTING)
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
         "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
-        "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
+        "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_card.c")
-    target_include_directories(ut100b_core_test PRIVATE "${DRIVER_DIR}/common/ut100b" "${DRIVER_DIR}/common/hz2w")
+    target_include_directories(ut100b_core_test PRIVATE "${DRIVER_DIR}/common/ut100b" "${DRIVER_DIR}/common/asie5606" "${DRIVER_DIR}/common/hz2w")
     add_test(NAME ut100b_core_test COMMAND ut100b_core_test)
 
     # 全機種共通の ATR / T=1 状態機械の模擬 I/O 回帰試験。

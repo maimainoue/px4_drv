@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * ut100b_stream.c - QRS-UT100B の TS の暗号 (ASIE5606 が USB 転送でかける DES) の解除と、188 バイトへの区切り。
+ * asie5606_stream.c - TS の暗号 (ASIE5606 が USB 転送でかける DES) の解除と、188 バイトへの区切り。QRS-UT100B と GV-MVP/HZ2W が共有する。
  *
  * ASIE5606 は、復調器から受けた TS をブリッジ (ASV5211) へ渡すとき、各パケットに DES をかける。
  * 基板の中の IC どうしの転送にかかる暗号で、放送の暗号 (ARIB STD-B25、MULTI2) とは別のもの。
@@ -14,9 +14,9 @@
  *
  * 区切りの合わせ方 (0x47 を探し、188、376 バイト先も 0x47 かを見る) は、recfriio の Hdp::getStream による。
  */
-#include "ut100b_core.h"
+#include "asie5606_stream.h"
 
-/* ---- DES (FIPS 46-3)。表を引く実装。鍵の展開と表の生成は ut100b_cipher_init() で 1 度だけ行う ---- */
+/* ---- DES (FIPS 46-3)。表を引く実装。鍵の展開と表の生成は asie5606_cipher_init() で 1 度だけ行う ---- */
 
 static const u8 des_ip[64] = {
 	58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4,
@@ -124,7 +124,7 @@ static void des_decrypt_keys(const u8 *key, u64 *out)
 		out[i] = subkeys[15 - i];
 }
 
-void ut100b_cipher_init(struct ut100b_cipher *c)
+void asie5606_cipher_init(struct asie5606_cipher *c)
 {
 	unsigned int i, v, b;
 
@@ -160,7 +160,7 @@ void ut100b_cipher_init(struct ut100b_cipher *c)
 	}
 }
 
-static u64 des_decrypt_block(const struct ut100b_cipher *c, const u64 *keys, u64 block)
+static u64 des_decrypt_block(const struct asie5606_cipher *c, const u64 *keys, u64 block)
 {
 	u64 x = 0;
 	u32 l, r;
@@ -190,7 +190,7 @@ static u64 des_decrypt_block(const struct ut100b_cipher *c, const u64 *keys, u64
 	return block;
 }
 
-void ut100b_cipher_decrypt_packet(const struct ut100b_cipher *c, u8 *dst, const u8 *src)
+void asie5606_cipher_decrypt_packet(const struct asie5606_cipher *c, u8 *dst, const u8 *src)
 {
 	u8 block[8];
 	unsigned int i, j;
@@ -198,7 +198,7 @@ void ut100b_cipher_decrypt_packet(const struct ut100b_cipher *c, u8 *dst, const 
 	/* dst と src が同じでもよいよう、先頭の 4 バイトは最後に確定させる必要はない (そのまま) */
 	if (dst != src)
 		memcpy(dst, src, 4);
-	for (i = 4; i + 8 <= UT100B_TS_PACKET_SIZE; i += 8) {
+	for (i = 4; i + 8 <= ASIE5606_TS_PACKET_SIZE; i += 8) {
 		u64 v;
 
 		for (j = 0; j < 8; j++)
@@ -210,20 +210,20 @@ void ut100b_cipher_decrypt_packet(const struct ut100b_cipher *c, u8 *dst, const 
 
 /* ---- 188 バイトへの区切り ---- */
 
-void ut100b_aligner_init(struct ut100b_aligner *a)
+void asie5606_aligner_init(struct asie5606_aligner *a, size_t stale_bytes)
 {
 	memset(a, 0, sizeof(*a));
-	a->stale = UT100B_STALE_DISCARD_BYTES;
-	ut100b_cipher_init(&a->cipher);
+	a->stale = stale_bytes;
+	asie5606_cipher_init(&a->cipher);
 }
 
-size_t ut100b_aligner_out_capacity(const struct ut100b_aligner *a, size_t n)
+size_t asie5606_aligner_out_capacity(const struct asie5606_aligner *a, size_t n)
 {
-	return (a->rest_len + n) / UT100B_TS_PACKET_SIZE * UT100B_TS_PACKET_SIZE;
+	return (a->rest_len + n) / ASIE5606_TS_PACKET_SIZE * ASIE5606_TS_PACKET_SIZE;
 }
 
 /* 前回の残り (rest) と今回の入力 (in) をつないだ列の、位置 i の 1 バイト */
-static u8 at(const struct ut100b_aligner *a, const u8 *in, size_t i)
+static u8 at(const struct asie5606_aligner *a, const u8 *in, size_t i)
 {
 	return i < a->rest_len ? a->rest[i] : in[i - a->rest_len];
 }
@@ -235,30 +235,30 @@ static u8 at(const struct ut100b_aligner *a, const u8 *in, size_t i)
  * または候補が無いときの入力の末尾。入力の外の位置は、不一致とは扱わない。
  * 一括で渡した場合と、途中で分けて渡した場合で、同じ位置に同期するようにするため。
  */
-static bool find_sync(const struct ut100b_aligner *a, const u8 *in, size_t size, size_t *pos)
+static bool find_sync(const struct asie5606_aligner *a, const u8 *in, size_t size, size_t *pos)
 {
 	size_t p = *pos;
 
 	for (; p < size; p++) {
 		if (at(a, in, p) != 0x47)
 			continue;
-		if (p + UT100B_TS_PACKET_SIZE < size && at(a, in, p + UT100B_TS_PACKET_SIZE) != 0x47)
+		if (p + ASIE5606_TS_PACKET_SIZE < size && at(a, in, p + ASIE5606_TS_PACKET_SIZE) != 0x47)
 			continue;
-		if (p + UT100B_TS_PACKET_SIZE * 2 < size && at(a, in, p + UT100B_TS_PACKET_SIZE * 2) != 0x47)
+		if (p + ASIE5606_TS_PACKET_SIZE * 2 < size && at(a, in, p + ASIE5606_TS_PACKET_SIZE * 2) != 0x47)
 			continue;
 		*pos = p;
 		/* 3 か所とも入力の中にあり、確認できた */
-		return p + UT100B_TS_PACKET_SIZE * 2 < size;
+		return p + ASIE5606_TS_PACKET_SIZE * 2 < size;
 	}
 	*pos = p;
 	return false;
 }
 
-size_t ut100b_aligner_feed(struct ut100b_aligner *a, const u8 *in, size_t n, u8 *out)
+size_t asie5606_aligner_feed(struct asie5606_aligner *a, const u8 *in, size_t n, u8 *out)
 {
 	size_t size, pos = 0, written = 0, k;
-	u8 packet[UT100B_TS_PACKET_SIZE];
-	u8 rest[UT100B_TS_PACKET_SIZE * 2];
+	u8 packet[ASIE5606_TS_PACKET_SIZE];
+	u8 rest[ASIE5606_TS_PACKET_SIZE * 2];
 	size_t rest_len;
 
 	if (a->stale) {
@@ -284,18 +284,18 @@ size_t ut100b_aligner_feed(struct ut100b_aligner *a, const u8 *in, size_t n, u8 
 			if (!a->synced)
 				break;
 		}
-		if (size - pos < UT100B_TS_PACKET_SIZE)
+		if (size - pos < ASIE5606_TS_PACKET_SIZE)
 			break;
 		/* 同期の後にも先頭が 0x47 でなければ、区切りを探し直す */
 		if (at(a, in, pos) != 0x47) {
 			a->synced = false;
 			continue;
 		}
-		for (k = 0; k < UT100B_TS_PACKET_SIZE; k++)
+		for (k = 0; k < ASIE5606_TS_PACKET_SIZE; k++)
 			packet[k] = at(a, in, pos + k);
-		ut100b_cipher_decrypt_packet(&a->cipher, out + written, packet);
-		written += UT100B_TS_PACKET_SIZE;
-		pos += UT100B_TS_PACKET_SIZE;
+		asie5606_cipher_decrypt_packet(&a->cipher, out + written, packet);
+		written += ASIE5606_TS_PACKET_SIZE;
+		pos += ASIE5606_TS_PACKET_SIZE;
 	}
 	rest_len = size - pos;
 	for (k = 0; k < rest_len; k++)

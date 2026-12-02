@@ -26,7 +26,7 @@
   <PropertyGroup>
     <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\ut100b_core_test\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -43,12 +43,13 @@
   <ItemGroup>
     <ClCompile Include="..\..\tests\ut100b_core_test.c" />
     <ClCompile Include="..\..\driver\common\ut100b\ut100b_core.c" />
-    <ClCompile Include="..\..\driver\common\ut100b\ut100b_stream.c" />
+    <ClCompile Include="..\..\driver\common\asie5606\asie5606_stream.c" />
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_core.c" />
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_card.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\driver\common\ut100b\ut100b_core.h" />
+    <ClInclude Include="..\..\driver\common\asie5606\asie5606_stream.h" />
     <ClInclude Include="..\..\driver\common\hz2w\hz2w_core.h" />
     <ClInclude Include="..\..\driver\common\hz2w\hz2w_internal.h" />
   </ItemGroup>

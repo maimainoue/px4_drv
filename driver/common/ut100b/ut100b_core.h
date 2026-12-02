@@ -19,6 +19,7 @@
 #define UT100B_CORE_H
 
 #include "hz2w_core.h"
+#include "asie5606_stream.h"
 
 #define UT100B_USB_VENDOR 0x3275
 #define UT100B_USB_PRODUCT 0x7020
@@ -30,8 +31,6 @@
 
 /* 受け始めに捨てるバイト数。機器の中に前回の受信の終わり (13 KB 以内) が残っていて、先に出てくる。 */
 #define UT100B_STALE_DISCARD_BYTES (2 * UT100B_URB_SIZE)
-
-#define UT100B_TS_PACKET_SIZE 188
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,56 +70,13 @@ int ut100b_read_cndat(struct hz2w_bridge *bridge, u32 *cndat);
 /* 内蔵カードの hz2w_card を、UT100B 用に初期化する (TS の暗号の設定を壊さないよう、ASIE5606 を初期値へ戻さない)。 */
 void ut100b_card_init(struct hz2w_card *card, struct hz2w_bridge *bridge);
 
-/* ---- TS の暗号の解除 (ASIE5606 が USB 転送でかける DES。放送のスクランブルとは別のもの) ---- */
-
 /*
- * DES の鍵と表。機器ごとに持ち (約 40 KB)、ut100b_cipher_init() で 1 度だけ作る。
- * 作った後は読み出しだけなので、複数のスレッドから同時に復号できる。
- */
-struct ut100b_cipher {
-	u64 ip[8][256];		/* 初期転置 */
-	u64 fp[8][256];		/* 最終転置 */
-	u64 e[4][256];		/* 拡張転置 */
-	u32 sp[8][64];		/* S ボックスと P 転置 */
-	u64 k_head[16];		/* 先頭の 128 バイトの鍵 (復号の順) */
-	u64 k_tail[16];		/* 残りの 56 バイトの鍵 */
-};
-
-void ut100b_cipher_init(struct ut100b_cipher *cipher);
-
-/* 188 バイトのパケット src の DES を外して dst に書く (dst と src は同じでもよい)。放送のスクランブルはそのまま残る。 */
-void ut100b_cipher_decrypt_packet(const struct ut100b_cipher *cipher, u8 *dst, const u8 *src);
-
-/*
+ * TS の暗号の解除 (ASIE5606 が USB 転送でかける DES) と、188 バイトへの区切りは、HZ2W と共有する asie5606_stream.h にある。
+ *
  * aligner が 1 回の入力から出す最大の長さ。持ち越した 2 パケット分 (376 バイト未満) と、1 回の URB の入力を合わせて、
  * 188 バイトに切り捨てた値が収まる。出力の領域は、この長さ以上にする。
  */
-#define UT100B_ALIGNED_OUT_SIZE (UT100B_URB_SIZE + UT100B_TS_PACKET_SIZE * 2)
-
-/* USB から届いたバイト列を 188 バイトのパケットに区切り、DES を外す。 */
-struct ut100b_aligner {
-	struct ut100b_cipher cipher;
-	size_t stale;			/* まだ捨てるバイト数 */
-	size_t rest_len;
-	/*
-	 * 区切りに満たない残り。同期の確認 (先頭と、188、376 バイト後の 3 か所が 0x47) に必要なバイトが、まだ届いていない
-	 * 候補も、確認できるまでここへ持つため、2 パケット分 (376 バイト) まで持つ。
-	 */
-	u8 rest[UT100B_TS_PACKET_SIZE * 2];
-	bool synced;			/* 区切りを確認済み (次の先頭が 0x47 であれば、そのまま出力する) */
-	u64 resyncs;			/* 区切りを探し直した回数 */
-	u64 skipped;			/* 読み飛ばしたバイト数 */
-};
-
-/* 受け始めの UT100B_STALE_DISCARD_BYTES を捨てる状態にする (DES の表も作るため、使う前に 1 度呼ぶ)。 */
-void ut100b_aligner_init(struct ut100b_aligner *a);
-
-/*
- * in (n バイト) を受け取り、DES を外した 188 バイト単位の TS を out へ書く。戻り値は書いたバイト数。
- * out の容量は ut100b_aligner_out_capacity(a, n) 以上にする。半端な残りは次の呼び出しまで持つ。
- */
-size_t ut100b_aligner_feed(struct ut100b_aligner *a, const u8 *in, size_t n, u8 *out);
-size_t ut100b_aligner_out_capacity(const struct ut100b_aligner *a, size_t n);
+#define UT100B_ALIGNED_OUT_SIZE (UT100B_URB_SIZE + ASIE5606_TS_PACKET_SIZE * 2)
 
 #ifdef __cplusplus
 }
