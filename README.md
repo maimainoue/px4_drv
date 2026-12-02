@@ -333,7 +333,7 @@ certutil.exe -addstore TrustedPublisher ".\px4_drv_winusb.cer"
 - Sony CECH-ZD1 J: `BonDriver_Torne` (実験的、ISDB-T のみ)
 - PIXELA PIX-DT295 (Rev.01、Rev.02): `BonDriver_DT295` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
 - I-O DATA GV-MVP/XZ: `BonDriver_XZ` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
-- Quixun QRS-UT100B: `BonDriver_UT100B` (実験的、ISDB-T のみ。HZ2W 用の firmware を `DriverHost_PX4.exe` の設定どおりに置く)
+- Quixun QRS-UT100B: `BonDriver_UT100B` (実験的、ISDB-T のみ。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く)
 - TurboSight TBS 5530: `BonDriver_TBS5530` (実験的、ISDB-T。ISDB-C は `BonDriver_TBS5530.ini` と `DriverHost_PX4.ini` の設定を変えると受信できる (Windows は実機未確認)。ファームウェア `dvb-usb-id5530.fw` を `DriverHost_PX4.exe` と同じフォルダへ置く)
 
 お使いの PC に合うビット数のフォルダの中のファイルを**すべて**選択し、TVTest や EDCB などのソフトウェアが指定する BonDriver の配置フォルダにコピーします。  
