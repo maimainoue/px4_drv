@@ -264,7 +264,14 @@ int Hz2wDevice::Init()
 		}
 	}
 	if (rx_enabled_) {
-		const int ret = SetupReceiver();
+		/*
+		 * 復調器の初期化と解除は、カードのクライアントが使えるようになる前に、1 回だけ行う。解除は、1 系統目のカードへ
+		 * セッションの命令 (IFS 要求とカード情報) を送るため、カードの T=1 のセッションが開いている間に行うと、
+		 * そのセッションが壊れ、以後の APDU がすべてタイムアウトする (実機で確認)。
+		 */
+		int ret = PrepareRx();
+		if (!ret)
+			ret = SetupReceiver();
 		if (ret) {
 			/* 周期処理を止める前に閉じる手順を送る。受信機は登録していない。 */
 			Term();
@@ -631,10 +638,10 @@ int Hz2wDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 /* ---- 受信 ---- */
 
 /*
- * 受信機を最初に開いたときに、定義のある全系統の復調器の初期化と解除を、まとめて行う。復調器は 0x30 を先に、続けて 0x34 を初期化する
+ * デバイスの起動時 (Init) に、定義のある全系統の復調器の初期化と解除を、まとめて 1 回行う。復調器は 0x30 を先に、続けて 0x34 を初期化する
  * (0x34 は 0x30 の初期化で作られる状態に依存する)。解除は、両系統の ASIE5606B の TS の暗号のシード (全部 0) と、
  * チューナー直接 I2C の認証を書く。以後の選局ごとの認証は hz2w_rx_tune が行う。
- * 2 つ目の系統を開くときに、受信中の 1 つ目へ初期化と解除をやり直さないよう、最初に全系統の分を済ませる。
+ * 受信機を開くたびにやり直さないのは、受信中の他の系統と、開いているカードのセッションを壊さないため。
  */
 int Hz2wDevice::PrepareRx()
 {
@@ -782,9 +789,6 @@ int Hz2wDevice::Receiver::Open()
 		return -ENODEV;
 	if (rx_.receiver_open)
 		return -EALREADY;
-	const int ret = parent_.PrepareRx();
-	if (ret)
-		return ret;
 	rx_.receiver_open = true;
 	rx_.client_open = true;
 	return 0;
