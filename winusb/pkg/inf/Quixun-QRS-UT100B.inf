@@ -1,12 +1,12 @@
 ; Quixun QRS-UT100B: warm (3275:7020, ASICEN ASV5211 + ASIE5606)
-; The cold USB ID (1738:5211) is shared with other ASV5211 devices and is bound by I-ODATA-GV-MVP-HZ2W.inf.
+; The cold USB ID (1738:5211) is shared with other ASV5211 devices and is bound by ASICEN-ASV5211.inf.
 ; This binds the composite device itself to WinUSB, so the remote-control interface (MI_01) is not exposed.
 [Version]
 Signature="$Windows NT$"
 Class=Media
 ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%AuthorName%
-DriverVer=11/25/2026,26.11.25.00
+DriverVer=12/02/2026,26.12.02.00
 CatalogFile=px4_drv_winusb.cat
 
 [Manufacturer]

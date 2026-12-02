@@ -361,52 +361,82 @@ int main()
 		}
 	}
 	/*
-	 * GV-MVP/HZ2W: 内蔵カードリーダーだけ (受信機の定義なし)。cold (1738:5211) と warm (04bb:0526) を別の定義にし、
+	 * GV-MVP/HZ2W: 内蔵カードリーダーだけ (受信機の定義なし)。warm (04bb:0526) だけを Type=HZ2W で定義する。
+	 * cold (1738:5211) は ASV5211 を使う機器で共通のため、機種名のない Type=ASV5211 の定義と INF (ASICEN-ASV5211.inf) が受け持つ。
 	 * どちらも WinUSB の INF に同じ DeviceInterfaceGUID と USB ID がある。
 	 */
 	{
-		/* VID と PID の組。Windows の cold の VID を warm と取り違えると、ホストが定義を拒否する */
-		const std::set<std::pair<unsigned, unsigned>> hz2w_ids = { { 0x1738, 0x5211 }, { 0x04bb, 0x0526 } };
-		std::ifstream hz2w_inf(root + "/winusb/pkg/inf/I-ODATA-GV-MVP-HZ2W.inf", std::ios::binary);
-		const std::string hz2w_inf_text((std::istreambuf_iterator<char>(hz2w_inf)), std::istreambuf_iterator<char>());
-		for (const auto &[os_name, devices] : {
-			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
-			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
-			std::set<std::pair<unsigned, unsigned>> found;
-			for (const auto &d : *devices) {
-				if (d.type != "HZ2W")
-					continue;
-				if (!d.systems.empty()) {
-					std::fprintf(stderr, "%s HZ2W must not define a receiver\n", os_name);
+		struct Spec {
+			const char *type;
+			const char *inf;
+			std::pair<unsigned, unsigned> id; /* VID と PID の組。Windows の cold の VID を warm と取り違えると、ホストが定義を拒否する */
+			const char *other_id_in_inf;      /* この INF に含まれてはならない USB ID (cold と warm の束ねの重なり) */
+		};
+		const Spec specs[] = {
+			{ "HZ2W", "I-ODATA-GV-MVP-HZ2W.inf", { 0x04bb, 0x0526 }, "USB\\VID_1738&PID_5211" },
+			{ "ASV5211", "ASICEN-ASV5211.inf", { 0x1738, 0x5211 }, "USB\\VID_04BB&PID_0526" },
+		};
+		for (const auto &spec : specs) {
+			std::ifstream inf(root + "/winusb/pkg/inf/" + spec.inf, std::ios::binary);
+			const std::string inf_text((std::istreambuf_iterator<char>(inf)), std::istreambuf_iterator<char>());
+			for (const auto &[os_name, devices] : {
+				std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+				std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+				std::set<std::pair<unsigned, unsigned>> found;
+				for (const auto &d : *devices) {
+					if (d.type != spec.type)
+						continue;
+					if (!d.systems.empty()) {
+						std::fprintf(stderr, "%s %s must not define a receiver\n", os_name, spec.type);
+						ok = false;
+					}
+					if (d.interface_guid.empty()) {
+						std::fprintf(stderr, "%s %s lacks DeviceInterfaceGUID\n", os_name, spec.type);
+						ok = false;
+					}
+					if (std::string(os_name) == "WinUSB" && inf_text.find(d.interface_guid) == std::string::npos) {
+						std::fprintf(stderr, "%s lacks the DeviceInterfaceGUID %s\n", spec.inf, d.interface_guid.c_str());
+						ok = false;
+					}
+					found.insert({ d.vid, d.pid });
+				}
+				if (found != std::set<std::pair<unsigned, unsigned>>{ spec.id }) {
+					std::fprintf(stderr, "%s INI must define exactly one %s definition for %04x:%04x\n",
+						     os_name, spec.type, spec.id.first, spec.id.second);
 					ok = false;
 				}
-				if (d.interface_guid.empty()) {
-					std::fprintf(stderr, "%s HZ2W lacks DeviceInterfaceGUID\n", os_name);
-					ok = false;
-				}
-				if (std::string(os_name) == "WinUSB" && hz2w_inf_text.find(d.interface_guid) == std::string::npos) {
-					std::fprintf(stderr, "I-ODATA-GV-MVP-HZ2W.inf lacks the DeviceInterfaceGUID %s\n", d.interface_guid.c_str());
-					ok = false;
-				}
-				found.insert({ d.vid, d.pid });
 			}
-			if (found != hz2w_ids) {
-				std::fprintf(stderr, "%s INI must define HZ2W cold and warm\n", os_name);
+			char hwid[64];
+			std::snprintf(hwid, sizeof(hwid), "USB\\VID_%04X&PID_%04X", spec.id.first, spec.id.second);
+			if (inf_text.find(hwid) == std::string::npos) {
+				std::fprintf(stderr, "%s lacks the hardware ID %s\n", spec.inf, hwid);
+				ok = false;
+			}
+			if (inf_text.find(spec.other_id_in_inf) != std::string::npos) {
+				std::fprintf(stderr, "%s must not bind %s (the cold and warm INFs would overlap)\n", spec.inf, spec.other_id_in_inf);
 				ok = false;
 			}
 		}
-		if (hz2w_inf_text.find("USB\\VID_1738&PID_5211") == std::string::npos ||
-		    hz2w_inf_text.find("USB\\VID_04BB&PID_0526") == std::string::npos) {
-			std::fprintf(stderr, "I-ODATA-GV-MVP-HZ2W.inf lacks a hardware ID\n");
-			ok = false;
+		/* 旧い cold の定義 (Type=HZ2W で 1738:5211) が残っていないこと。Hz2wDevice は、これを理由付きで拒否する。 */
+		for (const auto &[os_name, devices] : {
+			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+			for (const auto &d : *devices) {
+				if (d.vid == 0x1738 && d.pid == 0x5211 && d.type != "ASV5211") {
+					std::fprintf(stderr, "%s INI defines 1738:5211 with Type=%s; it must be Type=ASV5211\n", os_name, d.type.c_str());
+					ok = false;
+				}
+			}
 		}
-		if (px4::ParseDeviceType(L"HZ2W") == px4::DeviceType::UNKNOWN) {
-			std::fprintf(stderr, "device factory does not know Type=HZ2W\n");
-			ok = false;
+		for (const wchar_t *name : { L"HZ2W", L"ASV5211" }) {
+			if (px4::ParseDeviceType(name) == px4::DeviceType::UNKNOWN) {
+				std::fprintf(stderr, "device factory does not know Type=%ls\n", name);
+				ok = false;
+			}
 		}
 	}
 	/*
-	 * QRS-UT100B: 地上波 1 受信機と内蔵カード。warm (3275:7020) だけを定義し、cold (1738:5211) は HZ2W の定義が firmware を送る。
+	 * QRS-UT100B: 地上波 1 受信機と内蔵カード。warm (3275:7020) だけを定義し、cold (1738:5211) は Type=ASV5211 の定義が firmware を送る。
 	 * WinUSB の INF に、同じ DeviceInterfaceGUID と USB ID がある。
 	 */
 	{

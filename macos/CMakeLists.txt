@@ -158,6 +158,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/torne_device.cpp"
     "${HOST_SRC}/devices/xz_device.cpp"
     "${HOST_SRC}/devices/dt295_device.cpp"
+    "${HOST_SRC}/devices/asv5211_loader_device.cpp"
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"

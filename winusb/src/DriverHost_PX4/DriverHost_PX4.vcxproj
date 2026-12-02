@@ -308,6 +308,7 @@
     <ClCompile Include="..\..\..\host\devices\torne_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\xz_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\dt295_device.cpp" />
+    <ClCompile Include="..\..\..\host\devices\asv5211_loader_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\hz2w_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\ut100b_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\t2hybrid_device.cpp" />
@@ -381,6 +382,7 @@
     <ClInclude Include="..\..\..\driver\common\asv5211\asv5211_internal.h" />
     <ClInclude Include="..\..\..\driver\common\hz2w\hz2w_core.h" />
     <ClInclude Include="..\..\..\driver\common\hz2w\hz2w_internal.h" />
+    <ClInclude Include="..\..\..\host\devices\asv5211_loader_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\hz2w_device.hpp" />
     <ClInclude Include="..\..\..\driver\common\ut100b\ut100b_core.h" />
     <ClInclude Include="..\..\..\driver\common\asie5606\asie5606_stream.h" />

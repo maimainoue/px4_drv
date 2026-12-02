@@ -6,14 +6,11 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <stdexcept>
+#include <system_error>
 
 #if defined(__APPLE__) || defined(PX4_USERLAND)
 #include <libusb.h>
-#include <exe_path.h>
 #endif
 #if defined(_WIN32) || defined(_WIN64)
 #include <windows.h>
@@ -25,8 +22,6 @@
 namespace px4 {
 namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
-	/* ファームウェアの送信は 4 KB 単位の転送で、機器側の書き込みを待つため長めに取る。 */
-	constexpr unsigned int kFirmwareControlTimeoutMs = 3000;
 	/* ベンダーのドライバーを usbmon で測った周期 */
 	constexpr auto kCardStatePeriod = std::chrono::microseconds(HZ2W_KEEPALIVE_CARD_PERIOD_US);
 	constexpr auto kWatchdogPeriod = std::chrono::microseconds(ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US);
@@ -45,9 +40,14 @@ Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definit
 		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
 	const auto product = static_cast<unsigned long>(
 		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
+	/*
+	 * cold (1738:5211) の定義は Type=ASV5211 へ移した。旧い ini の Type=HZ2W のままの cold の定義を、
+	 * 黙って firmware の送信へ読み替えると、移行が済んだかどうかを利用者が判断できないため、理由を示して失敗にする。
+	 */
 	if (vendor == ASV5211_USB_VENDOR_COLD && product == ASV5211_USB_PRODUCT_COLD)
-		cold_ = true;
-	else if (vendor != HZ2W_USB_VENDOR_WARM || product != HZ2W_USB_PRODUCT_WARM)
+		throw DeviceError("HZ2W: the cold (1738:5211) definition now needs Type=\"ASV5211\" "
+				  "with Asv5211Firmware and Asv5211BootIndex; update DriverHost_PX4.ini.");
+	if (vendor != HZ2W_USB_VENDOR_WARM || product != HZ2W_USB_PRODUCT_WARM)
 		throw DeviceError("HZ2W: unexpected USB ID in the device definition.");
 }
 
@@ -95,7 +95,7 @@ int Hz2wDevice::Control(u8 request_type, u8 request, u16 value, u16 index, void 
 		return -ENODEV;
 	if (length && !buffer)
 		return -EINVAL;
-	unsigned int timeout = request_type == ASV5211_REQ_OUT ? kFirmwareControlTimeoutMs : kControlTimeoutMs;
+	unsigned int timeout = kControlTimeoutMs;
 	/* カードの操作中 (bus_mutex_ を持つ呼び出し側) は、各転送を操作の残り時間で打ち切る。 */
 	if (card_op_active_ && card_.deadline_ms) {
 		const u64 now = NowCallback(nullptr);
@@ -166,50 +166,6 @@ int Hz2wDevice::Control(u8 request_type, u8 request, u16 value, u16 index, void 
 #endif
 }
 
-/*
- * ファームウェアのファイルは利用者が用意する。設定の相対パスは実行ファイルの場所を基準にする。
- * 送信が済むと機器は約 4 秒後に再列挙し、新しい USB ID (04bb:0526) のデバイスとして改めて Init される。
- */
-int Hz2wDevice::LoadFirmware()
-{
-	std::filesystem::path file(device_def_.configs.Get(L"Hz2wFirmware", L"asv5211-firmware.bin"));
-	if (file.is_relative()) {
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-		char exe_path[4096];
-		if (px4::GetExecutablePath(exe_path, sizeof(exe_path)))
-			file = std::filesystem::path(exe_path).parent_path() / file;
-#elif defined(_WIN32) || defined(_WIN64)
-		wchar_t exe_path[32768];
-		const DWORD exe_len = GetModuleFileNameW(nullptr, exe_path, 32768);
-		if (exe_len && exe_len < 32768)
-			file = std::filesystem::path(exe_path).parent_path() / file;
-#endif
-	}
-	std::ifstream stream(file, std::ios::binary);
-	if (!stream) {
-		msg_err("HZ2W: firmware file not found: %s (extract it with fwtool/asv5211fw)\n", file.string().c_str());
-		return -ENOENT;
-	}
-	firmware_.assign(std::istreambuf_iterator<char>(stream), {});
-	if (firmware_.size() != ASV5211_FIRMWARE_SIZE) {
-		msg_err("HZ2W: unexpected firmware size %zu (expected %d)\n", firmware_.size(), ASV5211_FIRMWARE_SIZE);
-		return -EINVAL;
-	}
-	/* 起動アドレスは firmware の版で決まる。主の版は 0x5583。別の版を使うときだけ設定で変える。 */
-	const unsigned long boot = std::wcstoul(device_def_.configs.Get(L"Hz2wBootIndex", L"0x5583").c_str(), nullptr, 0);
-	if (!boot || boot > 0xffff)
-		return -EINVAL;
-	const int ret = asv5211_fw_load(&bridge_, firmware_.data(), firmware_.size(), static_cast<u16>(boot));
-	if (ret < 0) {
-		/* 途中の転送の失敗は、再列挙とは区別して元のエラーを返す。 */
-		msg_err("HZ2W: firmware transfer failed: %d\n", ret);
-		return ret;
-	}
-	/* 全て成功したか、最後の転送の直後に機器が切り離された (ASV5211_FW_REENUMERATING)。どちらも warm の到着を待つ。 */
-	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "HZ2W: firmware sent, waiting for re-enumeration\n");
-	return -ENODEV;
-}
-
 int Hz2wDevice::Init()
 {
 	if (initialized_)
@@ -229,8 +185,6 @@ int Hz2wDevice::Init()
 	};
 	asv5211_bridge_init(&bridge_, &ops, this);
 	hz2w_card_init(&card_, &bridge_);
-	if (cold_)
-		return LoadFirmware();
 
 	std::lock_guard<std::mutex> lock(bus_mutex_);
 	int ret = hz2w_board_open(&bridge_);
@@ -367,7 +321,7 @@ int Hz2wDevice::NoteResult(int ret)
 
 int Hz2wDevice::OpenCard()
 {
-	if (!available_ || cold_ || !initialized_)
+	if (!available_ || !initialized_)
 		return -ENODEV;
 	/* CloseCard() の終了処理 (bus_mutex_ の中) が済むまでは開かない */
 	std::lock_guard<std::mutex> lock(bus_mutex_);

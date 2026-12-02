@@ -18,10 +18,8 @@ namespace px4 {
  * I-O DATA GV-MVP/HZ2W (ASICEN ASV5211 + ASIE5606B) の内蔵カードリーダーだけを扱う。
  * 地上波の受信 (復調器、チューナー、TS) は未対応のため、受信機は登録しない。
  *
- * 同じクラスが 2 つの USB ID を扱う。
- *  - cold (1738:5211): 通電直後。firmware を送ると機器が再列挙するため、Init() は -ENODEV で終わる。
- *    firmware は配布物に含まれない。利用者が fwtool (asv5211fw) で自分のドライバーから取り出して置く。
- *  - warm (04bb:0526): firmware が動いている。起動の手順を済ませ、カードを開く。
+ * 扱うのは warm (04bb:0526) だけ。firmware が動いている機器の起動の手順を済ませ、カードを開く。
+ * cold (1738:5211) への firmware の送信は、機種名を持たない Asv5211LoaderDevice が行う。
  * warm の間は周期処理 (カード状態の読み出しと要求 0x22) を止めてはならない。止めると約 20 秒で機器が USB から消える。
  * 設計と検証の範囲は docs/devices/hz2w.md を参照。
  */
@@ -35,7 +33,7 @@ public:
 	void Term() override;
 	void SetAvailability(bool available) override;
 	ReceiverBase *GetReceiver(int id) const override;
-	bool HasCardReader() const noexcept override { return !cold_; }
+	bool HasCardReader() const noexcept override { return true; }
 	int OpenCard() override;
 	void CloseCard() override;
 	int DetectCard(bool &detected) override;
@@ -56,7 +54,6 @@ private:
 
 	void LogBytes(const char *what, const std::uint8_t *data, std::uint8_t length, std::uint8_t capacity);
 	int Control(u8 request_type, u8 request, u16 value, u16 index, void *buffer, u16 length);
-	int LoadFirmware();
 	void KeepaliveThread();
 	void StopKeepalive();
 	/* 転送の失敗が機器の消失 (-ENODEV) なら、以後の操作を止める。 */
@@ -70,8 +67,6 @@ private:
 	bool keepalive_stop_ = false;
 	struct asv5211_bridge bridge_ = {};
 	struct hz2w_card card_ = {};
-	std::vector<std::uint8_t> firmware_;
-	bool cold_ = false;
 	bool board_open_ = false;
 	/* ResetCard / WriteCardData の実行中 (bus_mutex_ の中) だけ真。制御転送の待ちを操作の期限で打ち切る。 */
 	bool card_op_active_ = false;

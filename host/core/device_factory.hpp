@@ -29,6 +29,7 @@ enum class DeviceType : std::uint32_t {
 	TBS5530,
 	DT295,
 	HZ2W,
+	ASV5211,
 	UT100B,
 	T2HYBRID,
 };

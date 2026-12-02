@@ -109,6 +109,7 @@
     <ClCompile Include="..\..\host\devices\torne_device.cpp" />
     <ClCompile Include="..\..\host\devices\xz_device.cpp" />
     <ClCompile Include="..\..\host\devices\dt295_device.cpp" />
+    <ClCompile Include="..\..\host\devices\asv5211_loader_device.cpp" />
     <ClCompile Include="..\..\host\devices\hz2w_device.cpp" />
     <ClCompile Include="..\..\host\devices\ut100b_device.cpp" />
     <ClCompile Include="..\..\host\devices\tbs5530_device.cpp" />

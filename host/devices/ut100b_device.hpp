@@ -20,7 +20,7 @@ namespace px4 {
 /*
  * Quixun QRS-UT100B (ASICEN ASV5211 + ASIE5606、地デジと CATV 用のチューナー、内蔵 B-CAS スロット)。
  *
- * warm (3275:7020) だけを扱う。cold (1738:5211) への firmware の送信は、HZ2W と共通の cold の定義 (Type=HZ2W) が行う。
+ * warm (3275:7020) だけを扱う。cold (1738:5211) への firmware の送信は、機種名のない cold の定義 (Type=ASV5211) が行う。
  * cold の USB ID は ASV5211 を使う機器で共通のため、どの機種へ送る firmware かは、利用者が置いた firmware のファイルで決まる
  * (HZ2W の firmware で UT100B も起動する。docs/devices/ut100b.md)。送った後に出直した USB ID の定義が、この機種を開く。
  *
