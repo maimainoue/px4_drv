@@ -72,10 +72,17 @@ Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definit
 	: DeviceBase(path, definition, index, receiver_manager)
 {
 	/*
-	 * 受信機の定義は、なし (内蔵カードだけ)、Receiver0 だけ、または Receiver0 と Receiver1 (どれも ISDB-T)。
+	 * 受信機の定義は、Receiver0 だけ、または Receiver0 と Receiver1 (どれも ISDB-T)。
 	 * チューナー 1 だけの定義は受け付けない (チューナー 1 の復調器 0x34 は、チューナー 0 の復調器 0x30 の初期化に依存する)。
 	 */
-	if (!definition.receivers.empty()) {
+	/*
+	 * 受信機の定義がない構成 (内蔵カードだけ) は、受信の実装が済んだため廃止した。カードだけの動作へ黙って戻すと、
+	 * 受信できない状態に利用者が気づかないため、理由を示して失敗にする。
+	 */
+	if (definition.receivers.empty())
+		throw DeviceError("HZ2W: a definition without receivers (card reader only) is no longer supported; "
+				  "add Receiver0 (and Receiver1) to the definition; see DriverHost_PX4.ini.");
+	{
 		const auto &receivers = definition.receivers;
 		bool ok = receivers.size() <= HZ2W_RX_TUNERS;
 		for (std::size_t i = 0; ok && i < receivers.size(); ++i)
@@ -280,9 +287,8 @@ int Hz2wDevice::Init()
 	}
 	initialized_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-		   !rx_enabled_ ? "HZ2W ready (card reader only): host_index=%s\n"
-			       : rx_[1].defined ? "HZ2W ready (tuners 0 and 1, and card reader): host_index=%s\n"
-						: "HZ2W ready (tuner 0 and card reader): host_index=%s\n", dev_.device_name);
+		   rx_[1].defined ? "HZ2W ready (tuners 0 and 1, and card reader): host_index=%s\n"
+				  : "HZ2W ready (tuner 0 and card reader): host_index=%s\n", dev_.device_name);
 	return 0;
 }
 

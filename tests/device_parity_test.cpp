@@ -36,6 +36,7 @@ struct Device {
 	bool has_no_raw_io = false;
 	bool no_raw_io = true;
 	std::set<std::string> systems;
+	unsigned receiver_count = 0;
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -96,6 +97,7 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.no_raw_io = Upper(value) == "TRUE" || value == "1";
 		}
 		else if (section.find(".Receiver") != std::string::npos && key == "System") {
+			++d.receiver_count;
 			std::stringstream ss(value);
 			std::string sys;
 			while (std::getline(ss, sys, ','))
@@ -371,10 +373,11 @@ int main()
 			const char *inf;
 			std::pair<unsigned, unsigned> id; /* VID と PID の組。Windows の cold の VID を warm と取り違えると、ホストが定義を拒否する */
 			const char *other_id_in_inf;      /* この INF に含まれてはならない USB ID (cold と warm の束ねの重なり) */
+			unsigned receivers;               /* 定義する受信機の数 (ISDB-T)。cold の定義は 0 */
 		};
 		const Spec specs[] = {
-			{ "HZ2W", "I-ODATA-GV-MVP-HZ2W.inf", { 0x04bb, 0x0526 }, "USB\\VID_1738&PID_5211" },
-			{ "ASV5211", "ASICEN-ASV5211.inf", { 0x1738, 0x5211 }, "USB\\VID_04BB&PID_0526" },
+			{ "HZ2W", "I-ODATA-GV-MVP-HZ2W.inf", { 0x04bb, 0x0526 }, "USB\\VID_1738&PID_5211", 2 },
+			{ "ASV5211", "ASICEN-ASV5211.inf", { 0x1738, 0x5211 }, "USB\\VID_04BB&PID_0526", 0 },
 		};
 		for (const auto &spec : specs) {
 			std::ifstream inf(root + "/winusb/pkg/inf/" + spec.inf, std::ios::binary);
@@ -386,8 +389,10 @@ int main()
 				for (const auto &d : *devices) {
 					if (d.type != spec.type)
 						continue;
-					if (!d.systems.empty()) {
-						std::fprintf(stderr, "%s %s must not define a receiver\n", os_name, spec.type);
+					if (d.receiver_count != spec.receivers ||
+					    (spec.receivers && d.systems != std::set<std::string>{ "ISDB-T" })) {
+						std::fprintf(stderr, "%s %s must define %u ISDB-T receiver(s), found %u\n",
+							     os_name, spec.type, spec.receivers, d.receiver_count);
 						ok = false;
 					}
 					if (d.interface_guid.empty()) {
