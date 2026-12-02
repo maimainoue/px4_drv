@@ -234,7 +234,8 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 	return ret;
 }
 
-static void ptx_chrdev_reset_tsmf(struct ptx_chrdev *chrdev)
+/* mark が真のとき、リセットと同じロックの区間で境界の要求を立てる (別の区間にすると、その間に出力された TS まで旧データに含まれる) */
+static void ptx_chrdev_reset_tsmf(struct ptx_chrdev *chrdev, bool mark)
 {
 	struct ptx_tsmf_stream *stream = chrdev->tsmf;
 	unsigned long flags;
@@ -245,7 +246,7 @@ static void ptx_chrdev_reset_tsmf(struct ptx_chrdev *chrdev)
 			 chrdev->tsmf_stale_packets);
 	stream->wake_jiffies = jiffies;
 	atomic_set(&stream->flush, 0);
-	stream->mark_boundary = false;
+	stream->mark_boundary = mark;
 	spin_unlock_irqrestore(&stream->lock, flags);
 }
 
@@ -285,7 +286,7 @@ static int ptx_chrdev_prepare_tsmf(struct ptx_chrdev *chrdev)
 		spin_lock_init(&chrdev->tsmf->lock);
 	}
 
-	ptx_chrdev_reset_tsmf(chrdev);
+	ptx_chrdev_reset_tsmf(chrdev, false);
 	/* 受信処理が TSMF の分離を始める前に、蓄積領域の確保と初期化を完了させる */
 	smp_store_release(&chrdev->tsmf_active, true);
 	return 0;
@@ -299,16 +300,14 @@ static int ptx_chrdev_wait_tsmf(struct ptx_chrdev *chrdev)
 	bool capture = !chrdev->streaming;
 	int ret, stop_ret;
 
-	/* ロック前のヘッダーを使わず、新しく選局した搬送波の TS を探す */
-	ptx_chrdev_reset_tsmf(chrdev);
 	/*
+	 * ロック前のヘッダーを使わず、新しく選局した搬送波の TS を探す。
 	 * 受信中の再選局では、前の搬送波の TS がリングバッファに残る。TSMF の分離は、新しい搬送波が見つかるまで出力を
 	 * 返さないため、見つかって最初の出力を書く直前の書き込みの累積量が、旧データの終わりに一致する
 	 * (put_stream_tsmf が記録する)。見つかった後に wait が戻ってから記録すると、その間に書かれた新しい TS まで
-	 * 旧データとして捨てる。リセットの後は SEARCHING で出力がないため、ここで立てても旧データの出力と競合しない。
+	 * 旧データとして捨てる。境界の要求はリセットと同じロックの区間で立て、その間に出力された TS を旧データに含めない。
 	 */
-	if (chrdev->streaming)
-		ptx_chrdev_set_mark_boundary(chrdev, true);
+	ptx_chrdev_reset_tsmf(chrdev, chrdev->streaming);
 	/* ヘッダーの確認に TS が必要なため、通常の受信開始前はこの確認の間だけ USB 受信を使う */
 	if (capture) {
 		ret = chrdev->ops->set_capture(chrdev, true);
