@@ -2,21 +2,31 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "asie5606_stream.h"
 #include "device_base.hpp"
 #include "hz2w_core.h"
+#include "hz2w_rx.h"
+#include "itedtv_bus.h"
 
 namespace px4 {
 
 /*
- * I-O DATA GV-MVP/HZ2W (ASICEN ASV5211 + ASIE5606B) の内蔵カードリーダーだけを扱う。
- * 地上波の受信 (復調器、チューナー、TS) は未対応のため、受信機は登録しない。
+ * I-O DATA GV-MVP/HZ2W (ASICEN ASV5211 + ASIE5606B、地上波 2 系統、1 系統目に内蔵 B-CAS スロット)。
+ *
+ * 受信機の定義 (Receiver0、ISDB-T) があるときは、チューナー 0 の受信機を 1 つ登録する (チューナー 1 は未対応)。
+ * 定義がないときは、従来どおり内蔵カードリーダーだけを扱う (この構成は、受信の実装が済んだ後に廃止する予定。
+ * docs/20261201_hz2w_receiver_design.md の「廃止と移行」)。
+ * 受信は、hz2w_rx (共通層) の手順で、TS を bulk IN (0x81) の非同期の URB で受ける。DES を外して 188 バイトに区切り、
+ * 受信機のバッファへ書く。チューナー 1 と、2 チューナーの同時受信、受信中のカード通信は、検証が済むまで対象外。
  *
  * 扱うのは warm (04bb:0526) だけ。firmware が動いている機器の起動の手順を済ませ、カードを開く。
  * cold (1738:5211) への firmware の送信は、機種名を持たない Asv5211LoaderDevice が行う。
@@ -46,6 +56,9 @@ public:
 	std::uint8_t MaxCardBlockSize() const noexcept override { return HZ2W_CARD_RX_MAX; }
 
 private:
+	class Receiver;
+
+	static int StreamHandler(void *context, void *data, u32 size);
 	static int ControlCallback(void *context, u8 request_type, u8 request,
 		u16 value, u16 index, void *buffer, u16 length);
 	static void SleepCallback(void *context, unsigned int milliseconds);
@@ -58,6 +71,10 @@ private:
 	void StopKeepalive();
 	/* 転送の失敗が機器の消失 (-ENODEV) なら、以後の操作を止める。 */
 	int NoteResult(int ret);
+	int SetupReceiver();
+	int PrepareRx();
+	int StartUsbStream();
+	int StopUsbStream();
 
 	/* 制御転送の列 (ガード付きの nonce の取得から読み出しまで) を、周期処理と分けて 1 つずつ通す。 */
 	std::mutex bus_mutex_;
@@ -73,6 +90,35 @@ private:
 	std::atomic_bool available_{true};
 	std::atomic_bool card_open_{false};
 	std::atomic_bool initialized_{false};
+
+	/* ---- 受信 (受信機の定義があるときだけ使う) ---- */
+	mutable std::recursive_mutex mutex_;
+	bool rx_enabled_ = false;
+	struct itedtv_bus stream_bus_ = {};
+	/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、区切りを探し直す状態へ戻す。 */
+	std::unique_ptr<struct asie5606_aligner> aligner_;
+	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
+	std::unique_ptr<Receiver> receiver_;
+	std::chrono::steady_clock::time_point deadline_ =
+		(std::chrono::steady_clock::time_point::max)();
+	unsigned int receiver_packets_ = 16384;
+	unsigned int max_urbs_ = 8;
+	/* 受信中の選局では、受信を止めて選局し、ロックを確認してから再開する。defer_restart_ は、TuneOverride が選局の間だけ立てる。 */
+	bool defer_restart_ = false;
+	bool restart_pending_ = false;
+	/* 解除 (hz2w_rx_unlock) まで済ませた。受信機を最初に開いたときに行う。 */
+	bool rx_prepared_ = false;
+	bool tuned_ = false;
+	bool bus_initialized_ = false;
+	bool streaming_ = false;
+	bool receiver_open_ = false;
+	bool buffer_started_ = false;
+	/* ストリームを始めた後、ロックを再確認するまでは、届いた TS を捨てる (機器の中の古い TS と、フィルタのリセットの直後の乱れを出さない)。 */
+	std::atomic_bool accept_{false};
+	std::atomic_bool stream_failed_{false};
+	/* クライアントが Open した受信機を、まだ Close していない。機材の抜去で receiver_open_ を落とした後も、Close が戻るまで受信機を破棄しない。 */
+	bool client_open_ = false;
+	std::condition_variable_any close_cond_;
 #if defined(_WIN32) || defined(_WIN64)
 	HANDLE control_event_ = nullptr;
 #endif

@@ -3,9 +3,12 @@
 #include "hz2w_device.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <system_error>
 
@@ -17,6 +20,7 @@
 #endif
 
 #include "msg.h"
+#include "signal_stat.h"
 #include "util.hpp"
 
 namespace px4 {
@@ -27,15 +31,54 @@ namespace {
 	constexpr auto kWatchdogPeriod = std::chrono::microseconds(ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US);
 	/* 周期処理の連続失敗がこの回数に達したら、機器が止まったとみて利用者へ知らせる。 */
 	constexpr unsigned int kKeepaliveFailureReport = 5;
+	/* TS の 1 回の読み出しの長さ。UT100B と同じ値で、実機の測定で決め直す (docs/20261201_hz2w_receiver_design.md の D7)。 */
+	constexpr unsigned int kStreamBufferSize = 16384;
+	constexpr unsigned int kDefaultUrbs = 8;
+	/* 区切りの出力の上限 (1 回の読み出し + 前回の端数の 2 パケット分) */
+	constexpr std::size_t kAlignedOutSize = kStreamBufferSize + ASIE5606_TS_PACKET_SIZE * 2;
+	/* ストリームの開始後、ロックを再確認する期限。フィルタのリセットの直後は、復調器が数百ミリ秒、ロックしていないと読める。 */
+	constexpr auto kStartLockTimeout = std::chrono::milliseconds(3000);
+	constexpr auto kStartLockPoll = std::chrono::milliseconds(20);
+	/* 選局できる周波数 (kHz)。共通層の範囲 (90〜774 MHz) と同じ */
+	constexpr std::uint32_t kMinFreqKhz = HZ2W_RX_FREQ_MIN_HZ / 1000;
+	constexpr std::uint32_t kMaxFreqKhz = HZ2W_RX_FREQ_MAX_HZ / 1000;
 }
+
+class Hz2wDevice::Receiver final : public ReceiverBase {
+public:
+	explicit Receiver(Hz2wDevice &parent) : ReceiverBase(0), parent_(parent) {}
+	~Receiver() override;
+	int Open() override;
+	void Close() override;
+	int CheckLock(bool &locked) override;
+	int SetLnbVoltage(std::int32_t voltage) override;
+	int SetCapture(bool capture) override;
+	int ReadStat(command::StatType type, std::int32_t &value) override;
+
+protected:
+	bool TuneOverride(std::uint32_t timeout, bool &result) override;
+	int PrepareTune() override;
+	int SetFrequency() override;
+	int SetStreamId() override;
+
+private:
+	Hz2wDevice &parent_;
+};
 
 Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definition,
 		       std::uintptr_t index, ReceiverManager &receiver_manager)
 	: DeviceBase(path, definition, index, receiver_manager)
 {
-	/* 受信は未対応のため、受信機の定義は受け付けない (定義があると、TS が来ない受信機が選局できてしまう)。 */
-	if (!definition.receivers.empty())
-		throw DeviceError("HZ2W supports the card reader only; remove the receiver definitions.");
+	/*
+	 * 受信機の定義は、なし (内蔵カードだけ) か、Receiver0 の ISDB-T 1 つ (チューナー 0)。
+	 * チューナー 1 の定義 (Receiver1) は、検証が済むまで受け付けない (定義があると、TS が来ない受信機が選局できてしまう)。
+	 */
+	if (!definition.receivers.empty()) {
+		if (definition.receivers.size() != 1 || definition.receivers[0].index != 0 ||
+		    definition.receivers[0].systems != SystemType::ISDB_T)
+			throw DeviceError("HZ2W supports exactly one ISDB-T receiver (Receiver0) or none; the second tuner is not supported yet.");
+		rx_enabled_ = true;
+	}
 	const auto vendor = static_cast<unsigned long>(
 		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
 	const auto product = static_cast<unsigned long>(
@@ -185,27 +228,91 @@ int Hz2wDevice::Init()
 	};
 	asv5211_bridge_init(&bridge_, &ops, this);
 	hz2w_card_init(&card_, &bridge_);
+	/*
+	 * 受信するときは、カードの電源投入で ASIE5606 を初期値へ戻さない。レジスタ 0x05 と 0x10-0x1f は TS の暗号の設定で、
+	 * 戻すと TS が壊れる (QRS-UT100B と同じ)。受信中のカード通信の検証は、まだ済んでいない。
+	 */
+	card_.keep_ic_state = rx_enabled_;
 
-	std::lock_guard<std::mutex> lock(bus_mutex_);
-	int ret = hz2w_board_open(&bridge_);
-	if (ret) {
-		msg_err("HZ2W board setup failed: %d\n", ret);
-		/* 起動の途中まで進むと、周期処理を始めない限り約 20 秒で機器が消えるため、閉じる手順で戻す。 */
-		hz2w_board_close(&bridge_);
-		return ret;
+	{
+		std::lock_guard<std::mutex> lock(bus_mutex_);
+		int ret = hz2w_board_open(&bridge_);
+		if (ret) {
+			msg_err("HZ2W board setup failed: %d\n", ret);
+			/* 起動の途中まで進むと、周期処理を始めない限り約 20 秒で機器が消えるため、閉じる手順で戻す。 */
+			hz2w_board_close(&bridge_);
+			return ret;
+		}
+		board_open_ = true;
+		keepalive_stop_ = false;
+		try {
+			keepalive_thread_ = std::thread(&Hz2wDevice::KeepaliveThread, this);
+		} catch (const std::system_error &) {
+			hz2w_board_close(&bridge_);
+			board_open_ = false;
+			return -EAGAIN;
+		}
 	}
-	board_open_ = true;
-	keepalive_stop_ = false;
-	try {
-		keepalive_thread_ = std::thread(&Hz2wDevice::KeepaliveThread, this);
-	} catch (const std::system_error &) {
-		hz2w_board_close(&bridge_);
-		board_open_ = false;
-		return -EAGAIN;
+	if (rx_enabled_) {
+		const int ret = SetupReceiver();
+		if (ret) {
+			/* 周期処理を止める前に閉じる手順を送る。受信機は登録していない。 */
+			Term();
+			return ret;
+		}
 	}
 	initialized_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-		   "HZ2W ready (card reader only): host_index=%s\n", dev_.device_name);
+		   rx_enabled_ ? "HZ2W ready (tuner 0 and card reader): host_index=%s\n"
+			       : "HZ2W ready (card reader only): host_index=%s\n", dev_.device_name);
+	return 0;
+}
+
+int Hz2wDevice::SetupReceiver()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	const auto &config = device_def_.configs;
+	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
+	max_urbs_ = util::wtoui(config.Get(L"Hz2wMaxUrbs", L"8"));
+	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
+	    !max_urbs_ || max_urbs_ > 64)
+		return -EINVAL;
+	receiver_packets_ = packets;
+	try {
+		aligner_.reset(new struct asie5606_aligner());
+	} catch (const std::bad_alloc &) {
+		return -ENOMEM;
+	}
+	stream_bus_.dev = &dev_;
+	stream_bus_.type = ITEDTV_BUS_USB;
+	stream_bus_.usb.dev = &usb_dev_;
+	stream_bus_.usb.ctrl_timeout = kControlTimeoutMs;
+	stream_bus_.usb.streaming.endpoint = HZ2W_RX_BULK_ENDPOINT(0);
+	stream_bus_.usb.streaming.urb_buffer_size = kStreamBufferSize;
+	stream_bus_.usb.streaming.urb_num = max_urbs_;
+	stream_bus_.usb.streaming.fail_on_error = true;
+	int ret = itedtv_bus_init(&stream_bus_);
+	if (ret)
+		return ret;
+	bus_initialized_ = true;
+	try {
+		receiver_.reset(new Receiver(*this));
+		buffer_ = receiver_->GetStreamBuffer();
+	} catch (const std::bad_alloc &) {
+		return -ENOMEM;
+	}
+	if (!buffer_->Alloc(static_cast<std::size_t>(receiver_packets_) * 188U))
+		return -ENOMEM;
+	const auto &definition = device_def_.receivers.front();
+	command::ReceiverInfo info = {};
+	wcscpy_s(info.device_name, device_def_.name.c_str());
+	info.device_guid = device_def_.guid;
+	wcscpy_s(info.receiver_name, definition.name.c_str());
+	info.receiver_guid = definition.guid;
+	info.systems = definition.systems;
+	info.index = definition.index;
+	if (!receiver_manager_.Register(info, receiver_.get()))
+		return -EEXIST;
 	return 0;
 }
 
@@ -271,6 +378,22 @@ void Hz2wDevice::StopKeepalive()
 
 void Hz2wDevice::Term()
 {
+	if (rx_enabled_ && receiver_ && initialized_.exchange(false))
+		receiver_manager_.Unregister(receiver_.get());
+	std::shared_ptr<ReceiverBase::StreamBuffer> failed_buffer;
+	std::unique_ptr<Receiver> receiver;
+	if (rx_enabled_) {
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		/* TS の URB を止める (機器が残っている間に、受信を止めてから閉じる手順を送る)。 */
+		StopUsbStream();
+		if (buffer_started_ && buffer_)
+			buffer_->Stop();
+		buffer_started_ = false;
+		receiver_open_ = false;
+		failed_buffer = buffer_;
+	}
+	if (failed_buffer)
+		failed_buffer->NotifyStreamFailure();
 	/* 周期処理を止める前に閉じる手順を送る (逆順だと約 20 秒で機器が USB から消える)。 */
 	card_open_ = false;
 	if (board_open_) {
@@ -284,30 +407,54 @@ void Hz2wDevice::Term()
 	StopKeepalive();
 	initialized_ = false;
 	available_ = false;
-	std::lock_guard<std::mutex> lock(bus_mutex_);
-	hz2w_card_discard(&card_);
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (bus_initialized_) {
+			itedtv_bus_term(&stream_bus_);
+			bus_initialized_ = false;
+		}
 #if defined(_WIN32) || defined(_WIN64)
-	if (control_event_) {
-		CloseHandle(control_event_);
-		control_event_ = nullptr;
-	}
+		if (control_event_) {
+			CloseHandle(control_event_);
+			control_event_ = nullptr;
+		}
 #endif
+		/* 受信機の破棄は、クライアントの Close() を待つため、機材のロックを解いてから行う。 */
+		receiver = std::move(receiver_);
+		buffer_.reset();
+	}
+	{
+		std::lock_guard<std::mutex> lock(bus_mutex_);
+		hz2w_card_discard(&card_);
+	}
+	receiver.reset();
 }
 
 void Hz2wDevice::SetAvailability(bool available)
 {
-	available_ = available;
+	std::shared_ptr<ReceiverBase::StreamBuffer> failed_buffer;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		available_ = available;
+		if (!available) {
+			card_open_ = false;
+			failed_buffer = buffer_;
+		}
+	}
 	if (!available) {
-		card_open_ = false;
 		/* 進行中のカード操作を回収してから、カードの状態を捨てる (Control は以後 -ENODEV を返す)。 */
 		std::lock_guard<std::mutex> lock(bus_mutex_);
 		hz2w_card_discard(&card_);
 	}
+	if (failed_buffer)
+		failed_buffer->NotifyStreamFailure();
 }
 
-ReceiverBase *Hz2wDevice::GetReceiver(int) const
+ReceiverBase *Hz2wDevice::GetReceiver(int id) const
 {
-	throw std::out_of_range("HZ2W has no receiver");
+	if (!rx_enabled_ || id != 0)
+		throw std::out_of_range("receiver id out of range");
+	return receiver_.get();
 }
 
 int Hz2wDevice::NoteResult(int ret)
@@ -443,6 +590,334 @@ int Hz2wDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 	std::lock_guard<std::mutex> lock(bus_mutex_);
 	hz2w_card_set_timeout(&card_, timeout_ms);
 	return 0;
+}
+
+/* ---- 受信 ---- */
+
+/*
+ * 受信機を最初に開いたときに、復調器の初期化と解除を行う。解除は、両系統の ASIE5606B の TS の暗号のシード (全部 0) と、
+ * チューナー直接 I2C の認証を書く。以後の選局ごとの認証は hz2w_rx_tune が行う。
+ */
+int Hz2wDevice::PrepareRx()
+{
+	if (rx_prepared_)
+		return 0;
+	std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+	int ret = NoteResult(hz2w_rx_demod_init(&bridge_, 0));
+	if (!ret)
+		ret = NoteResult(hz2w_rx_unlock(&bridge_));
+	if (ret) {
+		msg_err("HZ2W %s: receiver setup failed: %d\n", dev_.device_name, ret);
+		return ret;
+	}
+	rx_prepared_ = true;
+	return 0;
+}
+
+/*
+ * TS の受信を始める。順序は、バルク IN の URB を並べてから、フィルタ経路と 0x06 (hz2w_rx_stream_start)、ロックの再確認。
+ * ロックを再確認するまでの TS は捨てる。フィルタのリセットの直後は、復調器が数百ミリ秒ロックしていないと読め、
+ * 届く TS の先頭には、連続性エラーが 1〜3 件出ることを、実機で確認した。
+ */
+int Hz2wDevice::StartUsbStream()
+{
+	if (!available_ || !bus_initialized_)
+		return -ENODEV;
+	if (streaming_)
+		return stream_failed_ ? -EIO : 0;
+	if (!tuned_)
+		return -EINVAL;
+	stream_failed_ = false;
+	accept_ = false;
+	int ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
+	if (ret)
+		return ret;
+	{
+		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+		ret = NoteResult(hz2w_rx_stream_start(&bridge_, 0));
+	}
+	if (ret) {
+		itedtv_bus_stop_streaming(&stream_bus_);
+		return ret;
+	}
+	streaming_ = true;
+	const auto until = std::chrono::steady_clock::now() + kStartLockTimeout;
+	for (;;) {
+		bool locked = false;
+		{
+			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+			ret = NoteResult(hz2w_rx_lock(&bridge_, 0, &locked, nullptr, nullptr));
+		}
+		if (ret || locked)
+			break;
+		if (std::chrono::steady_clock::now() >= until) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		std::this_thread::sleep_for(kStartLockPoll);
+	}
+	if (ret) {
+		StopUsbStream();
+		return ret;
+	}
+	asie5606_aligner_init(aligner_.get(), 0);
+	accept_ = true;
+	return 0;
+}
+
+/* 読み出しを止め、機器の TS も止める */
+int Hz2wDevice::StopUsbStream()
+{
+	accept_ = false;
+	int ret = 0;
+	if (bus_initialized_ && streaming_)
+		ret = itedtv_bus_stop_streaming(&stream_bus_);
+	const bool was_streaming = streaming_;
+	streaming_ = false;
+	if (was_streaming && available_) {
+		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+		const int step = NoteResult(hz2w_rx_stream_stop(&bridge_, 0));
+		if (!ret)
+			ret = step;
+	}
+	return ret;
+}
+
+int Hz2wDevice::StreamHandler(void *context, void *data, u32 size)
+{
+	auto &device = *static_cast<Hz2wDevice *>(context);
+	if (!data || !size) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EIO;
+	}
+	if (size > kStreamBufferSize) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EOVERFLOW;
+	}
+	if (!device.buffer_ || !device.available_ || !device.aligner_)
+		return -ENODEV;
+	/* ロックの再確認まで (accept_ が偽の間) の TS は捨てる */
+	if (!device.accept_)
+		return 0;
+	std::array<std::uint8_t, kAlignedOutSize> output{};
+	const std::size_t output_size = asie5606_aligner_feed(device.aligner_.get(),
+		static_cast<const std::uint8_t *>(data), size, output.data());
+	if (!output_size)
+		return 0;
+	std::size_t written = output_size;
+	if (!device.buffer_->Write(output.data(), written)) {
+		device.stream_failed_ = true;
+		device.buffer_->NotifyStreamFailure();
+		return -ENOBUFS;
+	}
+	device.buffer_->NotifyWrite();
+	return 0;
+}
+
+/*
+ * クライアントの接続は、機材の抜去の後にも、受信機の Close() を呼ぶ。Close() が戻るまで受信機を破棄しないと、
+ * 破棄済みのオブジェクトの仮想関数を呼ぶ。他の機種の受信機と同じ契約。
+ */
+Hz2wDevice::Receiver::~Receiver()
+{
+	std::unique_lock<std::recursive_mutex> lock(parent_.mutex_);
+	parent_.close_cond_.wait(lock, [this] { return !parent_.client_open_; });
+}
+
+int Hz2wDevice::Receiver::Open()
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.board_open_)
+		return -ENODEV;
+	if (parent_.receiver_open_)
+		return -EALREADY;
+	const int ret = parent_.PrepareRx();
+	if (ret)
+		return ret;
+	parent_.receiver_open_ = true;
+	parent_.client_open_ = true;
+	return 0;
+}
+
+void Hz2wDevice::Receiver::Close()
+{
+	SetCapture(false);
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	parent_.receiver_open_ = false;
+	parent_.tuned_ = false;
+	parent_.client_open_ = false;
+	parent_.close_cond_.notify_all();
+}
+
+int Hz2wDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
+{
+	return voltage == 0 ? 0 : -ENOSYS;
+}
+
+int Hz2wDevice::Receiver::PrepareTune()
+{
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (params_.system != SystemType::ISDB_T)
+		return -ENOSYS;
+	if (params_.bandwidth && params_.bandwidth != 6)
+		return -EINVAL;
+	if (params_.freq < kMinFreqKhz || params_.freq > kMaxFreqKhz)
+		return -EINVAL;
+	return 0;
+}
+
+int Hz2wDevice::Receiver::SetFrequency()
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	const bool resume = parent_.streaming_ || parent_.buffer_started_;
+	int ret = 0;
+	if (parent_.streaming_)
+		ret = parent_.StopUsbStream();
+	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
+		ret = -EIO;
+	parent_.tuned_ = false;
+	if (!ret) {
+		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
+		ret = parent_.NoteResult(hz2w_rx_tune(&parent_.bridge_, 0, params_.freq * 1000U));
+	}
+	if (!ret)
+		parent_.tuned_ = true;
+	if (resume) {
+		if (parent_.defer_restart_) {
+			/* TuneOverride が、ロックを確認してから再開する */
+			parent_.restart_pending_ = true;
+		} else if (!ret) {
+			ret = parent_.StartUsbStream();
+		}
+	}
+	return ret;
+}
+
+int Hz2wDevice::Receiver::CheckLock(bool &locked)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	locked = false;
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
+	return parent_.NoteResult(hz2w_rx_lock(&parent_.bridge_, 0, &locked, nullptr, nullptr));
+}
+
+int Hz2wDevice::Receiver::SetCapture(bool capture)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (capture == parent_.buffer_started_) {
+		/* 受信中の選局で USB の受信の再開に失敗すると、buffer_started_ は真のまま、streaming_ は偽になる。再試行で再開できるようにする。 */
+		if (capture && !parent_.streaming_ && parent_.tuned_)
+			return parent_.StartUsbStream();
+		return 0;
+	}
+	if (capture) {
+		parent_.buffer_->Start();
+		parent_.buffer_started_ = true;
+		/* 選局の前の開始は、選局の完了 (TuneOverride) まで、USB の受信を始めない */
+		if (!parent_.tuned_)
+			return 0;
+		const int ret = parent_.StartUsbStream();
+		if (ret) {
+			parent_.buffer_started_ = false;
+			parent_.buffer_->Stop();
+		}
+		return ret;
+	}
+	const int ret = parent_.StopUsbStream();
+	parent_.buffer_started_ = false;
+	parent_.buffer_->Stop();
+	return ret;
+}
+
+int Hz2wDevice::Receiver::ReadStat(command::StatType type, std::int32_t &value)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (type != command::StatType::CNR)
+		return -ENOSYS;
+	u32 cndat = 0;
+	{
+		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
+		const int ret = parent_.NoteResult(hz2w_rx_cnr_raw(&parent_.bridge_, 0, &cndat));
+		if (ret)
+			return ret;
+	}
+	s32 mdb = 0;
+	/* 未ロックのときは 0 が返り、換算できない (UT100B と同じ TC90522 系の換算) */
+	if (signal_cn_tc90522_t_mdb(cndat, &mdb))
+		return -EAGAIN;
+	value = mdb;
+	return 0;
+}
+
+int Hz2wDevice::Receiver::SetStreamId()
+{
+	return -ENOSYS;
+}
+
+bool Hz2wDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	result = false;
+	const auto start = std::chrono::steady_clock::now();
+	parent_.deadline_ = start + std::chrono::milliseconds(timeout);
+	const std::uint64_t tune_start_ms = msg_now_ms();
+	int ret = PrepareTune();
+	parent_.defer_restart_ = true;
+	parent_.restart_pending_ = false;
+	if (!ret)
+		ret = SetFrequency();
+	parent_.defer_restart_ = false;
+	const std::uint64_t freq_done_ms = msg_now_ms();
+	bool locked = false;
+	while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
+		ret = CheckLock(locked);
+		if (ret || locked)
+			break;
+		const auto remaining = parent_.deadline_ - std::chrono::steady_clock::now();
+		if (remaining > std::chrono::steady_clock::duration::zero())
+			std::this_thread::sleep_for((std::min)(remaining,
+				std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+					std::chrono::milliseconds(20))));
+	}
+	if (!ret && !locked)
+		ret = -ETIMEDOUT;
+	/*
+	 * 選局で止めた受信を、ロックを確認してから再開する。受信を始めていた (SetCapture 済み) のに、
+	 * 選局の前に始められなかったときも、ここで始める。ロックしなかったときも、受信中だった状態 (SetCapture) は保つ。
+	 */
+	if (parent_.restart_pending_) {
+		parent_.restart_pending_ = false;
+		if (!ret) {
+			const int restart_ret = parent_.StartUsbStream();
+			if (restart_ret)
+				ret = restart_ret;
+		}
+	}
+	result = !ret && locked;
+	if (result) {
+		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
+					   msg_now_ms() - tune_start_ms,
+					   params_.system, params_.freq);
+	} else {
+		stream_buf_->CancelTuneTiming();
+		msg_log_at(ret == -ECANCELED ? PX4_LOG_DEBUG : PX4_LOG_WARN,
+			   PX4_LOG_CAT_TS,
+			   "HZ2W tune failed: freq_khz=%u locked=%u result=%d\n",
+			   params_.freq, locked ? 1U : 0U, ret);
+	}
+	parent_.deadline_ = (std::chrono::steady_clock::time_point::max)();
+	return true;
 }
 
 } // namespace px4
