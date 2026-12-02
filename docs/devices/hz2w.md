@@ -748,7 +748,7 @@ GV-MVP/VZ (NXP SAA7164 系) の資料 (waya0125/recgvmvp の `docs/GV-MVP-VZ.md`
 
 ## 受信 (ユーザー空間のホスト)
 
-2026-12-02 に、`Hz2wDevice` へ受信を足しました。ini の warm の定義 (`Type="HZ2W"`) に、`Receiver0` (`System="ISDB-T"`、`Index=0`) を足すとチューナー 0 が、さらに `Receiver1` (`Index=1`) を足すとチューナー 1 も有効になります。定義がなければ、従来どおり内蔵カードだけです。同梱の ini は、まだ変えていません (受信機の定義がない warm の定義の廃止は、他の OS の確認が済んだ後。[設計メモ](../20261201_hz2w_receiver_design.md)の「廃止と移行」)。
+2026-12-02 に、`Hz2wDevice` へ受信を足しました。ini の warm の定義 (`Type="HZ2W"`) に、`Receiver0` (`System="ISDB-T"`、`Index=0`) を足すとチューナー 0 が、さらに `Receiver1` (`Index=1`) を足すとチューナー 1 も有効になります。同梱の ini (`macos/DriverHost_PX4.ini`、`winusb/pkg/DriverHost_PX4/DriverHost_PX4.ini`) の warm の定義には、`Receiver0` と `Receiver1` を置いてあります。受信機の定義がない warm の定義 (内蔵カードだけの旧い構成) は、2026-12-02 に廃止しました (「旧い設定ファイルからの移行」)。
 
 | 設定項目 | 既定 | 内容 |
 |---|---|---|
@@ -795,6 +795,28 @@ rechz2w の作者は、チューナー 1 の連続性エラーを 13 件記録�
 
 **未確認**: 受信中のカードの命令の最長の応答時間と受信の負荷の関係 (最長は、起動直後に 488 ミリ秒)、30 分以上の受信、放送のスクランブルの復号 (HZ2W の TS は、ホストでは暗号のまま)、Windows と macOS の実機、USB の切断中と終了処理の実機の確認、チャンネル切り替えの連続試験 (`channel_switch_stress`)。
 
+## Windows (WinUSB) での検証
+
+2026-12-02 に、Windows 10 (build 19045、x64) の仮想マシン (テスト署名モード) で、WinUSB 版の `DriverHost_PX4.exe` と `BonDriver_HZ2W` (配布物と同じ構成。32 ビット版は未試験) を確認しました。HZ2W は、ホストの Linux から仮想マシンへ USB パススルーでつなぎました。ベンダーの BDA ドライバーと cold のローダー (`iodata_gv-mvp-hz2w_hdtv_bda.inf`、`iodata_as11loader.inf`) は、仮想マシンのドライバーストアから外しました。
+
+| 項目 | 結果 |
+|---|---|
+| INF とカタログの導入 | 再生成した `px4_drv_winusb.cat` と、`ASICEN-ASV5211.inf`、`I-ODATA-GV-MVP-HZ2W.inf` を、`pnputil /add-driver` で導入できた。cold の `1738:5211` は `ASICEN ASV5211 (firmware loader, WinUSB)` に、warm の `04bb:0526` は `I-O DATA GV-MVP/HZ2W Smart Card Reader (WinUSB)` に束ねられた |
+| cold から warm | `DriverHost_PX4.exe` の `Type="ASV5211"` の定義が firmware を送り、約 5 秒で warm の定義が起動し、`HZ2W ready (tuners 0 and 1, and card reader)` になった |
+| 27ch の 20 秒の受信 (`bonrec`) | 94,208 パケット。同期外れ 0、TEI 0、連続性エラー 0 |
+| `channel_switch_stress` (27ch と 21ch を交互に 30 回、各 3 秒) | 選局の失敗 0、空受信 0、975,872 パケット。同期外れ 0、TEI 0、連続性エラー 0 |
+| 2 チューナーの同時受信 60 秒 | 527,360 と 641,024 パケット。どちらも同期外れ 0、TEI 0、連続性エラー 0 |
+| 同時受信 10 分 (1 回目、カードの負荷なし) | 6,510,592 パケットで、PID `0x0012` (EIT) に連続性エラーが 1 件 (約 7 分後。7 パケット分の飛び)。もう一方は 6,767,616 パケットで 0。同期外れ、TEI は 0 |
+| 同時受信 10 分 (2 回目、カードの命令を 130 ミリ秒おきに並行) | 6,329,344 と 6,820,864 パケット。どちらも同期外れ 0、TEI 0、連続性エラー 0。カード (`card_reader_reliability`) は、成功 1,381、失敗 0、最大 486 ミリ秒 |
+| 旧い構成 (受信機の定義がない warm の定義) | 理由を示すエラーで起動を拒否した。機器は開かず、他の定義 (UT100B) は起動した |
+| ホストの終了 | アイドルの終了で、閉じる手順が走り、機器は USB に残った (7 回以上) |
+
+1 回目の連続性エラーは、2 回目の同じ条件の 10 分では再現しませんでした。原因は特定していません (UT100B の資料にも、仮想マシンの Windows で、受信が約 0.1 秒止まって連続性エラーが出た記録があります)。長時間の確認は、実機の Windows でもう一度行う必要があります。
+
+**注意**: ホストを、SSH のセッションの終了で強制終了すると、閉じる手順が送られず、約 20〜30 秒で機器が USB から消えて、物理的な挿し直しが要ります (試験中に 2 回起きました)。切り離したプロセス (WMI の `Win32_Process.Create`) で起動すると、避けられます。
+
+**未確認**: macOS (ビルドは通るが、実機がない)、32 ビット版の BonDriver、物理マシンの Windows、30 分以上、旧い `I-ODATA-GV-MVP-HZ2W.inf` を導入済みの環境での cold の束ね (新しい INF の DriverVer が新しいため、新しい側が選ばれる想定。未試験)、放送のスクランブルの復号 (`libaribb25` を使う `live_b25_reliability` は未実行)。
+
 ## 内蔵カード (B-CAS) だけの実装
 
 TS の受信は px4_drv に未実装のため、1 系統目の内蔵カードだけを、ユーザー空間のホスト (`DriverHost_PX4`、WinUSB と macOS) に実装しました。Linux のカーネルモジュール (`driver/linux/hz2w_device.c`) も、同じ共通層を使って内蔵カードだけを `/dev/px4card/*` として公開します。受信用のデバイスファイルは作りません。firmware の送信はカーネルモジュールでは行わないため、cold の機器は、ユーザー空間のホスト (`DriverHost_PX4`) などで warm にしてから使います。
@@ -804,11 +826,15 @@ TS の受信は px4_drv に未実装のため、1 系統目の内蔵カードだ
 | 共通層 (ブリッジ) | `driver/common/asv5211/asv5211.c` | firmware の送信、制御転送、GPIO、レジスタの読み書き、周期処理の要求 `0x22`。UT100B と共有する |
 | 共通層 (基板) | `driver/common/hz2w/hz2w_core.c`、`hz2w_card.c` | 起動時の GPIO、カード IC のリセット、周期処理のカード状態、閉じる手順、ASIE5606B のカード手順 (上の「カードインターフェース」の再現) |
 | 共通層 (受信) | `driver/common/hz2w/hz2w_rx.c`、`hz2w_auth.c` | 復調器の初期化、解除 (TS の暗号のシード 0 と、チューナー直接 I2C の認証)、選局、ロックと C/N の読み出し、ストリームの開始と停止 (2026-12-02 に実装。ホストと Linux のデバイスからは、まだ呼んでいない。設計は [受信の設計](../20261201_hz2w_receiver_design.md)) |
-| ホスト | `host/devices/hz2w_device.cpp` | `Type=HZ2W`。受信機の定義 (Receiver0、Receiver1) がないときは、周期処理のスレッドと、カード API だけ。定義があるときは、その系統の受信機を登録し、共通層 (`hz2w_rx`) の手順で受信する (2026-12-02)。Receiver1 だけの定義は、起動を拒否する。同梱の ini には、まだ受信機の定義を置いていない |
+| ホスト | `host/devices/hz2w_device.cpp` | `Type=HZ2W`。受信機の定義 (Receiver0、または Receiver0 と Receiver1) の系統の受信機を登録し、共通層 (`hz2w_rx`) の手順で受信する。周期処理のスレッドと、カード API も持つ。受信機の定義がない構成と、Receiver1 だけの定義は、起動を拒否する (2026-12-02) |
 | 試験 | `tests/hz2w_core_test.c` | 模擬機材 (ASV5211 と ASIE5606B の 0x4a) による 122 項目。要求の符号化、ATR、T=1 の交換、バッファのページ、電源投入の失敗と復旧 |
 | 試験 (受信) | `tests/hz2w_auth_test.c`、`tests/hz2w_rx_test.c` | 認証は 75 項目 (ベンダーの 4 組、rechz2w の出力 54 件、入出力の領域)。受信は 10,969 項目で、rechz2w が同じ手順で出す制御転送と待ちの列 (`tests/hz2w_rx_golden.inc`、928 件の制御転送) との 1 件ずつの一致、各制御転送の失敗 (-EIO、-ENODEV、短い転送、状態の異常) での中断、範囲外の引数、周波数と C/N の換算、ロックの待ちの絶対期限。列は、rechz2w を模擬の制御転送の上で動かして出したもので、実機の通信記録ではない |
 
 **旧い設定ファイルからの移行 (2026-12-02)**
+
+受信機の定義がない warm の `Type="HZ2W"` (内蔵カードだけの旧い構成) は、受信の実装が済んだため廃止しました。旧い ini のままでは、デバイスの構築が理由を示して失敗します (`HZ2W: a definition without receivers (card reader only) is no longer supported; add Receiver0 (and Receiver1) to the definition; see DriverHost_PX4.ini.`)。カードだけの動作へ黙って戻すと、受信できない状態に利用者が気づかないためです。同梱の ini の warm の定義 (`04bb:0526`) を参考に、`Receiver0` (`Index=0`) と、チューナー 1 を使うときは `Receiver1` (`Index=1`) を足してください。Linux のカーネルモジュールは、設定ファイルを持たず、従来どおり内蔵カードだけを公開します。
+
+cold の定義は次のとおりです。
 
 cold (`1738:5211`) の定義は、`Type="HZ2W"` から `Type="ASV5211"` へ替えました。cold の USB ID は ASV5211 を使う機器 (GV-MVP/HZ2W と QRS-UT100B) で共通のため、機種名を持たない定義にしています。
 
