@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -22,14 +23,13 @@ namespace px4 {
 /*
  * I-O DATA GV-MVP/HZ2W (ASICEN ASV5211 + ASIE5606B、地上波 2 系統、1 系統目に内蔵 B-CAS スロット)。
  *
- * 受信機の定義 (Receiver0、ISDB-T) があるときは、チューナー 0 の受信機を 1 つ登録する (チューナー 1 は未対応)。
+ * 受信機の定義 (Receiver0、Receiver1。どちらも ISDB-T) があるときは、その系統の受信機を登録する。
  * 定義がないときは、従来どおり内蔵カードリーダーだけを扱う (この構成は、受信の実装が済んだ後に廃止する予定。
  * docs/20261201_hz2w_receiver_design.md の「廃止と移行」)。
- * 受信は、hz2w_rx (共通層) の手順で、TS を bulk IN (0x81) の非同期の URB で受ける。DES を外して 188 バイトに区切り、
- * 受信機のバッファへ書く。チューナー 1 と、2 チューナーの同時受信、受信中のカード通信は、検証が済むまで対象外。
+ * 受信は、hz2w_rx (共通層) の手順で、TS を系統ごとの bulk IN (0x81、0x82) の非同期の URB で受ける。DES を外して
+ * 188 バイトに区切り、受信機のバッファへ書く。制御転送は、1 つのバス (bus_mutex_) を 2 系統で共有し、1 つずつ通す。
+ * 受信中のカード通信は、検証が済むまで対象外。
  *
- * 扱うのは warm (04bb:0526) だけ。firmware が動いている機器の起動の手順を済ませ、カードを開く。
- * cold (1738:5211) への firmware の送信は、機種名を持たない Asv5211LoaderDevice が行う。
  * warm の間は周期処理 (カード状態の読み出しと要求 0x22) を止めてはならない。止めると約 20 秒で機器が USB から消える。
  * 設計と検証の範囲は docs/devices/hz2w.md を参照。
  */
@@ -57,8 +57,9 @@ public:
 
 private:
 	class Receiver;
+	struct Rx;
 
-	static int StreamHandler(void *context, void *data, u32 size);
+	static int StreamHandler(void *context, void *data, u32 size);	/* context は Rx */
 	static int ControlCallback(void *context, u8 request_type, u8 request,
 		u16 value, u16 index, void *buffer, u16 length);
 	static void SleepCallback(void *context, unsigned int milliseconds);
@@ -73,8 +74,8 @@ private:
 	int NoteResult(int ret);
 	int SetupReceiver();
 	int PrepareRx();
-	int StartUsbStream();
-	int StopUsbStream();
+	int StartUsbStream(Rx &rx);
+	int StopUsbStream(Rx &rx);
 
 	/* 制御転送の列 (ガード付きの nonce の取得から読み出しまで) を、周期処理と分けて 1 つずつ通す。 */
 	std::mutex bus_mutex_;
@@ -92,32 +93,40 @@ private:
 	std::atomic_bool initialized_{false};
 
 	/* ---- 受信 (受信機の定義があるときだけ使う) ---- */
-	mutable std::recursive_mutex mutex_;
+
+	/* 1 系統の受信の状態。ロックの順は、系統の mutex、prepare_mutex_、bus_mutex_。系統の mutex は、他の系統の操作を待たせない。 */
+	struct Rx {
+		mutable std::recursive_mutex mutex;
+		Hz2wDevice *device = nullptr;	/* StreamHandler の文脈 */
+		unsigned int tuner = 0;
+		bool defined = false;
+		struct itedtv_bus bus = {};
+		/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、区切りを探し直す状態へ戻す。 */
+		std::unique_ptr<struct asie5606_aligner> aligner;
+		std::shared_ptr<ReceiverBase::StreamBuffer> buffer;
+		std::unique_ptr<Receiver> receiver;
+		std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
+		/* 受信中の選局では、受信を止めて選局し、ロックを確認してから再開する。defer_restart は、TuneOverride が選局の間だけ立てる。 */
+		bool defer_restart = false;
+		bool restart_pending = false;
+		bool tuned = false;
+		bool bus_initialized = false;
+		bool streaming = false;
+		bool receiver_open = false;
+		bool buffer_started = false;
+		/* ストリームを始めた後、ロックを再確認するまでは、届いた TS を捨てる (機器の中の古い TS と、フィルタのリセットの直後の乱れを出さない)。 */
+		std::atomic_bool accept{false};
+		std::atomic_bool stream_failed{false};
+		/* クライアントが Open した受信機を、まだ Close していない。機材の抜去で receiver_open を落とした後も、Close が戻るまで受信機を破棄しない。 */
+		bool client_open = false;
+	};
+	std::array<Rx, HZ2W_RX_TUNERS> rx_;
 	bool rx_enabled_ = false;
-	struct itedtv_bus stream_bus_ = {};
-	/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、区切りを探し直す状態へ戻す。 */
-	std::unique_ptr<struct asie5606_aligner> aligner_;
-	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
-	std::unique_ptr<Receiver> receiver_;
-	std::chrono::steady_clock::time_point deadline_ =
-		(std::chrono::steady_clock::time_point::max)();
 	unsigned int receiver_packets_ = 16384;
 	unsigned int max_urbs_ = 8;
-	/* 受信中の選局では、受信を止めて選局し、ロックを確認してから再開する。defer_restart_ は、TuneOverride が選局の間だけ立てる。 */
-	bool defer_restart_ = false;
-	bool restart_pending_ = false;
-	/* 解除 (hz2w_rx_unlock) まで済ませた。受信機を最初に開いたときに行う。 */
+	/* 解除 (hz2w_rx_unlock) まで済ませた。最初に受信機を開いたときに、定義のある全系統の分をまとめて行う。 */
+	std::mutex prepare_mutex_;
 	bool rx_prepared_ = false;
-	bool tuned_ = false;
-	bool bus_initialized_ = false;
-	bool streaming_ = false;
-	bool receiver_open_ = false;
-	bool buffer_started_ = false;
-	/* ストリームを始めた後、ロックを再確認するまでは、届いた TS を捨てる (機器の中の古い TS と、フィルタのリセットの直後の乱れを出さない)。 */
-	std::atomic_bool accept_{false};
-	std::atomic_bool stream_failed_{false};
-	/* クライアントが Open した受信機を、まだ Close していない。機材の抜去で receiver_open_ を落とした後も、Close が戻るまで受信機を破棄しない。 */
-	bool client_open_ = false;
 	std::condition_variable_any close_cond_;
 #if defined(_WIN32) || defined(_WIN64)
 	HANDLE control_event_ = nullptr;
