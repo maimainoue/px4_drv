@@ -418,6 +418,20 @@ if(BUILD_TESTING)
     target_include_directories(hz2w_core_test PRIVATE "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME hz2w_core_test COMMAND hz2w_core_test)
 
+    # GV-MVP/HZ2W のチューナー直接 I2C の認証の計算と、受信の共通層 (模擬機材) の自動試験。
+    add_executable(hz2w_auth_test
+        "${REPO_ROOT}/tests/hz2w_auth_test.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_auth.c")
+    target_include_directories(hz2w_auth_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
+    add_test(NAME hz2w_auth_test COMMAND hz2w_auth_test)
+    add_executable(hz2w_rx_test
+        "${REPO_ROOT}/tests/hz2w_rx_test.c"
+        "${DRIVER_DIR}/common/asv5211/asv5211.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_auth.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_rx.c")
+    target_include_directories(hz2w_rx_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
+    add_test(NAME hz2w_rx_test COMMAND hz2w_rx_test)
+
     # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
     add_executable(cx23102_test
         "${REPO_ROOT}/tests/cx23102_test.c"

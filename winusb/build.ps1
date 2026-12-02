@@ -152,6 +152,26 @@ foreach ($build_platform in $build_platforms) {
         throw "HZ2W core test failed. platform: $build_platform"
     }
 
+    # GV-MVP/HZ2W HZ2W auth (mock device).
+    msbuild tests/hz2w_auth_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W auth test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/hz2w_auth_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W auth test failed. platform: $build_platform"
+    }
+
+    # GV-MVP/HZ2W HZ2W receiver (mock device).
+    msbuild tests/hz2w_rx_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W receiver test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/hz2w_rx_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W receiver test failed. platform: $build_platform"
+    }
+
     # QRS-UT100B common layer (mock device).
     msbuild tests/ut100b_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
