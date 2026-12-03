@@ -4,7 +4,7 @@
  *
  * 入出力も状態も持たない純粋な関数。OS に依存しない。
  * 解除と選局のたびに、チューナー (I2C 0xc0) から読んだ 4 バイトの問い (直前の読み出し) から、
- * 書き込む 8 バイトの答えを作る。手順と検証の範囲は docs/devices/hz2w.md の「チャレンジ・レスポンス認証」を参照。
+ * 書き込む 8 バイトの答えを作る。手順と検証の範囲は docs/devices/hz2w_records.md の「チャレンジ・レスポンス認証」を参照。
  *
  * 計算式の出典: musemugi1980/rechz2w の internal/tenbyte (MIT、Copyright (c) 2026 musemugi1980)。
  * 同氏がベンダーのドライバー (mtvManager.exe) の解析から書いた式を、C に写した。

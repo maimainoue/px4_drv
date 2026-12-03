@@ -7,7 +7,7 @@
  *   ResetCard      電源投入と ATR の受信。ATR は受信バッファへ入れる。
  *   WriteCardData  T=1 のブロックを 1 つ送り、応答のブロックを受信バッファへ入れるまで待つ。
  *   ReadCardData   受信バッファの取り出し。
- * 手順と待ち時間は、ベンダーのドライバーの通信記録の再現で成功した値 (docs/devices/hz2w.md) による。
+ * 手順と待ち時間は、ベンダーのドライバーの通信記録の再現で成功した値 (docs/devices/hz2w_records.md) による。
  */
 #include "hz2w_core.h"
 #include "hz2w_internal.h"

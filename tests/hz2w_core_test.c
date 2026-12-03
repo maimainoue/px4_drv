@@ -5,7 +5,7 @@
  * ASV5211 と ASIE5606B (1 系統目、0x4a) を模擬する。確認するのは、firmware 送信の区切り、起動時の GPIO と
  * 閉じる手順の要求列、ガード付きの読み書きの符号化、カードの電源投入 (ATR)、T=1 ブロックの交換、
  * 電源投入に失敗したときの復旧と、短い転送や状態の異常を成功として扱わないこと。
- * 実機の代用ではない (値の出どころは docs/devices/hz2w.md の実機の確認)。
+ * 実機の代用ではない (値の出どころは docs/devices/hz2w_records.md の実機の確認)。
  *
  * build: gcc -Wall -Wextra -I driver/common/hz2w tests/hz2w_core_test.c \
  *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c -o hz2w_core_test

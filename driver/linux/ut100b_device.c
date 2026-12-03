@@ -141,7 +141,7 @@ static int ut100b_bus_lock(struct ut100b_device *device)
 /* ---- 周期処理 ---- */
 
 /*
- * 起動の手順を送った後は、周期処理を止めない。止まると約 20 秒で機器が USB から消える (docs/devices/hz2w.md)。
+ * 起動の手順を送った後は、周期処理を止めない。止まると約 20 秒で機器が USB から消える (docs/devices/hz2w_records.md)。
  * 終了のときは、閉じる手順 (ut100b_board_close) を送ってから止める (逆順だと機器が消える)。
  */
 static int ut100b_keepalive_thread(void *data)

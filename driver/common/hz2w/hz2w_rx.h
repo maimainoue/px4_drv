@@ -22,7 +22,7 @@
  *
  * 手順と値は musemugi1980/rechz2w の internal/frontend と internal/stream (MIT、Copyright (c) 2026 musemugi1980)、
  * 同氏が出典とした waya0125/recgvmvp (MIT) と DTH10-series-driver (MIT) の表、
- * docs/devices/hz2w.md の実機の確認による。
+ * docs/devices/hz2w_records.md の実機の確認による。
  */
 #ifndef HZ2W_RX_H
 #define HZ2W_RX_H

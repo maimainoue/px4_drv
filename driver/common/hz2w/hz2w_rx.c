@@ -4,7 +4,7 @@
  *
  * 要求の列と値は、musemugi1980/rechz2w (MIT、Copyright (c) 2026 musemugi1980) の internal/frontend と
  * internal/stream、同氏が出典とした waya0125/recgvmvp の internal/sonylj (MIT) と
- * i4M1k0SU/DTH10-series-driver の mj10x.rs (MIT) の初期化表、docs/devices/hz2w.md の実機の確認による。
+ * i4M1k0SU/DTH10-series-driver の mj10x.rs (MIT) の初期化表、docs/devices/hz2w_records.md の実機の確認による。
  * 初期化表の値の MIT のライセンス文は、hz2w_auth.c の冒頭のものと同じ。
  * 試験 (tests/hz2w_rx_test.c) は、rechz2w が同じ手順で出す要求の列と 1 件ずつ突き合わせる。
  */

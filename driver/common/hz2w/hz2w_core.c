@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * hz2w_core.c - GV-MVP/HZ2W の基板の起動 (GPIO、カード IC のリセット)、周期処理のうちカードの状態、閉じる手順。
- * 要求番号と値は docs/devices/hz2w.md (ベンダーのドライバーの通信記録の再現) による。
+ * 要求番号と値は docs/devices/hz2w_records.md (ベンダーのドライバーの通信記録の再現) による。
  */
 #include "hz2w_core.h"
 #include "hz2w_internal.h"

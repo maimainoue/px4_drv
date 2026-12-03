@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * hz2w_auth の試験データ。musemugi1980/rechz2w (MIT、Copyright (c) 2026 musemugi1980、コミット c6137c4) の
- * internal/tenbyte の Payload の出力。先頭の 4 組はベンダーのドライバーの通信記録 (docs/devices/hz2w.md)。
+ * internal/tenbyte の Payload の出力。先頭の 4 組はベンダーのドライバーの通信記録 (docs/devices/hz2w_records.md)。
  * 続く行は、固定の種の乱数の入力と境界の値に対する出力。
  */
 { { 0x63, 0x6a, 0x64, 0x59 }, { 0x99, 0xe4, 0xea, 0xd8, 0xbc, 0xf1, 0x08, 0x6c } },

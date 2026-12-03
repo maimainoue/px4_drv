@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * asv5211.c - ASV5211 ブリッジの要求 (firmware の送信、レジスタ、GPIO)、周期処理のうちブリッジの分。
- * 要求番号と値は docs/devices/hz2w.md (ベンダーのドライバーの通信記録の再現) による。
+ * 要求番号と値は docs/devices/hz2w_records.md (ベンダーのドライバーの通信記録の再現) による。
  */
 #include "asv5211.h"
 #include "asv5211_internal.h"

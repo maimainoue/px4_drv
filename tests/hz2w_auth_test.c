@@ -3,7 +3,7 @@
  * GV-MVP/HZ2W のチューナー直接 I2C の認証の計算 (driver/common/hz2w/hz2w_auth.c) の自動試験。
  *
  * 確認するのは、次の 3 点。
- *   - ベンダーのドライバーの通信記録の 4 組 (問い 4 バイトと答え 8 バイト。docs/devices/hz2w.md) と一致すること。
+ *   - ベンダーのドライバーの通信記録の 4 組 (問い 4 バイトと答え 8 バイト。docs/devices/hz2w_records.md) と一致すること。
  *   - rechz2w (MIT) の実装が、境界の値と固定の種の乱数の入力に対して出した答えと一致すること
  *     (tests/hz2w_auth_vectors.inc。出典は、そのファイルの冒頭)。
  *   - 入力を書き換えず、出力の領域の外へ書かず、同じ入力でいつも同じ答えになること。
@@ -42,7 +42,7 @@ static const struct vector vectors[] = {
 
 static void test_vendor_pairs(void)
 {
-	/* ベンダーの通信記録 (docs/devices/hz2w.md)。vectors の先頭と同じ値を、ここにも書いて、取り違えを防ぐ。 */
+	/* ベンダーの通信記録 (docs/devices/hz2w_records.md)。vectors の先頭と同じ値を、ここにも書いて、取り違えを防ぐ。 */
 	static const struct vector vendor[VENDOR_PAIRS] = {
 		{ { 0x63, 0x6a, 0x64, 0x59 }, { 0x99, 0xe4, 0xea, 0xd8, 0xbc, 0xf1, 0x08, 0x6c } },
 		{ { 0x95, 0xc5, 0xa0, 0x99 }, { 0x9f, 0x5c, 0x43, 0x12, 0x27, 0xcd, 0xf8, 0xe6 } },

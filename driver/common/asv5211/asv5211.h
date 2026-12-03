@@ -7,10 +7,10 @@
  * 復調器、チューナーは、この層の上の層 (hz2w_core、ut100b_core) が持つ。
  * USB の制御転送と時刻は struct asv5211_ops のコールバックで受けるため、ホストの実装と
  * 自動試験 (模擬機材) が同じコードを使う。
- * 要求の形と手順は docs/devices/hz2w.md の実機の確認 (ベンダーのドライバーの通信記録の再現) に従う。
+ * 要求の形と手順は docs/devices/hz2w_records.md の実機の確認 (ベンダーのドライバーの通信記録の再現) に従う。
  *
  * 手順の由来の一部は Till0196/coax の asv5211 パッケージ (Apache-2.0 OR GPL-2.0-or-later) と、
- * waya0125/recfriio (MIT) の資料による (ガード表と firmware の鍵は docs/devices/hz2w.md を参照)。
+ * waya0125/recfriio (MIT) の資料による (ガード表と firmware の鍵は docs/devices/hz2w_records.md を参照)。
  */
 #ifndef ASV5211_H
 #define ASV5211_H

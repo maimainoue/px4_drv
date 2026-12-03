@@ -3,7 +3,7 @@
  * hz2w_core.h - I-O DATA GV-MVP/HZ2W (ASICEN ASV5211 + ASIE5606B) の基板の層 (内蔵カードリーダーのみ)
  *
  * OS に依存しない。ブリッジの要求と入出力の境界 (struct asv5211_ops) は asv5211.h が持つ。
- * 要求の形と手順は docs/devices/hz2w.md の実機の確認 (ベンダーのドライバーの通信記録の再現) に従う。
+ * 要求の形と手順は docs/devices/hz2w_records.md の実機の確認 (ベンダーのドライバーの通信記録の再現) に従う。
  * 復調器、チューナー、TS の受信は扱わない (TS は 2026-11 時点で未達成)。
  */
 #ifndef HZ2W_CORE_H
