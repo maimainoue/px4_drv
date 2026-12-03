@@ -357,12 +357,14 @@ int hz2w_rx_wait_lock(struct asv5211_bridge *b, unsigned int tuner, unsigned int
 	for (;;) {
 		bool locked = false;
 		int ret = hz2w_rx_lock(b, tuner, &locked, reg80, regb0);
+		const u64 now = b->ops->now_ms(b->priv);
 
 		if (ret)
 			return ret;
-		if (locked)
+		/* 読み出しが期限を過ぎて返ったときは、ロックを観測できていても成功にしない (期限は 1 回の読み出しの途中でも延びない) */
+		if (locked && now <= deadline)
 			return 0;
-		if (b->ops->now_ms(b->priv) >= deadline)
+		if (now >= deadline)
 			return -ETIMEDOUT;
 		b->ops->msleep(b->priv, HZ2W_RX_LOCK_POLL_MS);
 	}

@@ -480,6 +480,12 @@ static void test_wait_lock(void)
 	CHECK(hz2w_rx_wait_lock(&b, 0, 1000, &r80, &rb0) == -ETIMEDOUT);
 	CHECK(m.polls == 1 && m.sleeps == 0);
 
+	/* 制御転送が遅く、最初の読み出しでロックを観測できても、返ったときに期限を過ぎていれば成功にしない */
+	lockmock_reset(&m, 1);
+	m.control_cost_ms = 400;
+	CHECK(hz2w_rx_wait_lock(&b, 0, 1000, &r80, &rb0) == -ETIMEDOUT);
+	CHECK(m.polls == 1 && m.sleeps == 0);
+
 	/* 期限 0: 1 回だけ読んで終わる */
 	lockmock_reset(&m, 0);
 	CHECK(hz2w_rx_wait_lock(&b, 0, 0, &r80, &rb0) == -ETIMEDOUT);
