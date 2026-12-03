@@ -391,7 +391,9 @@ static int hz2w_stop_stream(struct hz2w_device *device, struct hz2w_rx_state *rx
 			if (!step) {
 				step = hz2w_rx_stream_stop(&device->bridge, rx->tuner);
 				mutex_unlock(&device->bus_lock);
-				rx->hw_streaming = false;
+				/* 停止命令が失敗したときは、機器が TS を出し続けているため、残して次の停止で再び送る。切断は、上の分岐で解除する。 */
+				if (!step || !atomic_read(&device->available))
+					rx->hw_streaming = false;
 			}
 			if (!ret)
 				ret = step;
