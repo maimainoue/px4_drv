@@ -152,6 +152,26 @@ foreach ($build_platform in $build_platforms) {
         throw "HZ2W core test failed. platform: $build_platform"
     }
 
+    # GV-MVP/HZ2W HZ2W auth (mock device).
+    msbuild tests/hz2w_auth_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W auth test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/hz2w_auth_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W auth test failed. platform: $build_platform"
+    }
+
+    # GV-MVP/HZ2W HZ2W receiver (mock device).
+    msbuild tests/hz2w_rx_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W receiver test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/hz2w_rx_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "HZ2W receiver test failed. platform: $build_platform"
+    }
+
     # QRS-UT100B common layer (mock device).
     msbuild tests/ut100b_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
@@ -232,6 +252,8 @@ New-Item -ItemType Directory dist/BonDriver_XZ_32bit
 New-Item -ItemType Directory dist/BonDriver_XZ_64bit
 New-Item -ItemType Directory dist/BonDriver_UT100B_32bit
 New-Item -ItemType Directory dist/BonDriver_UT100B_64bit
+New-Item -ItemType Directory dist/BonDriver_HZ2W_32bit
+New-Item -ItemType Directory dist/BonDriver_HZ2W_64bit
 New-Item -ItemType Directory dist/BonDriver_DT295_32bit
 New-Item -ItemType Directory dist/BonDriver_DT295_64bit
 New-Item -ItemType Directory dist/BonDriver_T2hybrid_32bit
@@ -464,6 +486,18 @@ Copy-Item pkg/BonDriver_PX4/BonDriver_UT100B-T.ChSet.txt dist/BonDriver_UT100B_6
 Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_UT100B_64bit/BonDriver_UT100B.dll
 Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_UT100B_64bit/DriverHost_PX4.exe
 Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_UT100B_64bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_HZ2W.ini dist/BonDriver_HZ2W_32bit/BonDriver_HZ2W.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_HZ2W-T.ChSet.txt dist/BonDriver_HZ2W_32bit/BonDriver_HZ2W-T.ChSet.txt
+Copy-Item build/x86/Release-static/BonDriver_PX4.dll dist/BonDriver_HZ2W_32bit/BonDriver_HZ2W.dll
+Copy-Item build/x86/Release-static/DriverHost_PX4.exe dist/BonDriver_HZ2W_32bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_HZ2W_32bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_HZ2W.ini dist/BonDriver_HZ2W_64bit/BonDriver_HZ2W.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_HZ2W-T.ChSet.txt dist/BonDriver_HZ2W_64bit/BonDriver_HZ2W-T.ChSet.txt
+Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_HZ2W_64bit/BonDriver_HZ2W.dll
+Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_HZ2W_64bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_HZ2W_64bit/DriverHost_PX4.ini
 
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295.ini dist/BonDriver_DT295_32bit/BonDriver_DT295.ini
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295-T.ChSet.txt dist/BonDriver_DT295_32bit/BonDriver_DT295-T.ChSet.txt

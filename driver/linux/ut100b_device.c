@@ -105,18 +105,18 @@ static void ut100b_ops_log(void *priv, int level, const char *format, ...)
 	va_start(args, format);
 	vaf.fmt = format;
 	vaf.va = &args;
-	if (level <= HZ2W_LOG_ERR && READ_ONCE(device->stopping))
+	if (level <= ASV5211_LOG_ERR && READ_ONCE(device->stopping))
 		dev_dbg(device->dev, "%pV\n", &vaf);
-	else if (level <= HZ2W_LOG_ERR)
+	else if (level <= ASV5211_LOG_ERR)
 		dev_err(device->dev, "%pV\n", &vaf);
-	else if (level == HZ2W_LOG_INFO)
+	else if (level == ASV5211_LOG_INFO)
 		dev_info(device->dev, "%pV\n", &vaf);
 	else
 		dev_dbg(device->dev, "%pV\n", &vaf);
 	va_end(args);
 }
 
-static const struct hz2w_ops ut100b_operations = {
+static const struct asv5211_ops ut100b_operations = {
 	.control = ut100b_ops_control,
 	.msleep = ut100b_ops_msleep,
 	.now_ms = ut100b_ops_now_ms,
@@ -141,7 +141,7 @@ static int ut100b_bus_lock(struct ut100b_device *device)
 /* ---- 周期処理 ---- */
 
 /*
- * 起動の手順を送った後は、周期処理を止めない。止まると約 20 秒で機器が USB から消える (docs/devices/hz2w.md)。
+ * 起動の手順を送った後は、周期処理を止めない。止まると約 20 秒で機器が USB から消える (docs/devices/hz2w_records.md)。
  * 終了のときは、閉じる手順 (ut100b_board_close) を送ってから止める (逆順だと機器が消える)。
  */
 static int ut100b_keepalive_thread(void *data)
@@ -170,9 +170,9 @@ static int ut100b_keepalive_thread(void *data)
 			}
 			/* watchdog はカード状態の成否と独立に送る (状態の要求が続けて失敗しても 0x22 を止めない) */
 			if (ret != -ENODEV && now >= next_watchdog) {
-				const int wd = hz2w_keepalive_watchdog(&device->bridge);
+				const int wd = asv5211_keepalive_watchdog(&device->bridge);
 
-				next_watchdog = now + HZ2W_KEEPALIVE_WATCHDOG_PERIOD_US / 1000;
+				next_watchdog = now + ASV5211_KEEPALIVE_WATCHDOG_PERIOD_US / 1000;
 				if (!ret || wd == -ENODEV)
 					ret = wd;
 			}
@@ -356,7 +356,7 @@ static int ut100b_stream_handler(void *context, void *buffer, u32 length)
 		return -EOVERFLOW;
 	if (!READ_ONCE(device->capture_enabled))
 		return 0;
-	output_size = ut100b_aligner_feed(device->aligner, buffer, length, device->ts_output);
+	output_size = asie5606_aligner_feed(device->aligner, buffer, length, device->ts_output);
 	if (output_size)
 		ptx_chrdev_put_stream(device->chrdev, device->ts_output, output_size);
 	return 0;
@@ -391,7 +391,7 @@ static int ut100b_start_stream(struct ut100b_device *device)
 	mutex_unlock(&device->bus_lock);
 	if (ret)
 		return ret;
-	ut100b_aligner_init(device->aligner);
+	asie5606_aligner_init(device->aligner, UT100B_STALE_DISCARD_BYTES);
 	ret = itedtv_bus_start_streaming(&device->stream_bus, ut100b_stream_handler, device);
 	if (ret) {
 		if (!ut100b_bus_lock(device)) {
@@ -678,7 +678,7 @@ int ut100b_device_init(struct ut100b_device *device, struct device *dev, struct 
 		goto fail_device;
 	device->bus_initialized = true;
 
-	hz2w_bridge_init(&device->bridge, &ut100b_operations, device);
+	asv5211_bridge_init(&device->bridge, &ut100b_operations, device);
 	ut100b_card_init(&device->card, &device->bridge);
 	/* 起動中も制御転送を受け付ける。失敗したら fail_board で戻す。 */
 	atomic_set(&device->available, 1);

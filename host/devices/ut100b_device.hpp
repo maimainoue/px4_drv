@@ -20,7 +20,7 @@ namespace px4 {
 /*
  * Quixun QRS-UT100B (ASICEN ASV5211 + ASIE5606、地デジと CATV 用のチューナー、内蔵 B-CAS スロット)。
  *
- * warm (3275:7020) だけを扱う。cold (1738:5211) への firmware の送信は、HZ2W と共通の cold の定義 (Type=HZ2W) が行う。
+ * warm (3275:7020) だけを扱う。cold (1738:5211) への firmware の送信は、機種名のない cold の定義 (Type=ASV5211) が行う。
  * cold の USB ID は ASV5211 を使う機器で共通のため、どの機種へ送る firmware かは、利用者が置いた firmware のファイルで決まる
  * (HZ2W の firmware で UT100B も起動する。docs/devices/ut100b.md)。送った後に出直した USB ID の定義が、この機種を開く。
  *
@@ -78,11 +78,11 @@ private:
 	std::mutex keepalive_mutex_;
 	std::condition_variable keepalive_cond_;
 	bool keepalive_stop_ = false;
-	struct hz2w_bridge bridge_ = {};
+	struct asv5211_bridge bridge_ = {};
 	struct hz2w_card card_ = {};
 	struct itedtv_bus stream_bus_ = {};
 	/* DES の表を持つため大きい (約 40 KB)。受信の開始のたびに、受け始めを捨てる状態へ戻す。 */
-	std::unique_ptr<struct ut100b_aligner> aligner_;
+	std::unique_ptr<struct asie5606_aligner> aligner_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
 	std::unique_ptr<Receiver> receiver_;
 	std::chrono::steady_clock::time_point deadline_ =

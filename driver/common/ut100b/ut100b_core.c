@@ -93,7 +93,7 @@ static const u8 tuner_init[][2] = {
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-static void wait_ms(struct hz2w_bridge *b, unsigned int ms)
+static void wait_ms(struct asv5211_bridge *b, unsigned int ms)
 {
 	b->ops->msleep(b->priv, ms);
 }
@@ -102,33 +102,33 @@ static void wait_ms(struct hz2w_bridge *b, unsigned int ms)
  * レジスターの書き込みは、状態 (応答の先頭) を見ない。元の実装 (recfriio) が見ておらず、
  * 初期化表の途中に、状態が 1 でない書き込みがあっても受信できるため。転送自体の失敗だけを返す。
  */
-static int reg_write(struct hz2w_bridge *b, u8 addr, u8 reg, u8 value)
+static int reg_write(struct asv5211_bridge *b, u8 addr, u8 reg, u8 value)
 {
 	u8 buf[2] = { 0, 0 };
 
-	return hz2w_ctl_in(b, REQ_REG_WRITE, (u16)(addr | (reg << 8)), value, buf, 2);
+	return asv5211_ctl_in(b, REQ_REG_WRITE, (u16)(addr | (reg << 8)), value, buf, 2);
 }
 
-static int reg_read(struct hz2w_bridge *b, u8 addr, u8 reg, u8 *value)
+static int reg_read(struct asv5211_bridge *b, u8 addr, u8 reg, u8 *value)
 {
 	u8 buf[2] = { 0, 0 };
-	int ret = hz2w_ctl_in(b, REQ_REG_READ, (u16)(addr | (reg << 8)), 0, buf, 2);
+	int ret = asv5211_ctl_in(b, REQ_REG_READ, (u16)(addr | (reg << 8)), 0, buf, 2);
 
 	if (!ret)
 		*value = buf[1];
 	return ret;
 }
 
-static int gpio(struct hz2w_bridge *b, u8 mask, u8 value)
+static int gpio(struct asv5211_bridge *b, u8 mask, u8 value)
 {
-	return hz2w_gpio(b, false, value, mask, NULL);
+	return asv5211_gpio(b, false, value, mask, NULL);
 }
 
 /*
  * I2C の機器 addr へ bytes を送る。ASV5211 は、3 バイトずつ溜めてから (要求 0x0d)、まとめて送る (要求 0x0e)。
  * 送るバイト数は 12 以下とする (応答の入れ物の大きさ)。
  */
-static int i2c_write(struct hz2w_bridge *b, u8 addr, const u8 *bytes, unsigned int n)
+static int i2c_write(struct asv5211_bridge *b, u8 addr, const u8 *bytes, unsigned int n)
 {
 	unsigned int offset = 0;
 	u8 buf[16];	/* 溜める要求の応答は offset + 1 バイト (最大 12 バイトの送信まで) */
@@ -137,7 +137,7 @@ static int i2c_write(struct hz2w_bridge *b, u8 addr, const u8 *bytes, unsigned i
 	if (n > 12)
 		return -EINVAL;
 	while (n >= 3) {
-		ret = hz2w_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset),
+		ret = asv5211_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset),
 				  (u16)((bytes[2] << 8) | bytes[1]), buf, 4);
 		if (ret)
 			return ret;
@@ -146,21 +146,21 @@ static int i2c_write(struct hz2w_bridge *b, u8 addr, const u8 *bytes, unsigned i
 		offset += 3;
 	}
 	if (n == 2) {
-		ret = hz2w_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset), bytes[1], buf, 3);
+		ret = asv5211_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset), bytes[1], buf, 3);
 		if (ret)
 			return ret;
 		offset += 2;
 	} else if (n == 1) {
-		ret = hz2w_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset), 0, buf, 2);
+		ret = asv5211_ctl_in(b, REQ_I2C_FILL, (u16)((bytes[0] << 8) | offset), 0, buf, 2);
 		if (ret)
 			return ret;
 		offset += 1;
 	}
-	return hz2w_ctl_in(b, REQ_I2C_SEND, addr, 0, buf, (u16)(offset + 1));
+	return asv5211_ctl_in(b, REQ_I2C_SEND, addr, 0, buf, (u16)(offset + 1));
 }
 
 /* 復調器の中継 (0xfe) を通して、チューナー (0xc0) へ reg と value を書く。 */
-static int tuner_send(struct hz2w_bridge *b, u8 reg, u8 value)
+static int tuner_send(struct asv5211_bridge *b, u8 reg, u8 value)
 {
 	const u8 bytes[4] = { TC_REPEATER, I2C_TUNER, reg, value };
 
@@ -168,50 +168,50 @@ static int tuner_send(struct hz2w_bridge *b, u8 reg, u8 value)
 }
 
 /* 復調器へ書く 1 バイト (リセットと見られる 0xff) は、中継の先へ 1 バイトだけ送る。 */
-static int tuner_send_one(struct hz2w_bridge *b, u8 value)
+static int tuner_send_one(struct asv5211_bridge *b, u8 value)
 {
 	const u8 bytes[3] = { TC_REPEATER, I2C_TUNER, value };
 
 	return i2c_write(b, I2C_DEMOD, bytes, 3);
 }
 
-static int filter_read(struct hz2w_bridge *b, u8 reg, u8 *value)
+static int filter_read(struct asv5211_bridge *b, u8 reg, u8 *value)
 {
 	u8 buf[2] = { 0, 0 };
-	int ret = hz2w_ctl_in(b, REQ_FILTER_READ, reg, 0, buf, 2);
+	int ret = asv5211_ctl_in(b, REQ_FILTER_READ, reg, 0, buf, 2);
 
 	if (!ret)
 		*value = buf[1];
 	return ret;
 }
 
-static int filter_write8(struct hz2w_bridge *b, u8 reg, u8 value)
+static int filter_write8(struct asv5211_bridge *b, u8 reg, u8 value)
 {
 	u8 buf[2] = { 0, 0 };
 
-	return hz2w_ctl_in(b, REQ_FILTER_WRITE, (u16)((value << 8) | reg), 0, buf, 2);
+	return asv5211_ctl_in(b, REQ_FILTER_WRITE, (u16)((value << 8) | reg), 0, buf, 2);
 }
 
 /* 16 ビットのレジスタ reg (上位) と reg + 1 (下位) へ書く */
-static int filter_write16(struct hz2w_bridge *b, u8 reg, u16 value)
+static int filter_write16(struct asv5211_bridge *b, u8 reg, u16 value)
 {
 	u8 buf[3] = { 0, 0, 0 };
 
-	return hz2w_ctl_in(b, REQ_FILTER_WRITE, (u16)((value & 0xff00) | reg), (u16)(value & 0xff), buf, 3);
+	return asv5211_ctl_in(b, REQ_FILTER_WRITE, (u16)((value & 0xff00) | reg), (u16)(value & 0xff), buf, 3);
 }
 
-static int filter_reset(struct hz2w_bridge *b, u8 channel, u8 mode)
+static int filter_reset(struct asv5211_bridge *b, u8 channel, u8 mode)
 {
 	u8 buf[1] = { 0 };
 
-	return hz2w_ctl_in(b, REQ_FILTER_RESET, (u16)((mode << 8) | channel), 0, buf, 1);
+	return asv5211_ctl_in(b, REQ_FILTER_RESET, (u16)((mode << 8) | channel), 0, buf, 1);
 }
 
-static int stream_request(struct hz2w_bridge *b, u8 request, u8 channel)
+static int stream_request(struct asv5211_bridge *b, u8 request, u8 channel)
 {
 	u8 buf[1] = { 0 };
 
-	return hz2w_ctl_in(b, request, channel, 0, buf, 1);
+	return asv5211_ctl_in(b, request, channel, 0, buf, 1);
 }
 
 /* 続けて送る命令の最初の失敗を覚えておく */
@@ -221,7 +221,7 @@ static int stream_request(struct hz2w_bridge *b, u8 request, u8 channel)
 			(ret) = (expr); \
 	} while (0)
 
-int ut100b_board_open(struct hz2w_bridge *b)
+int ut100b_board_open(struct asv5211_bridge *b)
 {
 	u8 info[0x3a];
 	u8 sys[3];
@@ -230,22 +230,22 @@ int ut100b_board_open(struct hz2w_bridge *b)
 	int ret;
 
 	/* 基板の情報 (先頭の状態 1 バイトと 0x39 バイト) とシステム制御の領域の読み出し。VID/PID は warm の 3275:7020。 */
-	ret = hz2w_ctl_in(b, REQ_CUSTOMER_INFO, 0, 0, info, sizeof(info));
+	ret = asv5211_ctl_in(b, REQ_CUSTOMER_INFO, 0, 0, info, sizeof(info));
 	if (ret)
 		return ret;
 	if (info[0] != 1 || info[3] != 0x32 || info[4] != 0x75 || info[5] != 0x70 || info[6] != 0x20) {
-		b->ops->log(b->priv, HZ2W_LOG_ERR, "unexpected board information");
+		b->ops->log(b->priv, ASV5211_LOG_ERR, "unexpected board information");
 		return -ENODEV;
 	}
-	STEP(ret, hz2w_ctl_in(b, REQ_SYSCTRL_READ, 2, 0, sys, sizeof(sys)));
+	STEP(ret, asv5211_ctl_in(b, REQ_SYSCTRL_READ, 2, 0, sys, sizeof(sys)));
 	STEP(ret, gpio(b, 0xfb, 0x07));
-	STEP(ret, hz2w_gpio(b, true, 0x00, 0x02, NULL));
+	STEP(ret, asv5211_gpio(b, true, 0x00, 0x02, NULL));
 
 	/* 電源を切る */
 	STEP(ret, gpio(b, GPIO_D4, 0x00));
 	STEP(ret, gpio(b, GPIO_TUNER_POWER, GPIO_TUNER_POWER));
 	wait_ms(b, 50);
-	STEP(ret, hz2w_ctl_in(b, REQ_SYSCTRL_READ, 2, 0, sys, sizeof(sys)));
+	STEP(ret, asv5211_ctl_in(b, REQ_SYSCTRL_READ, 2, 0, sys, sizeof(sys)));
 
 	/* チューナーの電源を入れる */
 	STEP(ret, gpio(b, GPIO_TUNER_POWER, GPIO_TUNER_POWER));
@@ -281,15 +281,15 @@ int ut100b_board_open(struct hz2w_bridge *b)
 	wait_ms(b, 100);
 	STEP(ret, reg_read(b, I2C_CARD, CARD_IDENTITY, &identity));
 	if (ret) {
-		b->ops->log(b->priv, HZ2W_LOG_ERR, "card interface IC does not respond (%d)", ret);
+		b->ops->log(b->priv, ASV5211_LOG_ERR, "card interface IC does not respond (%d)", ret);
 		return ret;
 	}
 	/* 下位 3 ビットが 6 の版は DES。それ以外の版 (XOR) の USB 転送の暗号は扱えない。 */
 	if ((identity & 7) != 6) {
-		b->ops->log(b->priv, HZ2W_LOG_ERR, "unexpected card interface IC version 0x%02x (not the DES version)", identity);
+		b->ops->log(b->priv, ASV5211_LOG_ERR, "unexpected card interface IC version 0x%02x (not the DES version)", identity);
 		return -ENODEV;
 	}
-	STEP(ret, hz2w_ctl_in(b, REQ_HIGH_SPEED, 0, 0, sys, 1));
+	STEP(ret, asv5211_ctl_in(b, REQ_HIGH_SPEED, 0, 0, sys, 1));
 	wait_ms(b, 30);
 
 	/* USB 転送の TS にかける暗号の方式と、0x10..0x1f への 0 の書き込み。この普通の書き込みでは鍵は変わらないが、無いと TS が出てこない。 */
@@ -299,7 +299,7 @@ int ut100b_board_open(struct hz2w_bridge *b)
 	return ret;
 }
 
-int ut100b_tune(struct hz2w_bridge *b, unsigned int freq_khz)
+int ut100b_tune(struct asv5211_bridge *b, unsigned int freq_khz)
 {
 	/* 1/64 MHz 単位。recfriio と同じ整数の MHz で指定する (実機で、この値で受信できることを確認した)。 */
 	const u16 code = (u16)(((freq_khz + 500) / 1000) * 64);
@@ -337,7 +337,7 @@ int ut100b_tune(struct hz2w_bridge *b, unsigned int freq_khz)
  * TS が残り、読み出しを再開した直後に、TEI が付いた約 690 パケットが出る)。ロックの確認と安定の待ちを済ませ、読み出し (URB) を
  * 始める直前に呼ぶ。
  */
-int ut100b_stream_start(struct hz2w_bridge *b)
+int ut100b_stream_start(struct asv5211_bridge *b)
 {
 	u8 ctl = 0;
 	int ret = 0;
@@ -359,7 +359,7 @@ int ut100b_stream_start(struct hz2w_bridge *b)
 	return ret;
 }
 
-int ut100b_stream_stop(struct hz2w_bridge *b)
+int ut100b_stream_stop(struct asv5211_bridge *b)
 {
 	int ret = 0;
 
@@ -368,7 +368,7 @@ int ut100b_stream_stop(struct hz2w_bridge *b)
 	return ret;
 }
 
-int ut100b_read_cndat(struct hz2w_bridge *b, u32 *cndat)
+int ut100b_read_cndat(struct asv5211_bridge *b, u32 *cndat)
 {
 	u8 v[3];
 	int ret = 0;
@@ -381,7 +381,7 @@ int ut100b_read_cndat(struct hz2w_bridge *b, u32 *cndat)
 	return ret;
 }
 
-int ut100b_is_locked(struct hz2w_bridge *b, bool *locked)
+int ut100b_is_locked(struct asv5211_bridge *b, bool *locked)
 {
 	u8 v = 0;
 	int ret;
@@ -399,7 +399,7 @@ int ut100b_is_locked(struct hz2w_bridge *b, bool *locked)
 	return 0;
 }
 
-void ut100b_board_close(struct hz2w_bridge *b)
+void ut100b_board_close(struct asv5211_bridge *b)
 {
 	/*
 	 * recfriio の UsbProcEnd と同じ順。この後に周期処理を止めても、機器は USB に残る (recfriio の終了後に確認)。
@@ -417,7 +417,7 @@ void ut100b_board_close(struct hz2w_bridge *b)
 	wait_ms(b, 50);
 }
 
-void ut100b_card_init(struct hz2w_card *card, struct hz2w_bridge *bridge)
+void ut100b_card_init(struct hz2w_card *card, struct asv5211_bridge *bridge)
 {
 	hz2w_card_init(card, bridge);
 	/* 受信中も使うため、ASIE5606 を初期値へ戻さない (TS の暗号の方式と鍵のレジスターが消える) */

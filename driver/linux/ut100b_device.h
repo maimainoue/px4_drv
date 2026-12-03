@@ -36,11 +36,11 @@ struct ut100b_device {
 	 */
 	struct mutex bus_lock;
 	struct itedtv_bus stream_bus;
-	struct hz2w_bridge bridge;
+	struct asv5211_bridge bridge;
 	struct hz2w_card card;
 	struct px4_card *card_dev;
 	/* 復号の表を含み 40 KB を超えるため、ヒープに置く */
-	struct ut100b_aligner *aligner;
+	struct asie5606_aligner *aligner;
 	u8 *ts_output;
 	/* 周期処理 (0x4a のレジスタ 4 の読み出しと要求 0x22)。止まると、約 20 秒で機器が USB から消える。 */
 	struct task_struct *keepalive_task;

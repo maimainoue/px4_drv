@@ -26,7 +26,7 @@
   <PropertyGroup>
     <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\hz2w_core_test\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\..\driver\common\hz2w</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\asv5211</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -42,10 +42,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\tests\hz2w_core_test.c" />
+    <ClCompile Include="..\..\driver\common\asv5211\asv5211.c" />
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_core.c" />
     <ClCompile Include="..\..\driver\common\hz2w\hz2w_card.c" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\driver\common\asv5211\asv5211.h" />
+    <ClInclude Include="..\..\driver\common\asv5211\asv5211_internal.h" />
     <ClInclude Include="..\..\driver\common\hz2w\hz2w_core.h" />
     <ClInclude Include="..\..\driver\common\hz2w\hz2w_internal.h" />
   </ItemGroup>

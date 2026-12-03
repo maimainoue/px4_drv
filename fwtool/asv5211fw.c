@@ -16,7 +16,7 @@
  *
  * build: gcc -O2 -Wall -o asv5211fw asv5211fw.c
  * usage: asv5211fw [-l] [-n NUMBER] LOADER.sys [OUTPUT.bin]
- * 詳細は docs/devices/hz2w.md を参照。
+ * 詳細は docs/devices/hz2w_records.md を参照。
  */
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
