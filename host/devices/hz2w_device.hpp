@@ -111,6 +111,8 @@ private:
 		bool tuned = false;
 		bool bus_initialized = false;
 		bool streaming = false;
+		/* 機器へ 0x06 (開始) を送り、停止命令 0x07 がまだ成功していない。停止命令が失敗したときも残り、次の停止で再び送る。 */
+		bool hw_streaming = false;
 		bool receiver_open = false;
 		bool buffer_started = false;
 		/* ストリームを始めた後、ロックを再確認するまでは、届いた TS を捨てる (機器の中の古い TS と、フィルタのリセットの直後の乱れを出さない)。 */

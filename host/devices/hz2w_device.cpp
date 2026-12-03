@@ -71,6 +71,17 @@ Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definit
 		       std::uintptr_t index, ReceiverManager &receiver_manager)
 	: DeviceBase(path, definition, index, receiver_manager)
 {
+	const auto vendor = static_cast<unsigned long>(
+		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
+	const auto product = static_cast<unsigned long>(
+		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
+	/*
+	 * cold (1738:5211) の定義は Type=ASV5211 へ移した。旧い ini の Type=HZ2W のままの cold の定義を、
+	 * 黙って firmware の送信へ読み替えると、移行が済んだかどうかを利用者が判断できないため、理由を示して失敗にする。
+	 */
+	if (vendor == ASV5211_USB_VENDOR_COLD && product == ASV5211_USB_PRODUCT_COLD)
+		throw DeviceError("HZ2W: the cold (1738:5211) definition now needs Type=\"ASV5211\" "
+				  "with Asv5211Firmware and Asv5211BootIndex; update DriverHost_PX4.ini.");
 	/*
 	 * 受信機の定義は、Receiver0 だけ、または Receiver0 と Receiver1 (どれも ISDB-T)。
 	 * チューナー 1 だけの定義は受け付けない (チューナー 1 の復調器 0x34 は、チューナー 0 の復調器 0x30 の初期化に依存する)。
@@ -96,17 +107,6 @@ Hz2wDevice::Hz2wDevice(const std::wstring &path, const DeviceDefinition &definit
 			rx_[i].tuner = static_cast<unsigned int>(i);
 		}
 	}
-	const auto vendor = static_cast<unsigned long>(
-		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
-	const auto product = static_cast<unsigned long>(
-		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
-	/*
-	 * cold (1738:5211) の定義は Type=ASV5211 へ移した。旧い ini の Type=HZ2W のままの cold の定義を、
-	 * 黙って firmware の送信へ読み替えると、移行が済んだかどうかを利用者が判断できないため、理由を示して失敗にする。
-	 */
-	if (vendor == ASV5211_USB_VENDOR_COLD && product == ASV5211_USB_PRODUCT_COLD)
-		throw DeviceError("HZ2W: the cold (1738:5211) definition now needs Type=\"ASV5211\" "
-				  "with Asv5211Firmware and Asv5211BootIndex; update DriverHost_PX4.ini.");
 	if (vendor != HZ2W_USB_VENDOR_WARM || product != HZ2W_USB_PRODUCT_WARM)
 		throw DeviceError("HZ2W: unexpected USB ID in the device definition.");
 }
@@ -700,12 +700,18 @@ int Hz2wDevice::StartUsbStream(Rx &rx)
 		return ret;
 	}
 	rx.streaming = true;
+	rx.hw_streaming = true;
 	const auto until = std::chrono::steady_clock::now() + kStartLockTimeout;
 	for (;;) {
 		bool locked = false;
 		{
 			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
 			ret = NoteResult(hz2w_rx_lock(&bridge_, rx.tuner, &locked, nullptr, nullptr));
+		}
+		/* 再ロックの待ちの間に USB の転送が終わったときは、ロックを確認できても、受信は始まっていない */
+		if (rx.stream_failed) {
+			ret = -EIO;
+			break;
 		}
 		if (ret || locked)
 			break;
@@ -731,13 +737,22 @@ int Hz2wDevice::StopUsbStream(Rx &rx)
 	int ret = 0;
 	if (rx.bus_initialized && rx.streaming)
 		ret = itedtv_bus_stop_streaming(&rx.bus);
-	const bool was_streaming = rx.streaming;
 	rx.streaming = false;
-	if (was_streaming && available_) {
-		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
-		const int step = NoteResult(hz2w_rx_stream_stop(&bridge_, rx.tuner));
-		if (!ret)
-			ret = step;
+	/*
+	 * 機器の TS の停止は、URB の停止と別に管理する。停止命令が失敗したときは、機器が TS を出し続けているため、
+	 * hw_streaming を残し、次の停止 (SetCapture(false)、選局、Term) で再び送る。切断後は、機器へ書かない。
+	 */
+	if (rx.hw_streaming) {
+		if (!available_) {
+			rx.hw_streaming = false;
+		} else {
+			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+			const int step = NoteResult(hz2w_rx_stream_stop(&bridge_, rx.tuner));
+			if (!step || !available_)
+				rx.hw_streaming = false;
+			if (!ret)
+				ret = step;
+		}
 	}
 	return ret;
 }
@@ -871,8 +886,11 @@ int Hz2wDevice::Receiver::SetCapture(bool capture)
 	if (!parent_.available_ || !rx_.receiver_open)
 		return -ENODEV;
 	if (capture == rx_.buffer_started) {
-		/* 受信中の選局で USB の受信の再開に失敗すると、buffer_started は真のまま、streaming は偽になる。再試行で再開できるようにする。 */
-		if (capture && !rx_.streaming && rx_.tuned)
+		/*
+		 * 受信中の選局で USB の受信の再開に失敗すると、buffer_started は真のまま、streaming は偽になる。再試行で再開できるようにする。
+		 * 受信中に USB の転送が失敗した後 (stream_failed) は、streaming が真のままなので、StartUsbStream が -EIO を返す。
+		 */
+		if (capture && rx_.tuned)
 			return parent_.StartUsbStream(rx_);
 		return 0;
 	}
