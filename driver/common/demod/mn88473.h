@@ -10,7 +10,7 @@
  * ファームウェアの読み込み、ロックの判定、C/N の計算は、Linux カーネルの
  * drivers/media/dvb-frontends/mn88473.c (GPL-2.0-or-later、Copyright (C) 2014 Antti Palosaari) による。
  * 公式ドライバーの内部コードは解析していない。
- * 値の出どころと確認できた範囲は docs/20261129_t2hybrid_design.md の「選局手順」を参照。
+ * 値の出どころと確認できた範囲は docs/devices/t2hybrid.md の「選局手順」を参照。
  *
  * レジスタは 3 つの bank (I2C アドレス 0x18、0x1a、0x1c) に分かれ、Linux の mn88473.c の regmap の
  * 番号に合わせて、bank 0 = 0x18、bank 1 = 0x1a、bank 2 = 0x1c と呼ぶ。

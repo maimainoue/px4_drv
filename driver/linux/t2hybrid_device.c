@@ -2,7 +2,7 @@
 /*
  * Astrometa T2hybrid (15f4:0135、CX23102 / MN88473 / R828D) の Linux バックエンド。ISDB-C だけを受信する。
  *
- * 機器の仕組みと検証の範囲は docs/20261129_t2hybrid_design.md。USB の制御転送は共通層
+ * 機器の仕組みと検証の範囲は docs/devices/t2hybrid.md。USB の制御転送は共通層
  * (driver/common/t2hybrid/) へ ops で渡し、TS はインターフェース 2 の isochronous エンドポイント (0x81) から
  * 受ける。標準の cx231xx はインターフェース 1、このドライバーはインターフェース 2 に一致するため、
  * cx231xx が bind 済みでも両方が接続できる。両者は制御エンドポイントを共有するので、同時に操作しないこと。

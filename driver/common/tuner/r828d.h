@@ -11,7 +11,7 @@
  * 手順の構造 (シャドウレジスタとマスク書き込み、周波数帯の表、PLL の計算) は、Linux カーネルの
  * drivers/media/tuners/r820t.c (GPL-2.0、Copyright (C) 2013 Mauro Carvalho Chehab) と同じで、表の値と
  * PLL の計算はそこから取った。公式ドライバーの内部コードは解析していない。
- * 値の出どころと確認できた範囲は docs/20261129_t2hybrid_design.md の「選局手順」を参照。
+ * 値の出どころと確認できた範囲は docs/devices/t2hybrid.md の「選局手順」を参照。
  *
  * この層が扱うのは、初期化と校正 (r828d_init) と、選局 (周波数帯の設定、PLL、入力の選択) で、
  * 受信強度の読み出しは扱わない。

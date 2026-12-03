@@ -23,7 +23,7 @@ namespace px4 {
  * TS はインターフェース 2 の isochronous エンドポイント (0x81、代替設定 4) を、libusb の非同期転送で受ける。
  * Windows は、INF が複合デバイスの全体へ WinUSB を割り当て (UT100B と同じ)、TS のインターフェース 2 の関連ハンドルから、
  * WinUsb_ReadIsochPipeAsap で受ける。
- * 設計と検証の範囲は docs/20261129_t2hybrid_design.md と docs/t2hybrid.md を参照。
+ * 設計と検証の範囲は docs/devices/t2hybrid.md を参照。
  */
 class T2hybridDevice final : public DeviceBase {
 public:
