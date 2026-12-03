@@ -21,7 +21,7 @@ if ((Get-Command msbuild -ErrorAction SilentlyContinue) -eq $null) {
     $vswhere_path = Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Microsoft Visual Studio\Installer\vswhere.exe'
 
     if ((Test-Path $vswhere_path) -eq $True) {
-        $msbuild_file_path = & $vswhere_path -latest -version '[17.0,18.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
+        $msbuild_file_path = & $vswhere_path -latest -products * -version '[17.0,18.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
 
         if ($msbuild_file_path -ne $null) {
             $msbuild_dir_path = Split-Path $msbuild_file_path -Parent
@@ -234,6 +234,8 @@ New-Item -ItemType Directory dist/BonDriver_UT100B_32bit
 New-Item -ItemType Directory dist/BonDriver_UT100B_64bit
 New-Item -ItemType Directory dist/BonDriver_DT295_32bit
 New-Item -ItemType Directory dist/BonDriver_DT295_64bit
+New-Item -ItemType Directory dist/BonDriver_T2hybrid_32bit
+New-Item -ItemType Directory dist/BonDriver_T2hybrid_64bit
 New-Item -ItemType Directory dist/BonDriver_TBS5530_32bit
 New-Item -ItemType Directory dist/BonDriver_TBS5530_64bit
 
@@ -490,10 +492,22 @@ Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_TBS5530_64bi
 Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_TBS5530_64bit/DriverHost_PX4.exe
 Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_TBS5530_64bit/DriverHost_PX4.ini
 
+Copy-Item pkg/BonDriver_PX4/BonDriver_T2hybrid.ini dist/BonDriver_T2hybrid_32bit/BonDriver_T2hybrid.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_T2hybrid-C.ChSet.txt dist/BonDriver_T2hybrid_32bit/BonDriver_T2hybrid-C.ChSet.txt
+Copy-Item build/x86/Release-static/BonDriver_PX4.dll dist/BonDriver_T2hybrid_32bit/BonDriver_T2hybrid.dll
+Copy-Item build/x86/Release-static/DriverHost_PX4.exe dist/BonDriver_T2hybrid_32bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_T2hybrid_32bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_T2hybrid.ini dist/BonDriver_T2hybrid_64bit/BonDriver_T2hybrid.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_T2hybrid-C.ChSet.txt dist/BonDriver_T2hybrid_64bit/BonDriver_T2hybrid-C.ChSet.txt
+Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_T2hybrid_64bit/BonDriver_T2hybrid.dll
+Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_T2hybrid_64bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_T2hybrid_64bit/DriverHost_PX4.ini
+
 # 各 BonDriver と同じビット数の WinSCard.dll を配置
-# WinUSB 版は、内蔵カードリーダーを持たない PX-S1UD、PX-Q1UD、TBS 5530 を除く全対応機種で、内蔵カードリーダーを利用できる
+# WinUSB 版は、内蔵カードリーダーを持たない PX-S1UD、PX-Q1UD、TBS 5530、Astrometa T2hybrid を除く全対応機種で、内蔵カードリーダーを利用できる
 Get-ChildItem dist/ -Directory -Filter 'BonDriver_*' |
-    Where-Object { $_.Name -notmatch 'PX-(S1UD|Q1UD)_|TBS5530_' } | ForEach-Object {
+    Where-Object { $_.Name -notmatch 'PX-(S1UD|Q1UD)_|TBS5530_|T2hybrid_' } | ForEach-Object {
     $win_scard_platform = if ($_.Name.EndsWith('_32bit')) { 'x86' } else { 'x64' }
     Copy-Item "build/$win_scard_platform/Release-static/WinSCard.dll" $_.FullName
 }

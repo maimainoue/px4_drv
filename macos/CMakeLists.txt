@@ -89,6 +89,7 @@ include_directories(
     "${DRIVER_DIR}/common/hz2w"
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/tbs5530"
+    "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
 )
 
@@ -157,6 +158,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/dt295_device.cpp"
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
+    "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/isdb2056_device.cpp"
     "${HOST_SRC}/devices/isdbt2071_device.cpp"
@@ -195,6 +197,10 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
     "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
+    "${DRIVER_DIR}/common/bridge/cx23102.c"
+    "${DRIVER_DIR}/common/tuner/r828d.c"
+    "${DRIVER_DIR}/common/demod/mn88473.c"
+    "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
     "${DRIVER_DIR}/common/signal/signal_stat.c"
     "${DRIVER_DIR}/common/demod/cxd2856er.c"
     "${DRIVER_DIR}/common/demod/cxd2858er.c"
@@ -406,6 +412,37 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/hz2w/hz2w_card.c")
     target_include_directories(hz2w_core_test PRIVATE "${DRIVER_DIR}/common/hz2w")
     add_test(NAME hz2w_core_test COMMAND hz2w_core_test)
+
+    # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
+    add_executable(cx23102_test
+        "${REPO_ROOT}/tests/cx23102_test.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c")
+    target_include_directories(cx23102_test PRIVATE "${DRIVER_DIR}/common/bridge")
+    add_test(NAME cx23102_test COMMAND cx23102_test)
+
+    # T2hybrid のチューナー (R828D) と復調器 (MN88473) の共通層 (模擬機材) の自動試験。
+    add_executable(r828d_test
+        "${REPO_ROOT}/tests/r828d_test.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c")
+    target_include_directories(r828d_test PRIVATE "${DRIVER_DIR}/common/tuner")
+    add_test(NAME r828d_test COMMAND r828d_test)
+    add_executable(mn88473_test
+        "${REPO_ROOT}/tests/mn88473_test.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(mn88473_test PRIVATE "${DRIVER_DIR}/common/demod")
+    add_test(NAME mn88473_test COMMAND mn88473_test)
+
+    # T2hybrid の接続層 (ブリッジ、チューナー、復調器をつなぐ。模擬機材) の自動試験。
+    add_executable(t2hybrid_core_test
+        "${REPO_ROOT}/tests/t2hybrid_core_test.c"
+        "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(t2hybrid_core_test PRIVATE
+        "${DRIVER_DIR}/common/t2hybrid" "${DRIVER_DIR}/common/bridge"
+        "${DRIVER_DIR}/common/tuner" "${DRIVER_DIR}/common/demod")
+    add_test(NAME t2hybrid_core_test COMMAND t2hybrid_core_test)
 
     # QRS-UT100B の共通層 (模擬機材) の自動試験。
     add_executable(ut100b_core_test

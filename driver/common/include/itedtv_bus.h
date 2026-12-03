@@ -68,6 +68,20 @@ struct itedtv_bus {
 				/* WinUSB worker がread完了を処理した間隔を診断する。通常は無効。 */
 				bool measure_stream_timing;
 				bool no_dma;	/* Linux 版で使用する。 */
+				/*
+				 * 0 でないとき、isochronous 転送で受ける (T2hybrid)。1 回の転送のパケット数と、1 パケットの長さ。
+				 * urb_buffer_size は使わず、iso_packets * iso_packet_size を 1 回の転送の長さにする。
+				 * 完了した転送から、データのあるパケットだけを詰めて、stream_handler へ渡す。
+				 * libusb 版 (macOS と Linux のユーザー空間) と WinUSB 版が対応する。
+				 */
+				u32 iso_packets;
+				u32 iso_packet_size;
+				/*
+				 * isochronous 転送で、状態が異常なパケットを捨てた位置で呼ぶ。stream_handler へ渡す TS は、
+				 * 欠落の前後で連続しないため、受け側は端数と同期の状態を捨てる。NULL のときは通知しない。
+				 * stream_handler と同じスレッドから、同じ context で呼ばれる。
+				 */
+				void (*iso_gap_handler)(void *context);
 				bool no_raw_io;	/* Windows の WinUSB 版で使用する。 */
 			} streaming;
 			void *priv;
@@ -151,6 +165,37 @@ static inline int itedtv_bus_stop_streaming(struct itedtv_bus *bus)
 		return -EINVAL;
 
 	return bus->ops.stop_streaming(bus);
+}
+
+/*
+ * isochronous 転送の完了後、詰めたデータを欠落の位置で分けて stream_handler へ渡す。
+ * gaps は、異常なパケットを捨てた位置 (詰めた後のバイト位置、昇順) で、ngaps 個。
+ * 欠落の位置では、データを渡さずに gap_handler を呼ぶ。0 以外を返した stream_handler があれば、その値を返して中断する。
+ */
+#define ITEDTV_BUS_ISO_MAX_GAPS 256
+
+static inline int itedtv_bus_deliver_iso(itedtv_bus_stream_handler_t stream_handler,
+					 void (*gap_handler)(void *context), void *context,
+					 unsigned char *base, size_t total,
+					 const u32 *gaps, u32 ngaps)
+{
+	size_t pos = 0;
+	u32 i;
+	int ret;
+
+	for (i = 0; i < ngaps; i++) {
+		if (gaps[i] > pos) {
+			ret = stream_handler(context, base + pos, (u32)(gaps[i] - pos));
+			if (ret)
+				return ret;
+			pos = gaps[i];
+		}
+		if (gap_handler)
+			gap_handler(context);
+	}
+	if (total > pos)
+		return stream_handler(context, base + pos, (u32)(total - pos));
+	return 0;
 }
 
 #endif

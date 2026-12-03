@@ -214,6 +214,12 @@ bool RingBuffer::Purge(std::chrono::steady_clock::time_point deadline) noexcept
 		if (!wait_.compare_exchange_strong(expected, true))
 			return false;
 
+		/* 待機で例外が出ても wait_ を戻す。残ると、以後の Read() と Write() がデータを扱わず、Purge() も失敗し続ける */
+		struct WaitRelease {
+			std::atomic_bool &wait;
+			~WaitRelease() { wait = false; }
+		} release{wait_};
+
 		bool quiesced;
 
 		{
@@ -236,7 +242,6 @@ bool RingBuffer::Purge(std::chrono::steady_clock::time_point deadline) noexcept
 		if (quiesced)
 			Reset();
 
-		wait_ = false;
 		return quiesced;
 	} catch (...) {
 		return false;
