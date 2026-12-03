@@ -117,6 +117,11 @@
 #endif
 #define UT100B_USB_MAX_CHRDEV	(UT100B_USB_MAX_DEVICE * UT100B_CHRDEV_NUM)
 
+#ifndef HZ2W_USB_MAX_DEVICE
+#define HZ2W_USB_MAX_DEVICE	16
+#endif
+#define HZ2W_USB_MAX_CHRDEV	(HZ2W_USB_MAX_DEVICE * HZ2W_CHRDEV_NUM)
+
 #ifndef T2HYBRID_USB_MAX_DEVICE
 #define T2HYBRID_USB_MAX_DEVICE	16
 #endif
@@ -430,10 +435,12 @@ static int px4_usb_probe(struct usb_interface *intf,
 		break;
 
 	case USB_VID_IODATA:
-		/* GV-MVP/HZ2W は、内蔵カードだけを扱う (地上波の受信は未対応) */
+		/* GV-MVP/HZ2W は、地上波 2 系統と内蔵カード (firmware 送信後の warm だけ) */
 		if (id->idProduct == USB_PID_IODATA_GV_MVP_HZ2W) {
 			ctx->type = HZ2W_USB_DEVICE;
-			ret = hz2w_device_init(&ctx->ctx.hz2w, dev, intf, &ctx->quit_completion);
+			ret = hz2w_device_init(&ctx->ctx.hz2w, dev, intf,
+					       px4_usb_chrdev_ctx[HZ2W_USB_DEVICE],
+					       &ctx->quit_completion);
 			break;
 		}
 		if (id->idProduct != USB_PID_IODATA_GV_MVP_XZ) {
@@ -766,6 +773,14 @@ int px4_usb_register(void)
 		goto fail_ut100b;
 	}
 
+	ret = ptx_chrdev_context_create("hz2w", "hz2wvideo",
+					HZ2W_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"hz2w\") failed.\n");
+		goto fail_hz2w;
+	}
+
 	ret = ptx_chrdev_context_create("t2hybrid", "t2hybridvideo",
 					T2HYBRID_USB_MAX_CHRDEV,
 					&px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
@@ -786,6 +801,9 @@ fail_usb:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
 
 fail_t2hybrid:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
+
+fail_hz2w:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 
 fail_ut100b:
@@ -832,6 +850,7 @@ void px4_usb_unregister(void)
 {
 	usb_deregister(&px4_usb_driver);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[XZ_USB_DEVICE]);
