@@ -34,6 +34,8 @@ struct hz2w_rx_state {
 	bool bus_initialized;
 	bool capture_enabled;
 	bool streaming;
+	/* 機器へ 0x06 (開始) を送り、停止命令をまだ送れていない。停止命令の送信が中断されたときも残り、次の停止で再び送る。 */
+	bool hw_streaming;
 	/* 選局が済んだ (受信を始められる) */
 	bool tuned;
 	/*

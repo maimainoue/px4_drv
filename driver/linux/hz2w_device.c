@@ -378,16 +378,25 @@ static int hz2w_stop_stream(struct hz2w_device *device, struct hz2w_rx_state *rx
 	smp_store_release(&rx->accept, false);
 	if (rx->streaming)
 		ret = itedtv_bus_stop_streaming(&rx->stream_bus);
-	if (rx->streaming && atomic_read(&device->available)) {
-		step = hz2w_bus_lock(device);
-		if (!step) {
-			step = hz2w_rx_stream_stop(&device->bridge, rx->tuner);
-			mutex_unlock(&device->bus_lock);
-		}
-		if (!ret)
-			ret = step;
-	}
 	rx->streaming = false;
+	/*
+	 * 機器への停止命令は、URB の読み出しの停止と別に管理する。bus_lock の待ちがシグナルで中断されたときは、
+	 * 命令を送れていないため、hw_streaming を残し、次の停止で再び送る。
+	 */
+	if (rx->hw_streaming) {
+		if (!atomic_read(&device->available)) {
+			rx->hw_streaming = false;
+		} else {
+			step = hz2w_bus_lock(device);
+			if (!step) {
+				step = hz2w_rx_stream_stop(&device->bridge, rx->tuner);
+				mutex_unlock(&device->bus_lock);
+				rx->hw_streaming = false;
+			}
+			if (!ret)
+				ret = step;
+		}
+	}
 	return ret;
 }
 
@@ -404,7 +413,8 @@ static int hz2w_start_stream(struct hz2w_device *device, struct hz2w_rx_state *r
 
 	if (rx->streaming)
 		return 0;
-	if (!atomic_read(&device->available) || !device->board_open)
+	/* 終了処理 (stopping) に入った後は、開いたままのファイルからの要求でも、URB を積まない */
+	if (!atomic_read(&device->available) || !device->board_open || READ_ONCE(device->stopping))
 		return -ENODEV;
 	if (!rx->tuned)
 		return -EINVAL;
@@ -422,6 +432,7 @@ static int hz2w_start_stream(struct hz2w_device *device, struct hz2w_rx_state *r
 		return ret;
 	}
 	rx->streaming = true;
+	rx->hw_streaming = true;
 	until = jiffies + msecs_to_jiffies(HZ2W_START_LOCK_TIMEOUT_MS);
 	for (;;) {
 		bool locked = false;
@@ -508,7 +519,7 @@ static int hz2w_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *p
 	if (params->freq < HZ2W_MIN_FREQ_KHZ || params->freq > HZ2W_MAX_FREQ_KHZ)
 		return -EINVAL;
 	mutex_lock(&device->operation_lock);
-	if (!atomic_read(&device->available) || !device->board_open) {
+	if (!atomic_read(&device->available) || !device->board_open || READ_ONCE(device->stopping)) {
 		ret = -ENODEV;
 		goto out;
 	}
@@ -564,7 +575,7 @@ static int hz2w_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 
 	mutex_lock(&device->operation_lock);
 	if (capture) {
-		if (!atomic_read(&device->available) || !device->board_open) {
+		if (!atomic_read(&device->available) || !device->board_open || READ_ONCE(device->stopping)) {
 			ret = -ENODEV;
 			goto out;
 		}
