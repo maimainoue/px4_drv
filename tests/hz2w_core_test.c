@@ -7,8 +7,8 @@
  * 電源投入に失敗したときの復旧と、短い転送や状態の異常を成功として扱わないこと。
  * 実機の代用ではない (値の出どころは docs/devices/hz2w_records.md の実機の確認)。
  *
- * build: gcc -Wall -Wextra -I driver/common/hz2w tests/hz2w_core_test.c \
- *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c -o hz2w_core_test
+ * build: gcc -Wall -Wextra -I driver/common/hz2w -I driver/common/asv5211 tests/hz2w_core_test.c \
+ *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c driver/common/asv5211/asv5211.c -o hz2w_core_test
  */
 #include "hz2w_core.h"
 #include "hz2w_internal.h"

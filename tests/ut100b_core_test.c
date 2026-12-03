@@ -7,9 +7,9 @@
  * 壊さないこと、TS の DES の解除 (recfriio の Go の標準 DES の結果と一致) と 188 バイトへの区切り。
  * 実機の代用ではない (値の出どころは docs/devices/ut100b.md の実機の確認)。
  *
- * build: gcc -Wall -Wextra -I driver/common/ut100b -I driver/common/asie5606 -I driver/common/hz2w tests/ut100b_core_test.c \
+ * build: gcc -Wall -Wextra -I driver/common/ut100b -I driver/common/asie5606 -I driver/common/hz2w -I driver/common/asv5211 tests/ut100b_core_test.c \
  *            driver/common/ut100b/ut100b_core.c driver/common/asie5606/asie5606_stream.c \
- *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c -o ut100b_core_test
+ *            driver/common/hz2w/hz2w_core.c driver/common/hz2w/hz2w_card.c driver/common/asv5211/asv5211.c -o ut100b_core_test
  */
 #include "ut100b_core.h"
 #include "hz2w_internal.h"
