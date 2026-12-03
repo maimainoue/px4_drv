@@ -10,7 +10,7 @@
 
 | 文書 | 内容 |
 |---|---|
-| [t2hybrid.md](t2hybrid.md) | Astrometa T2hybrid (`15f4:0135`) のファームウェア、cx231xx との共存、ISDB-C の実機確認 (Linux) |
+| [devices/t2hybrid.md](devices/t2hybrid.md) | Astrometa T2hybrid (`15f4:0135`) の利用手順 (ファームウェア、cx231xx との共存、Linux、Windows)、仕組みと実装 (選局手順、TS の転送、層構成)、実機で確認した範囲 |
 | [t230c.md](t230c.md) | MyGica T230C2 (`0572:C68A`) のファームウェア、設定、ISDB-C / J.83B の制限、実機確認 |
 | [t230c_linux_reference.md](t230c_linux_reference.md) | Linux 公開ドライバーから読み取った T230C の制御手順と方式の制限 |
 | [t230c_requirements.md](t230c_requirements.md) | T230C 対応を始める時点の要件 (2026-10-30) |
@@ -37,7 +37,7 @@
 | [restructure_plan.md](restructure_plan.md) | Linux / WinUSB / macOS の共通化、ログ、信号品質、ISDB-C / J.83B の計画と進捗 |
 | [linux_pending_verification.md](linux_pending_verification.md) | Linux 実機での確認が残っている変更の一覧 |
 | [20261129_t2hybrid_isdbc_investigation.md](20261129_t2hybrid_isdbc_investigation.md) | Astrometa T2hybrid (`15f4:0135`) の ISDB-C 受信の調査記録。標準の Linux ドライバーでの受信結果、公式 Windows ドライバーとの USB 通信の比較、GPIO と電源の再現、未確認の事項 |
-| [20261129_t2hybrid_design.md](20261129_t2hybrid_design.md) | T2hybrid を受信機として取り込むための設計メモ。検証すべき仮説、`cx231xx` との共存、層構成、試験、段階ごとの中止条件 |
+| [20261129_t2hybrid_design.md](20261129_t2hybrid_design.md) | T2hybrid を受信機として取り込むための設計メモ。検証すべき仮説、`cx231xx` との共存、試験、段階ごとの中止条件。現行の仕様 (選局手順、TS の転送、層構成) は [devices/t2hybrid.md](devices/t2hybrid.md) へ移しました |
 
 ## 内蔵カードリーダーの記録 (2026年7月)
 
