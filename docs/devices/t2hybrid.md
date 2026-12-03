@@ -14,7 +14,7 @@ sudo install -m 0644 dvb-demod-mn88473-01.fw /lib/firmware/
 
 ## Linux で使う
 
-通常の px4_drv のビルドとインストールは [README](../../README.md) を参照してください。T2hybrid を挿すと、`/dev/t2hybridvideo0` が作られます (`etc/99-px4video.rules` が `video` グループへ権限を与えます)。チャンネル番号は、既存の ISDB-C と同じ物理チャンネル番号 (recpt1 と同じ 0〜112) です。
+通常の px4_drv のビルドとインストールは [Linux のインストール手順](../install_linux.md) を参照してください。T2hybrid を挿すと、`/dev/t2hybridvideo0` が作られます (`etc/99-px4video.rules` が `video` グループへ権限を与えます)。チャンネル番号は、既存の ISDB-C と同じ物理チャンネル番号 (recpt1 と同じ 0〜112) です。
 
 ### 標準の `cx231xx` との共存
 
@@ -60,7 +60,7 @@ macOS 版と同じ `DriverHost_PX4` を、Linux の libusb でビルドして使
 
 ビルド済みの配布物では、`BonDriver_T2hybrid_64bit` (32 ビットの録画ソフトでは `BonDriver_T2hybrid_32bit`) と `Driver` フォルダーを使います。実機の確認は、仮想マシンへ USB を渡した x64 だけです (範囲は、上の「ユーザー空間のホスト」の Windows の項目を参照)。
 
-1. **ドライバー:** [README](../../README.md) の手順で `cert-install.jse` を実行し、自己署名証明書を入れてから、`Driver\Astrometa-T2hybrid.inf` をインストールします。デバイスマネージャーから INF を指定するか、管理者 PowerShell で `pnputil /add-driver Astrometa-T2hybrid.inf /install` を実行します。公式の Astrometa ドライバーから WinUSB へ切り替わり、複合デバイスの全体を WinUSB が受け持つため、公式ドライバーのリモコンとキャプチャは使えなくなります。公式ドライバーへ戻す手順は、実機で確認していません。
+1. **ドライバー:** [Windows のインストール手順](../install_windows.md) の手順で `cert-install.jse` を実行し、自己署名証明書を入れてから、`Driver\Astrometa-T2hybrid.inf` をインストールします。デバイスマネージャーから INF を指定するか、管理者 PowerShell で `pnputil /add-driver Astrometa-T2hybrid.inf /install` を実行します。公式の Astrometa ドライバーから WinUSB へ切り替わり、複合デバイスの全体を WinUSB が受け持つため、公式ドライバーのリモコンとキャプチャは使えなくなります。公式ドライバーへ戻す手順は、実機で確認していません。
 2. **ファームウェア:** `dvb-demod-mn88473-01.fw` を、`DriverHost_PX4.exe` と同じフォルダーへ置きます。入手先は、上の「ファームウェア」を参照してください。ファイルが無いと、復調器を初期化できず、受信できません。名前を変えるときは、`DriverHost_PX4.ini` の `[DeviceDefinition26.Config]` の `Mn88473Firmware` を書き換えます。
 3. **BonDriver:** 録画ソフトへ `BonDriver_T2hybrid.dll` を指定します。同じフォルダーの `BonDriver_T2hybrid.ini` と `BonDriver_T2hybrid-C.ChSet.txt` が、チャンネルの定義です。チャンネル表は、他の ISDB-C の機種と同じ形式で、中心周波数は物理チャンネル番号から BonDriver が求めます。受信できる周波数は、「受信できる周波数」と同じです。
 

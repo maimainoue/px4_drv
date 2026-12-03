@@ -33,10 +33,10 @@ sed -i -e "s/^#define\s\s*VER_FILE_STR\s\s*.*/#define VER_FILE_STR	\"$version\"/
 sed -i -e "s/^#define\s\s*VER_PRODUCT\s\s*.*/#define VER_PRODUCT	${version//./,},0/" host/common/version.h
 sed -i -e "s/^#define\s\s*VER_PRODUCT_STR\s\s*.*/#define VER_PRODUCT_STR	\"$version\"/" host/common/version.h
 
-# Update version in README.md
-sed -i -e "s/px4-drv-dkms_[0-9]\+\.[0-9]\+\.[0-9]\+_all\.deb/px4-drv-dkms_${version}_all.deb/g" README.md
-sed -i -e "s/px4-drv-pcsc_[0-9]\+\.[0-9]\+\.[0-9]\+_\(amd64\|arm64\)\.deb/px4-drv-pcsc_${version}_\1.deb/g" README.md
+# Update version in the Linux install guide (the only place that carries version strings)
+sed -i -e "s/px4-drv-dkms_[0-9]\+\.[0-9]\+\.[0-9]\+_all\.deb/px4-drv-dkms_${version}_all.deb/g" docs/install_linux.md
+sed -i -e "s/px4-drv-pcsc_[0-9]\+\.[0-9]\+\.[0-9]\+_\(amd64\|arm64\)\.deb/px4-drv-pcsc_${version}_\1.deb/g" docs/install_linux.md
 # Only the release download URLs carry the "v" prefix; the changelog keeps the version in which each change first shipped
-sed -i -e "s/releases\/download\/v[0-9]\+\.[0-9]\+\.[0-9]\+/releases\/download\/v${version}/g" README.md
-sed -i -e "s/px4_drv-[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv-${version}/g" README.md
-sed -i -e "s/px4_drv\/[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv\/${version}/g" README.md
+sed -i -e "s/releases\/download\/v[0-9]\+\.[0-9]\+\.[0-9]\+/releases\/download\/v${version}/g" docs/install_linux.md
+sed -i -e "s/px4_drv-[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv-${version}/g" docs/install_linux.md
+sed -i -e "s/px4_drv\/[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv\/${version}/g" docs/install_linux.md

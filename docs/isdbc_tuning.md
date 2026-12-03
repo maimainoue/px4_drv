@@ -1,7 +1,7 @@
 # ISDB-C と J.83 Annex B の選局の仕様
 
 この文書は、PX-MLT 系 (PX-MLT5PE / PX-MLT8PE / DTV02A-5TS-P / DTV02A-4TS-P / PX-MLT5U) で、トランスモジュレーション方式の CATV (ISDB-C / ITU-T J.83 Annex C) とスカパー！プレミアムサービス光 (J.83 Annex B) を選局する仕組みを、受信ソフトウェアやチャンネル定義を作る開発者向けにまとめたものです。  
-利用者向けの使い方は [README](../README.md#ケーブルテレビとスカパープレミアムサービス光の受信) にあり、実装の経緯と実機での確認結果は [ISDB-C 対応の記録](20261018_isdbc_validation.md) にあります。
+利用者向けの使い方は [受信方法](usage.md#ケーブルテレビ-isdb-c--スカパープレミアムサービス光-j83b-の受信) にあり、実装の経緯と実機での確認結果は [ISDB-C 対応の記録](20261018_isdbc_validation.md) にあります。
 
 ## 周波数
 

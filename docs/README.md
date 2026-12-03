@@ -6,6 +6,19 @@
 日付で始まる文書は、その日付の時点で何を確認し、何を未確認として残したかを保存する記録です。
 後の変更でファイルの場所や判断が変わっている場合があるため、現在の仕様は日付のない文書とコードで確認してください。
 
+## 利用者向けの手順
+
+| 文書 | 内容 |
+|---|---|
+| [structure.md](structure.md) | リポジトリの構成と、OS ごとの役割の分担 |
+| [supported_devices.md](supported_devices.md) | 対応機種の実装状況、未完了条件、製品の一覧、機種別の資料 |
+| [install_windows.md](install_windows.md) | Windows (WinUSB) のインストールとアンインストール、内蔵 B-CAS カードリーダーの利用 |
+| [install_linux.md](install_linux.md) | Linux のインストールとアンインストール、デバイスファイルの確認、pcscd 用ドライバ |
+| [install_macos.md](install_macos.md) | macOS の DriverHost_PX4 のインストール、起動、`px4rec` による録画、アンインストール |
+| [usage.md](usage.md) | 受信方法、ISDB-C / J.83B の受信、LNB 電源、診断ログ |
+| [fork_changes.md](fork_changes.md) | このフォークの経緯と、版ごとの主な変更 |
+| [technical.md](technical.md) | デバイスの構成と TS Aggregation の設定 |
+
 ## 機種別の資料
 
 | 文書 | 内容 |
