@@ -181,7 +181,7 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 
 受信できるのは ISDB-T のみで、USB function ごとに 1 つのデバイスファイルが作成されます。PX-S1UD V2.0 の USB function は 1 つ、PX-Q1UD は 4 つです。
 PX-W3U4 などの `/dev/px4video*` と番号が混ざらないよう、別の名前を使います。どのファイルがどの USB function に対応するかは接続順で決まるため、特定の受信機を使いたい場合は `udevadm info -a /dev/sianovideo0` で USB のポート位置を確認してください。
-Linux 標準の `smsusb` ドライバーも同じ USB ID に結び付くため、先に `smsusb` から unbind する必要があります。詳細は [Siano の別紙](siano_tuners.md) を参照してください。
+Linux 標準の `smsusb` ドライバーも同じ USB ID に結び付くため、先に `smsusb` から unbind する必要があります。DKMS と deb でのインストールでは、`/etc/modprobe.d/px4-siano-blacklist.conf` で `smsusb` と `smsdvb` の自動ロードを止めます。他の Siano 製 DVB 受信機を `smsusb` で使っている場合は、このファイルを削除してください。詳細は [Siano の別紙](siano_tuners.md) を参照してください。
 
 ##### Sony CECH-ZD1 J を接続した場合
 
