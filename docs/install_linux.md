@@ -176,10 +176,11 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 
 ##### PLEX PX-S1UD V2.0 / PX-Q1UD を接続した場合
 
-	$ ls /dev/px4video*
-	/dev/px4video0
+	$ ls /dev/sianovideo*
+	/dev/sianovideo0  /dev/sianovideo1  /dev/sianovideo2  /dev/sianovideo3
 
-受信できるのは ISDB-T のみで、USB function ごとに 1 つのデバイスファイルが作成されます。PX-S1UD V2.0 の USB function は 1 つです。
+受信できるのは ISDB-T のみで、USB function ごとに 1 つのデバイスファイルが作成されます。PX-S1UD V2.0 の USB function は 1 つ、PX-Q1UD は 4 つです。
+PX-W3U4 などの `/dev/px4video*` と番号が混ざらないよう、別の名前を使います。どのファイルがどの USB function に対応するかは接続順で決まるため、特定の受信機を使いたい場合は `udevadm info -a /dev/sianovideo0` で USB のポート位置を確認してください。
 Linux 標準の `smsusb` ドライバーも同じ USB ID に結び付くため、先に `smsusb` から unbind する必要があります。詳細は [Siano の別紙](siano_tuners.md) を参照してください。
 
 ##### Sony CECH-ZD1 J を接続した場合
