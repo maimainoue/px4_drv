@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * 慶安 KTV-FSUSB2N / KTV-FSPCIE (USB 0511:0029、EM2874) の実機試験ツール (libusb 直結、段階 2)。
+ *
+ * driver/common の共通層 (em2874、fsusb2n_rx) を libusb の制御転送へつなぎ、選局から TS の受信までの周期を
+ * 繰り返して、ロックまでの時間、同期喪失、transport error indicator、continuity counter、受信の間隔を数える。
+ * 内蔵カードは、ATR の取得と、T=1 の IFS、B-CAS の初期化条件設定 (90 30 00 00 00) の往復を行う。
+ * 選局できるのは UHF 13〜62ch (fsusb2n_tuner.h)。--channels で周期ごとに切り替える。
+ *
+ * カーネルのドライバーがこの機器へ結び付いていないこと (em28xx は PID 0x0029 を持たない) と、
+ * 他のプロセスが機器を開いていないことが前提。他のプロセスは止めない。
+ *
+ * build: cc -O2 -Wall -Wextra -I driver/common/bridge -I driver/common/fsusb2n tools/fsusb2n_rx_check.c \
+ *            driver/common/fsusb2n/fsusb2n_rx.c driver/common/fsusb2n/fsusb2n_tuner.c driver/common/bridge/em2874.c driver/common/bridge/em2874_card.c \
+ *            $(pkg-config --cflags --libs libusb-1.0) -o fsusb2n_rx_check
+ * usage: fsusb2n_rx_check [--cycles N] [--seconds S] [--save PREFIX] [--apdu N] [--apdu-interval MS] [--no-card] [--channels LIST]
+ *   --cycles N         選局から停止までの周期の数 (既定 1)
+ *   --seconds S        各周期の受信の秒数 (既定 5。0 で受信しない)
+ *   --save PREFIX      各周期の TS を PREFIX_NN.ts へ保存する (tools/ts_check.py で再検査できる)
+ *   --apdu N           各周期で、ATR の後に B-CAS の初期化条件設定を N 回往復する (受信の前。単独の試験)
+ *   --apdu-interval MS APDU の間隔 (既定 0)
+
+ *   --channels LIST    周期ごとに選局する UHF のチャンネル (例 27、または 13,27,62)。周期の数より短い列は繰り返す (既定 27)
+ *   --no-card          カードのリセットを行わない (観測した順序の外。受信だけが成立するかの確認用)
+ * 終了コード: 0 = すべての周期で、失敗、TS の乱れが 0。1 = いずれかが検出された。2 = 機器を開けない。
+ */
+#include <errno.h>
+#include <getopt.h>
+#include <libusb.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "em2874.h"
+#include "fsusb2n_rx.h"
+#include "fsusb2n_tuner.h"
+
+#define VID 0x0511
+#define PID 0x0029
+#define TS_EP 0x84
+#define TS_IFACE 0
+#define TS_ALT_START 1
+#define TS_ALT_STOP 0
+/* 同時に出す転送の本数と 1 本の長さ。実測で決め直す (D7) 前の、暫定の値 */
+#define TS_URBS 8
+#define TS_URB_SIZE (512 * 64)
+#define LOCK_TIMEOUT_MS 5000
+#define PKT 188
+
+static double now_msf(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+/* ---- em2874 の操作表 ---- */
+
+struct ctx {
+	libusb_device_handle *h;
+	bool claimed;
+	unsigned long controls, control_fails;
+};
+
+static int op_control(void *priv, u8 rt, u8 rq, u16 value, u16 index, void *buf, u16 len,
+		      u32 timeout_ms)
+{
+	struct ctx *c = priv;
+	int r;
+
+	c->controls++;
+	r = libusb_control_transfer(c->h, rt, rq, value, index, buf, len, timeout_ms);
+	if (r < 0) {
+		c->control_fails++;
+		switch (r) {
+		case LIBUSB_ERROR_NO_DEVICE:
+			return -ENODEV;
+		case LIBUSB_ERROR_TIMEOUT:
+			return -ETIMEDOUT;
+		case LIBUSB_ERROR_PIPE:
+			return -EPIPE;
+		default:
+			return -EIO;
+		}
+	}
+	return r;
+}
+
+static u64 op_now_ms(void *priv)
+{
+	(void)priv;
+	return (u64)now_msf();
+}
+
+static void op_msleep(void *priv, u32 ms)
+{
+	(void)priv;
+	usleep((useconds_t)ms * 1000);
+}
+
+static void op_log(void *priv, int level, const char *fmt, ...)
+{
+	va_list ap;
+
+	(void)priv;
+	if (level > EM2874_LOG_INFO)
+		return;
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+}
+
+static const struct em2874_ops ops = {
+	.control = op_control,
+	.now_ms = op_now_ms,
+	.msleep = op_msleep,
+	.log = op_log,
+};
+
+/* ---- TS の検査 ---- */
+
+struct ts_stat {
+	unsigned long packets, bytes;
+	unsigned long sync_loss, sync_skipped;
+	unsigned long tei, cc_err, transfers;
+	double first_ms, last_ms, max_gap_ms;
+	u8 leftover[PKT];
+	size_t leftover_len;
+	bool synced;
+	int last_cc[0x2000];
+	FILE *save;
+};
+
+static void ts_packet(struct ts_stat *s, const u8 *p)
+{
+	unsigned int pid = ((p[1] & 0x1f) << 8) | p[2];
+	bool payload = (p[3] & 0x10) != 0;
+	bool adapt = (p[3] & 0x20) != 0;
+	int cc = p[3] & 0x0f;
+
+	s->packets++;
+	if (p[1] & 0x80) {
+		/* TEI の立ったパケットの PID は信用できないため、連続性の検査へ使わない */
+		s->tei++;
+		return;
+	}
+	if (pid == 0x1fff)
+		return;
+	if (adapt && p[4] >= 1 && (p[5] & 0x80)) { /* discontinuity_indicator */
+		s->last_cc[pid] = payload ? cc : -1;
+		return;
+	}
+	if (!payload)
+		return;
+	if (s->last_cc[pid] >= 0 && cc != s->last_cc[pid] && cc != ((s->last_cc[pid] + 1) & 15))
+		s->cc_err++;
+	s->last_cc[pid] = cc;
+}
+
+/* 188 バイトの境界を保ち、同期を失ったら 0x47 を探し直す。前回の端数は、次の入力の前へ連結する。 */
+static void ts_feed(struct ts_stat *s, const u8 *data, size_t len)
+{
+	u8 buf[TS_URB_SIZE + PKT];
+	size_t n = 0, pos = 0;
+
+	memcpy(buf, s->leftover, s->leftover_len);
+	n = s->leftover_len;
+	memcpy(buf + n, data, len);
+	n += len;
+	s->leftover_len = 0;
+	while (n - pos >= PKT) {
+		if (buf[pos] != 0x47) {
+			if (s->synced) {
+				s->sync_loss++;
+				s->synced = false;
+			}
+			s->sync_skipped++;
+			pos++;
+			continue;
+		}
+		/* 次のパケットの先頭も 0x47 のときだけ、同期したとみなす (偶然の 0x47 を避ける) */
+		if (!s->synced && n - pos >= 2 * PKT && buf[pos + PKT] != 0x47) {
+			s->sync_skipped++;
+			pos++;
+			continue;
+		}
+		if (!s->synced && n - pos < 2 * PKT)
+			break;
+		s->synced = true;
+		ts_packet(s, buf + pos);
+		pos += PKT;
+	}
+	s->leftover_len = n - pos;
+	memcpy(s->leftover, buf + pos, s->leftover_len);
+}
+
+struct urb_ctx {
+	struct ts_stat *s;
+	struct libusb_transfer *xfer;
+	bool *stop;
+	int *errors;
+};
+
+static void LIBUSB_CALL on_ts(struct libusb_transfer *x)
+{
+	struct urb_ctx *u = x->user_data;
+	double now = now_msf();
+
+	if (x->status == LIBUSB_TRANSFER_COMPLETED || x->status == LIBUSB_TRANSFER_TIMED_OUT) {
+		if (x->actual_length > 0) {
+			struct ts_stat *s = u->s;
+
+			if (!s->first_ms)
+				s->first_ms = now;
+			else if (now - s->last_ms > s->max_gap_ms)
+				s->max_gap_ms = now - s->last_ms;
+			s->last_ms = now;
+			s->transfers++;
+			s->bytes += (unsigned long)x->actual_length;
+			ts_feed(s, x->buffer, (size_t)x->actual_length);
+			if (s->save)
+				fwrite(x->buffer, 1, (size_t)x->actual_length, s->save);
+		}
+		if (*u->stop) {
+			u->xfer = NULL;
+		} else if (libusb_submit_transfer(x) < 0) {
+			(*u->errors)++;
+			u->xfer = NULL;
+		}
+		return;
+	}
+	if (x->status != LIBUSB_TRANSFER_CANCELLED)
+		(*u->errors)++;
+	u->xfer = NULL;
+}
+
+/* 指定の秒数だけ受信する。戻り値は、転送の提出または完了のエラーの数 */
+static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *s, double seconds)
+{
+	struct urb_ctx u[TS_URBS];
+	struct libusb_transfer *all[TS_URBS];
+	unsigned char *bufs[TS_URBS];
+	bool stop = false;
+	int errors = 0, i, pending = 0;
+	double end = now_msf() + seconds * 1000.0;
+
+	for (i = 0; i < TS_URBS; i++) {
+		bufs[i] = malloc(TS_URB_SIZE);
+		u[i].s = s;
+		u[i].stop = &stop;
+		u[i].errors = &errors;
+		u[i].xfer = all[i] = libusb_alloc_transfer(0);
+		libusb_fill_bulk_transfer(u[i].xfer, h, TS_EP, bufs[i], TS_URB_SIZE, on_ts, &u[i], 1000);
+		if (libusb_submit_transfer(u[i].xfer) < 0) {
+			errors++;
+			libusb_free_transfer(u[i].xfer);
+			u[i].xfer = all[i] = NULL;
+		} else {
+			pending++;
+		}
+	}
+	while (now_msf() < end && pending) {
+		struct timeval tv = { 0, 100000 };
+
+		libusb_handle_events_timeout(lc, &tv);
+	}
+	stop = true;
+	for (i = 0; i < TS_URBS; i++)
+		if (u[i].xfer)
+			libusb_cancel_transfer(u[i].xfer);
+	/* 取り消しの完了を待つ。完了するまで、バッファを解放しない。 */
+	for (;;) {
+		struct timeval tv = { 0, 100000 };
+		bool any = false;
+
+		for (i = 0; i < TS_URBS; i++)
+			if (u[i].xfer)
+				any = true;
+		if (!any)
+			break;
+		libusb_handle_events_timeout(lc, &tv);
+	}
+	for (i = 0; i < TS_URBS; i++) {
+		if (all[i])
+			libusb_free_transfer(all[i]);
+		free(bufs[i]);
+	}
+	return errors;
+}
+
+/* ---- T=1 (試験用の最小限。IFS と I ブロックの往復だけ) ---- */
+
+static u8 lrc(const u8 *p, size_t n)
+{
+	u8 x = 0;
+
+	while (n--)
+		x ^= *p++;
+	return x;
+}
+
+static int exchange(struct em2874 *dev, const u8 *tx, u8 txlen, u8 *rx, u8 *rxlen)
+{
+	int ret = em2874_card_write(dev, tx, txlen);
+
+	if (ret)
+		return ret;
+	return em2874_card_read(dev, rx, rxlen);
+}
+
+/* IFS 要求 (S ブロック) の往復 */
+static int t1_ifs(struct em2874 *dev)
+{
+	u8 req[5] = { 0x00, 0xc1, 0x01, 0xfe, 0 };
+	u8 rx[EM2874_CARD_BLOCK_MAX], n = sizeof(rx);
+	int ret;
+
+	req[4] = lrc(req, 4);
+	ret = exchange(dev, req, sizeof(req), rx, &n);
+	if (ret)
+		return ret;
+	if (n != 5 || rx[1] != 0xe1 || rx[2] != 0x01 || rx[3] != 0xfe || lrc(rx, n - 1) != rx[n - 1])
+		return -EBADMSG;
+	return 0;
+}
+
+/* B-CAS の初期化条件設定。応答の INF の末尾が SW 90 00 であること。seq は I ブロックの送信順序番号 */
+static int bcas_init_cond(struct em2874 *dev, unsigned int seq, unsigned int *resp_len)
+{
+	u8 req[10] = { 0x00, 0, 0x05, 0x90, 0x30, 0x00, 0x00, 0x00, 0 };
+	u8 rx[EM2874_CARD_BLOCK_MAX], n = sizeof(rx);
+	int ret;
+
+	req[1] = (u8)((seq & 1) << 6);
+	req[8] = lrc(req, 8);
+	ret = exchange(dev, req, 9, rx, &n);
+	if (ret)
+		return ret;
+	if (n < 6 || lrc(rx, n - 1) != rx[n - 1] || (size_t)rx[2] + 4 != n)
+		return -EBADMSG;
+	if (rx[n - 3] != 0x90 || rx[n - 2] != 0x00)
+		return -EIO;
+	*resp_len = n;
+	return 0;
+}
+
+/* ---- 周期 ---- */
+
+#define MAX_CHANNELS 64
+
+struct opts {
+	int channels[MAX_CHANNELS];
+	int n_channels;
+	int cycles;
+	double seconds;
+	const char *save;
+	int apdu;
+	int apdu_interval_ms;
+	bool no_card;
+};
+
+struct cycle_result {
+	int channel;
+	bool ok;
+	double lock_ms;
+	u8 lock_state;
+};
+
+static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, const struct opts *o,
+		     int index, struct cycle_result *res)
+{
+	struct ts_stat *s = calloc(1, sizeof(*s));
+	double t0 = now_msf();
+	int ret, rx_errors = 0, apdu_fail = 0;
+	char path[256];
+	bool ts_started = false;
+
+	memset(res, 0, sizeof(*res));
+	res->channel = o->channels[index % o->n_channels];
+	if (!s)
+		return -ENOMEM;
+	memset(s->last_cc, -1, sizeof(s->last_cc));
+	ret = em2874_init_bridge(dev);
+	if (ret) {
+		fprintf(stderr, "cycle %d: init_bridge failed (%d)\n", index, ret);
+		goto out;
+	}
+	if (!o->no_card) {
+		u8 atr[EM2874_CARD_BLOCK_MAX], n = sizeof(atr);
+		double t = now_msf();
+
+		ret = em2874_card_reset(dev);
+		if (ret) {
+			fprintf(stderr, "cycle %d: card_reset failed (%d)\n", index, ret);
+			goto out;
+		}
+		em2874_card_read(dev, atr, &n);
+		printf("cycle %d: ATR %u bytes in %.1f ms:", index, n, now_msf() - t);
+		for (unsigned int i = 0; i < n; i++)
+			printf(" %02x", atr[i]);
+		printf("\n");
+		ret = t1_ifs(dev);
+		if (ret) {
+			fprintf(stderr, "cycle %d: IFS failed (%d)\n", index, ret);
+			goto out;
+		}
+		if (o->apdu) {
+			double sum = 0, mx = 0, mn = 1e9;
+			unsigned int resp = 0;
+
+			for (int i = 0; i < o->apdu; i++) {
+				double a = now_msf(), d;
+
+				ret = bcas_init_cond(dev, (unsigned int)i, &resp);
+				d = now_msf() - a;
+				if (ret) {
+					apdu_fail++;
+					fprintf(stderr, "cycle %d: APDU %d failed (%d)\n", index, i, ret);
+					/* T=1 の再送は共通の smart_card.cpp の担当。ここでは、失敗を数えて、リセットからやり直す */
+					if (em2874_card_reset(dev) || t1_ifs(dev))
+						break;
+					continue;
+				}
+				sum += d;
+				if (d > mx)
+					mx = d;
+				if (d < mn)
+					mn = d;
+				if (o->apdu_interval_ms)
+					usleep((useconds_t)o->apdu_interval_ms * 1000);
+			}
+			printf("cycle %d: APDU x%d fail=%d resp_len=%u min=%.1f avg=%.1f max=%.1f ms\n", index,
+			       o->apdu, apdu_fail, resp, apdu_fail == o->apdu ? 0 : mn,
+			       o->apdu - apdu_fail ? sum / (o->apdu - apdu_fail) : 0, mx);
+		}
+	}
+	ret = fsusb2n_rx_identify(dev);
+	if (ret) {
+		fprintf(stderr, "cycle %d: identify failed (%d)\n", index, ret);
+		goto out;
+	}
+	ret = fsusb2n_rx_tune(dev, (unsigned int)res->channel);
+	if (ret) {
+		fprintf(stderr, "cycle %d: tune failed (%d)\n", index, ret);
+		goto out;
+	}
+	{
+		double t = now_msf();
+
+		ret = fsusb2n_rx_wait_lock(dev, LOCK_TIMEOUT_MS, &res->lock_state);
+		res->lock_ms = now_msf() - t;
+		if (ret) {
+			fprintf(stderr, "cycle %d: wait_lock failed (%d), state=%u\n", index, ret, res->lock_state);
+			goto out;
+		}
+	}
+	if (o->seconds > 0) {
+		if (o->save) {
+			snprintf(path, sizeof(path), "%s_%02d.ts", o->save, index);
+			s->save = fopen(path, "wb");
+		}
+		/* 観測した順序: 選局の後に 0x5f を書き、直後に SET_INTERFACE の alt 1 */
+		ret = em2874_ts_enable(dev, true);
+		if (ret)
+			goto out;
+		ts_started = true;
+		if (libusb_set_interface_alt_setting(c->h, TS_IFACE, TS_ALT_START) < 0) {
+			ret = -EIO;
+			goto out;
+		}
+		rx_errors = receive(lc, c->h, s, o->seconds);
+	}
+out:
+	/* 停止は、受信の成否にかかわらず、観測した順序で行う */
+	if (ts_started || dev->bridge_ready) {
+		int r1 = em2874_ts_enable(dev, false);
+		int r2 = c->claimed ? libusb_set_interface_alt_setting(c->h, TS_IFACE, TS_ALT_STOP) : 0;
+		int r3 = ret == 0 || dev->bridge_ready ? fsusb2n_rx_standby(dev) : 0;
+		int r4 = em2874_shutdown(dev);
+
+		if (r1 || r2 || r3 || r4)
+			fprintf(stderr, "cycle %d: stop errors ts_disable=%d alt0=%d standby=%d shutdown=%d\n",
+				index, r1, r2, r3, r4);
+		if (!ret)
+			ret = r1 ? r1 : r2 ? -EIO : r3 ? r3 : r4;
+	}
+	if (s->save) {
+		/* 取り消しで切れた最後の端数を、ファイルから除く (ts_check.py が、端数を同期喪失として数えるため) */
+		fflush(s->save);
+		if (ftruncate(fileno(s->save), ftell(s->save) - (long)s->leftover_len) < 0)
+			fprintf(stderr, "cycle %d: ftruncate failed\n", index);
+		fclose(s->save);
+	}
+	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%lu transfers=%lu sync_loss=%lu "
+	       "skipped=%lu tei=%lu cc=%lu max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
+	       index, res->channel, ret, res->lock_ms, res->lock_state, s->packets, s->bytes, s->transfers, s->sync_loss,
+	       s->sync_skipped, s->tei, s->cc_err, s->max_gap_ms, rx_errors, now_msf() - t0);
+	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 */
+	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err &&
+		  (o->seconds <= 0 || s->packets > 0);
+	free(s);
+	return ret;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+		{ "cycles", 1, 0, 'c' }, { "seconds", 1, 0, 's' }, { "save", 1, 0, 'S' },
+		{ "apdu", 1, 0, 'a' }, { "apdu-interval", 1, 0, 'i' }, { "no-card", 0, 0, 'n' }, { "channels", 1, 0, 'C' }, { 0, 0, 0, 0 },
+	};
+	struct opts o = { { FSUSB2N_CHANNEL_UHF27 }, 1, 1, 5.0, NULL, 0, 0, false };
+	struct ctx c = { 0 };
+	libusb_context *lc = NULL;
+	struct em2874 dev;
+	int opt, failed = 0, i;
+
+	while ((opt = getopt_long(argc, argv, "", longopts, NULL)) != -1) {
+		switch (opt) {
+		case 'c': o.cycles = atoi(optarg); break;
+		case 's': o.seconds = atof(optarg); break;
+		case 'S': o.save = optarg; break;
+		case 'a': o.apdu = atoi(optarg); break;
+		case 'i': o.apdu_interval_ms = atoi(optarg); break;
+		case 'n': o.no_card = true; break;
+		case 'C': {
+			char *rest = optarg;
+
+			o.n_channels = 0;
+			while (*rest && o.n_channels < MAX_CHANNELS) {
+				char *end;
+				long v = strtol(rest, &end, 10);
+
+				if (end == rest || v < FSUSB2N_CHANNEL_UHF_MIN || v > FSUSB2N_CHANNEL_UHF_MAX) {
+					fprintf(stderr, "invalid channel list\n");
+					return 2;
+				}
+				o.channels[o.n_channels++] = (int)v;
+				rest = *end == ',' ? end + 1 : end;
+			}
+			if (!o.n_channels || *rest) {
+				fprintf(stderr, "invalid channel list\n");
+				return 2;
+			}
+			break;
+		}
+		default: return 2;
+		}
+	}
+	if (libusb_init(&lc) < 0)
+		return 2;
+	c.h = libusb_open_device_with_vid_pid(lc, VID, PID);
+	if (!c.h) {
+		fprintf(stderr, "device %04x:%04x not found or not accessible\n", VID, PID);
+		return 2;
+	}
+	/* 制御転送だけの層は、インターフェースを持たなくても動く。TS の受信と SET_INTERFACE には要る。 */
+	if (o.seconds > 0 && libusb_claim_interface(c.h, TS_IFACE) < 0) {
+		fprintf(stderr, "claim_interface failed\n");
+		return 2;
+	}
+	c.claimed = o.seconds > 0;
+	em2874_init(&dev, &ops, &c, 0);
+	for (i = 0; i < o.cycles; i++) {
+		struct cycle_result r;
+
+		if (run_cycle(&dev, &c, lc, &o, i, &r) || !r.ok)
+			failed++;
+		/* 切断の後は、続けない */
+		if (!dev.available)
+			break;
+	}
+	printf("summary: cycles=%d failed=%d controls=%lu control_fails=%lu\n", i, failed, c.controls,
+	       c.control_fails);
+	if (o.seconds > 0)
+		libusb_release_interface(c.h, TS_IFACE);
+	libusb_close(c.h);
+	libusb_exit(lc);
+	return failed ? 1 : 0;
+}
