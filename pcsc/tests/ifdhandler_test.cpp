@@ -138,6 +138,27 @@ extern "C" int __wrap_close(int fd)
 	return __real_close(fd);
 }
 
+#ifndef PX4_IFD_FAKE_MODULE
+/*
+ * usb: 形式のデバイス名の解決は sysfs を読むため、試験では "usb:fake" だけを模擬のデバイスファイルへ解決する
+ * 実際の解決の試験 (ResolveCardDevice の直接呼び出し) は、そのまま本物へ渡す
+ */
+#define PX4_RESOLVE_SYMBOL _ZN3px417ResolveCardDeviceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_S7_S7_S7_
+#define PX4_CONCAT_(a, b) a##b
+#define PX4_CONCAT(a, b) PX4_CONCAT_(a, b)
+extern "C" int PX4_CONCAT(__real_, PX4_RESOLVE_SYMBOL)(const std::string &, std::string &, const std::string &,
+							const std::string &, const std::string &);
+extern "C" int PX4_CONCAT(__wrap_, PX4_RESOLVE_SYMBOL)(const std::string &name, std::string &path, const std::string &sysfs,
+							const std::string &devdir, const std::string &usbsys)
+{
+	if (name == "usb:fake") {
+		path = "/dev/px4card-test0";
+		return 0;
+	}
+	return PX4_CONCAT(__real_, PX4_RESOLVE_SYMBOL)(name, path, sysfs, devdir, usbsys);
+}
+#endif
+
 #ifdef PX4_IFD_FAKE_MODULE
 /*
  * pcscd の中で動く模擬モジュールへ、試験のクライアントが PX4_IFD_TEST_CONTROL のディレクトリのファイルで指示する
@@ -489,6 +510,15 @@ int main(int argc, char *argv[])
 	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
 		last_log.find("PX4_CARD_POWER_ON") == std::string::npos);
 	assert(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+	/* usb: 形式のデバイス名は登録待ちとして -ENODEV を再試行する。電源投入の後に切断された照会の失敗は、再試行せず操作名を保つ */
+	devices[0].max_block_error = ENODEV;
+	all_logs.clear();
+	char fake_name[] = "usb:fake";
+	const auto started_usb = std::chrono::steady_clock::now();
+	assert(IFDHCreateChannelByName(0, fake_name) == IFD_NO_SUCH_DEVICE && !devices[0].opened);
+	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
+		last_log.find("errno=" + std::to_string(ENODEV)) != std::string::npos);
+	assert(std::chrono::steady_clock::now() - started_usb < std::chrono::seconds(1));
 	devices[0].max_block_error = 0;
 	for (const unsigned int limit : {0U, 128U}) {
 		devices[0].max_block = limit;
