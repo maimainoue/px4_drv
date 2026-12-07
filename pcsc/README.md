@@ -178,6 +178,7 @@ pcscd を起動し直すと、ID の入った名前になります。
 | `PX4_CARD_READ` | `struct px4_card_frame` (入出力) | `length` に `data` の容量を渡し、実際の受信長とデータが返る |
 | `PX4_CARD_WRITE` | `struct px4_card_frame` (入力) | `data` の先頭から `length` バイトを1つの UART フレームとして送信する |
 | `PX4_CARD_SET_TIMEOUT` | `__u32` (入力) | 次のカード I/O の絶対期限までの残り時間を millisecond で設定する (対応機種のみ使用) |
+| `PX4_CARD_GET_MAX_BLOCK` | `__u32` (出力) | バックエンドが 1 回で受け取れる T=1 ブロックの最大長を byte で返す。IFD は IFSD をこれに収める。未対応のモジュールは `ENOTTY` を返し、IFD は従来の 255 を使う (FSUSB2N は 128) |
 
 `struct px4_card_frame` は `__u8 length` と `__u8 data[255]` だけの 256 バイトで、32bit と 64bit のどちらのユーザー空間でも同じ配置になり、パディングもありません。  
 `READ` と `WRITE` の `length` は1以上で、0 は `EINVAL` になります。  

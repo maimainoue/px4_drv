@@ -157,13 +157,16 @@ static int fsusb2n_card_power_off(void *context)
 static int fsusb2n_backend_card_set_timeout(void *context, u32 timeout_ms)
 {
 	struct fsusb2n_device *device = context;
+	/* 選局が bus_lock を保持している間の待ちも、操作の期限に含める。取得後に数え直すと、待った分だけ期限が延びる。 */
+	const u64 deadline_ms = fsusb2n_now_ms() + timeout_ms;
 	int ret = fsusb2n_bus_lock(device);
 
 	if (ret)
 		return ret;
-	device->card_deadline_ms = fsusb2n_now_ms() + timeout_ms;
+	device->card_deadline_ms = deadline_ms;
+	ret = fsusb2n_now_ms() >= deadline_ms ? -ETIMEDOUT : 0;
 	mutex_unlock(&device->bus_lock);
-	return 0;
+	return ret;
 }
 
 /* カードの有無を知るレジスターは未確認。内蔵のカードがあるものとして扱い、不在は、リセットの失敗 (-EIO) で現れる。 */
@@ -250,6 +253,12 @@ static int fsusb2n_backend_card_write(void *context, const struct px4_card_frame
 	return ret;
 }
 
+static int fsusb2n_backend_card_max_block(void *context, u32 *size)
+{
+	*size = EM2874_CARD_BLOCK_MAX;
+	return 0;
+}
+
 static const struct px4_card_operations fsusb2n_card_operations = {
 	.power_on = fsusb2n_card_power_on,
 	.power_off = fsusb2n_card_power_off,
@@ -260,6 +269,7 @@ static const struct px4_card_operations fsusb2n_card_operations = {
 	.rx_ready = fsusb2n_backend_card_rx_ready,
 	.read = fsusb2n_backend_card_read,
 	.write = fsusb2n_backend_card_write,
+	.max_block = fsusb2n_backend_card_max_block,
 };
 
 /* ---- TS の経路 ---- */

@@ -128,7 +128,8 @@ struct ts_stat {
 	unsigned long sync_loss, sync_skipped;
 	unsigned long tei, cc_err, transfers;
 	double first_ms, last_ms, max_gap_ms;
-	u8 leftover[PKT];
+	/* 未同期の間は、次の同期バイトを確かめるため、最大 2 パケット - 1 バイトを持ち越す */
+	u8 leftover[2 * PKT];
 	size_t leftover_len;
 	bool synced;
 	int last_cc[0x2000];
@@ -164,7 +165,7 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 /* 188 バイトの境界を保ち、同期を失ったら 0x47 を探し直す。前回の端数は、次の入力の前へ連結する。 */
 static void ts_feed(struct ts_stat *s, const u8 *data, size_t len)
 {
-	u8 buf[TS_URB_SIZE + PKT];
+	u8 buf[TS_URB_SIZE + 2 * PKT];
 	size_t n = 0, pos = 0;
 
 	memcpy(buf, s->leftover, s->leftover_len);

@@ -70,7 +70,15 @@ int LinuxCardDevice::Request(unsigned long command, void *argument, bool log_uns
 
 int LinuxCardDevice::OpenCard()
 {
-	return Request(PX4_CARD_POWER_ON, nullptr);
+	const int ret = Request(PX4_CARD_POWER_ON, nullptr);
+	if (ret)
+		return ret;
+	/* 上限を持つ機種 (FSUSB2N など) は、IFSD をその値に収める。古いモジュールは ENOTTY を返すため、従来の 255 のままにする */
+	__u32 value = 0;
+	max_block_ = 255;
+	if (Request(PX4_CARD_GET_MAX_BLOCK, &value, false) == 0 && value >= 1 && value < 255)
+		max_block_ = static_cast<std::uint8_t>(value);
+	return 0;
 }
 
 void LinuxCardDevice::CloseCard()

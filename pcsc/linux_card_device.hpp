@@ -21,10 +21,13 @@ public:
 	int ReadCardData(std::uint8_t *buf, std::uint8_t &len) override;
 	int WriteCardData(const std::uint8_t *buf, std::uint8_t len) override;
 	int SetCardIoTimeout(std::uint32_t timeout_ms) override;
+	std::uint8_t MaxCardBlockSize() const noexcept override { return max_block_; }
 
 private:
 	int Request(unsigned long command, void *argument, bool log_unsupported = true);
 	int fd_ = -1;
+	/* OpenCard() が PX4_CARD_GET_MAX_BLOCK で取得する。未対応のモジュールでは、従来の 255 */
+	std::uint8_t max_block_ = 255;
 };
 
 /* 同じ機種を複数台つないだときに VID と PID だけでは区別できないため、sysfs で USB のバス番号とデバイス番号まで照合する */
