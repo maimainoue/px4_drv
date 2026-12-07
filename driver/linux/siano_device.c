@@ -24,9 +24,6 @@
 #define SIANO_INIT_TIMEOUT_MS 30000U
 #define SIANO_USB_BUFFER_SIZE 0x2000U
 #define SIANO_USB_URB_NUM 10U
-/* ISDB-T の UHF 13ch の中心周波数 473.143 MHz から 62ch の 767.143 MHz までを含む範囲。 */
-#define SIANO_UHF_MIN_KHZ 470000U
-#define SIANO_UHF_MAX_KHZ 770000U
 #define SIANO_TS_SYNC_COUNT 4U
 #define SIANO_TS_SYNC_SIZE (188U * SIANO_TS_SYNC_COUNT)
 
@@ -662,13 +659,6 @@ static int siano_chrdev_tune(struct ptx_chrdev *chrdev,
 	frequency_hz = (u64)params->freq * 1000U;
 	if (!frequency_hz || frequency_hz > 0xffffffffU)
 		return -ERANGE;
-	/*
-	 * RIO は UHF (13ch〜62ch) だけを受信できる。VHF や CATV 帯 (約 111 MHz 以上 470 MHz 未満)
-	 * へ TUNE_REQ を送ると復調がロックしないだけでなく、次の転送から RIO が応答しなくなる
-	 * (実機で再現)。応答しなくなる前に、送信せず帯域外として断る。
-	 */
-	if (params->freq < SIANO_UHF_MIN_KHZ || params->freq > SIANO_UHF_MAX_KHZ)
-		return -EINVAL;
 
 	mutex_lock(&device->operation_lock);
 	ret = siano_ensure_protocol(device);
