@@ -102,6 +102,12 @@ private:
 	bool bus_initialized_ = false;
 	bool streaming_ = false;
 	bool tuned_ = false;
+	/*
+	 * 周波数を書き込んだが、ロックを確認していない。選局の失敗をクライアントへ返した後は、SetCapture(true) からも TS を流さない
+	 * (後からロックした別の周波数の TS が、現在のチャンネルとして届く)。tuned_ は、機器へ周波数が書かれていることを表し、
+	 * 終了時の待機 (standby) の判定にも使うため、別の状態として持つ。
+	 */
+	bool tune_unconfirmed_ = false;
 	bool receiver_open_ = false;
 	bool buffer_started_ = false;
 	/* クライアントが Open した受信機を、まだ Close していない。機材の抜去で receiver_open_ を落とした後も、Close が戻るまで受信機を破棄しない。 */
