@@ -55,28 +55,30 @@ static int siano_send(struct siano_device *device, const u8 *message,
 	int timeout;
 	int ret;
 	unsigned long remaining;
-	u8 *bounce;
+	void *tx_buf;
 
 	if (!atomic_read(&device->available))
 		return -ENODEV;
 	if (length > INT_MAX || length < SIANO_SMS_HEADER_SIZE)
 		return -EINVAL;
 
+	/*
+	 * 呼び出し元の message はスタック上にある。usb_bulk_msg() は DMA 対象に
+	 * スタックを使えない (VMAP_STACK 環境では転送が行われず警告が出る) ため、
+	 * kmalloc した領域へ複製して送る。
+	 */
+	tx_buf = kmemdup(message, length, GFP_KERNEL);
+	if (!tx_buf)
+		return -ENOMEM;
+
 	remaining = deadline - jiffies;
-	if (time_after_eq(jiffies, deadline))
+	if (time_after_eq(jiffies, deadline)) {
+		kfree(tx_buf);
 		return -ETIMEDOUT;
+	}
 	timeout = min_t(unsigned long,
 			max_t(unsigned long, 1, jiffies_to_msecs(remaining)),
 			SIANO_COMMAND_TIMEOUT_MS);
-
-	/*
-	 * 呼び出し元はスタック上の配列でメッセージを組むことがある。bulk 転送のバッファは DMA の対象で、
-	 * スタックの領域を渡すと usb_hcd_map_urb_for_dma が -EAGAIN で拒否する (VMAP_STACK のカーネル)。
-	 * ヒープへ複写してから送る。
-	 */
-	bounce = kmemdup(message, length, GFP_KERNEL);
-	if (!bounce)
-		return -ENOMEM;
 
 	mutex_lock(&device->control_lock);
 	if (!atomic_read(&device->available)) {
@@ -88,10 +90,10 @@ static int siano_send(struct siano_device *device, const u8 *message,
 		goto exit;
 	}
 	device->bus.usb.ctrl_timeout = timeout;
-	ret = itedtv_bus_ctrl_tx(&device->bus, bounce, (int)length);
+	ret = itedtv_bus_ctrl_tx(&device->bus, tx_buf, (int)length);
 exit:
 	mutex_unlock(&device->control_lock);
-	kfree(bounce);
+	kfree(tx_buf);
 	return ret;
 }
 
@@ -212,6 +214,12 @@ static int siano_stream_handler(void *context, void *buffer, u32 length)
 	}
 
 	if (event.kind == SIANO_EVENT_TS) {
+		/*
+		 * demod lock や SignalDetected 通知だけでは受信開始を確認できない。
+		 * 選局中は capture が無効でも、選局後に BDA_DATA が届いたことを記録する。
+		 */
+		if (event.payload_length && !READ_ONCE(device->first_data_received))
+			WRITE_ONCE(device->first_data_received, true);
 		if (!READ_ONCE(device->capture_enabled) || !stream->chrdev)
 			return 0;
 
@@ -277,9 +285,10 @@ static int siano_stream_handler(void *context, void *buffer, u32 length)
 			device->stats_valid = true;
 		}
 	} else if (event.kind == SIANO_EVENT_SIGNAL_DETECTED) {
-		device->locked = true;
+		/* 信号検出通知は復調ロックの確認ではない。統計応答で判定する。 */
 	} else if (event.kind == SIANO_EVENT_NO_SIGNAL) {
 		device->locked = false;
+		device->stats_valid = false;
 	}
 	spin_unlock_irqrestore(&device->state_lock, flags);
 
@@ -489,6 +498,15 @@ static int siano_ensure_streaming(struct siano_device *device)
 	spin_lock_irq(&device->stream.lock);
 	device->stream.remain_len = 0;
 	spin_unlock_irq(&device->stream.lock);
+	/*
+	 * 転送を止めたあとの RIO は、bulk エンドポイントのデータトグルが食い違い、次の
+	 * 転送が全て -EPROTO になって応答しなくなることがある (ロックしない選局の失敗の
+	 * 直後に再現)。転送が飛んでいない今のうちに clear halt してから再開する。
+	 */
+	usb_clear_halt(device->bus.usb.dev,
+		       usb_rcvbulkpipe(device->bus.usb.dev, device->in_endpoint));
+	usb_clear_halt(device->bus.usb.dev,
+		       usb_sndbulkpipe(device->bus.usb.dev, 0x02));
 	ret = itedtv_bus_start_streaming(&device->bus,
 					 siano_stream_handler, device);
 	if (!ret)
@@ -496,20 +514,74 @@ static int siano_ensure_streaming(struct siano_device *device)
 	return ret;
 }
 
+/*
+ * 応答が途絶えた RIO の USB 通信を回復する。
+ *
+ * 範囲外の周波数への選局などで RIO が応答しなくなると、以後は全ての bulk IN 転送が
+ * -EPROTO で終わり、USB の再列挙まで戻らなかった。bulk IN/OUT のエンドポイントを
+ * clear halt (データトグルの初期化) すると、再列挙なしで GET_VERSION に応答する
+ * ことを実機 (PX-Q1UD) で確認している。転送が飛んでいる間は clear halt できないため、
+ * ストリームを止めてから行い、プロトコル状態を作り直させる。
+ * 呼び出し側は operation_lock を保持すること。
+ */
+static int siano_recover_endpoints(struct siano_device *device)
+{
+	struct usb_device *usb_dev = device->bus.usb.dev;
+	unsigned long flags;
+	int ret_in, ret_out;
+
+	if (!atomic_read(&device->available))
+		return -ENODEV;
+
+	if (device->streaming) {
+		itedtv_bus_stop_streaming(&device->bus);
+		device->streaming = false;
+	}
+	ret_in = usb_clear_halt(usb_dev,
+				usb_rcvbulkpipe(usb_dev, device->in_endpoint));
+	ret_out = usb_clear_halt(usb_dev, usb_sndbulkpipe(usb_dev, 0x02));
+	dev_warn(device->dev,
+		 "Siano: recovering endpoints after no response (clear halt in: %d, out: %d)\n",
+		 ret_in, ret_out);
+	if (ret_in || ret_out)
+		return ret_in ? ret_in : ret_out;
+
+	/* 再試行では応答の有無から確かめ直すため、中断した選局と前回の初期化結果は引き継がない。 */
+	spin_lock_irqsave(&device->state_lock, flags);
+	device->protocol_failed = false;
+	device->protocol_initialized = false;
+	device->pid_filter_configured = false;
+	device->locked = false;
+	device->stats_valid = false;
+	device->expected_response = 0;
+	spin_unlock_irqrestore(&device->state_lock, flags);
+	return 0;
+}
+
 static int siano_ensure_protocol(struct siano_device *device)
 {
 	int ret;
 	unsigned long flags;
 	bool initialized, failed;
+	bool recovered = false;
 
+retry:
 	spin_lock_irqsave(&device->state_lock, flags);
 	initialized = device->protocol_initialized;
 	failed = device->protocol_failed;
 	spin_unlock_irqrestore(&device->state_lock, flags);
 	if (!atomic_read(&device->available))
 		return -ENODEV;
-	if (failed)
-		return -EIO;
+	if (failed) {
+		/* 一度失敗した状態を黙って再利用せず、回復を試みてから再初期化する。 */
+		if (recovered)
+			return -EIO;
+		ret = siano_recover_endpoints(device);
+		if (ret)
+			return ret;
+		recovered = true;
+		goto retry;
+	}
 	ret = siano_ensure_streaming(device);
 	if (ret || initialized)
 		return ret;
@@ -518,6 +590,12 @@ static int siano_ensure_protocol(struct siano_device *device)
 		if (device->streaming) {
 			itedtv_bus_stop_streaming(&device->bus);
 			device->streaming = false;
+		}
+		/* 初期化で応答がなかった場合は、同じ呼び出しの中で 1 回だけ回復を試みる。 */
+		if (ret == -ETIMEDOUT && !recovered) {
+			recovered = true;
+			if (!siano_recover_endpoints(device))
+				goto retry;
 		}
 		return ret;
 	}
@@ -595,6 +673,7 @@ static int siano_chrdev_tune(struct ptx_chrdev *chrdev,
 	spin_lock_irqsave(&device->state_lock, flags);
 	device->locked = false;
 	device->stats_valid = false;
+	WRITE_ONCE(device->first_data_received, false);
 	spin_unlock_irqrestore(&device->state_lock, flags);
 
 	deadline = jiffies + msecs_to_jiffies(3000);
@@ -615,6 +694,7 @@ static int siano_chrdev_tune(struct ptx_chrdev *chrdev,
 		device->locked = false;
 		device->stats_valid = false;
 		device->next_stats_request = 0;
+		WRITE_ONCE(device->first_data_received, false);
 		spin_unlock_irqrestore(&device->state_lock, flags);
 
 		if (!device->pid_filter_configured) {
@@ -674,6 +754,13 @@ static int siano_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 			spin_unlock_irqrestore(&device->state_lock, flags);
 		}
 	}
+	/* demod lock 後も、選局後の最初の BDA_DATA が届くまでは成功にしない。 */
+	if (!ret && !READ_ONCE(device->first_data_received)) {
+		dev_dbg_ratelimited(device->dev,
+			"Siano: check_lock demod_locked=%d first_data=0 cnr=%d valid=%d\n",
+			*locked, device->cnr_db, device->stats_valid);
+		*locked = false;
+	}
 
 	exit:
 	mutex_unlock(&device->operation_lock);
@@ -709,6 +796,89 @@ static int siano_chrdev_set_capture(struct ptx_chrdev *chrdev, bool status)
 	return ret;
 }
 
+/*
+ * PTX_GET_CNR は PX4 系の CNDAT 生値を返す契約で、recisdb などは
+ * C/N = f(10 * log10(5505024 / raw)) (f は 4 次式) で dB へ戻す。
+ * Siano は dB 値を直接返すため、その換算式の逆関数を整数 dB ごとに
+ * 展開した表から生値を返す。2 dB 以下は表の下端へ丸める。
+ */
+static const u32 siano_cnr_raw_table[] = {
+	9778431, 9778431, 9778431, 5735415, 3903295, 2811329, 2089200,
+	1583680, 1216799, 943867, 737185, 578602, 455722, 359803, 284517,
+	225192, 178318, 141219, 111834, 88556, 70125, 55546, 44027, 34937,
+	27774, 22134, 17696, 14205, 11455, 9287, 7573, 6214, 5132, 4267,
+	3571, 3009, 2552, 2178, 1870, 1615, 1403,
+};
+
+/* 統計の再要求は TS への影響を避けるため、定常状態では 5 秒以上あける。 */
+#define SIANO_CNR_REFRESH_MS 5000U
+
+static int siano_chrdev_read_cnr_raw(struct ptx_chrdev *chrdev, u32 *value)
+{
+	struct siano_device *device = chrdev->priv;
+	unsigned long flags;
+	unsigned long next;
+	u16 firmware_version;
+	bool valid;
+	s32 cnr_db;
+	int ret = 0;
+
+	if (!value)
+		return -EINVAL;
+	*value = 0;
+
+	mutex_lock(&device->operation_lock);
+	if (!atomic_read(&device->available)) {
+		ret = -ENODEV;
+		goto exit;
+	}
+	if (!device->streaming) {
+		ret = -EAGAIN;
+		goto exit;
+	}
+
+	spin_lock_irqsave(&device->state_lock, flags);
+	next = device->next_stats_request;
+	firmware_version = device->firmware_version;
+	spin_unlock_irqrestore(&device->state_lock, flags);
+
+	if (time_after_eq(jiffies, next)) {
+		u8 message[SIANO_SMS_HEADER_SIZE];
+		u16 request = firmware_version >= 0x0800
+			? SIANO_MSG_GET_STATISTICS_EX_REQ
+			: SIANO_MSG_GET_STATISTICS_REQ;
+
+		siano_pack_header(message, request, SIANO_DVBT_BDA_CONTROL_MSG_ID,
+				  SIANO_HIF_TASK, sizeof(message));
+		ret = siano_send(device, message, sizeof(message),
+				 jiffies + msecs_to_jiffies(SIANO_COMMAND_TIMEOUT_MS));
+		if (ret)
+			goto exit;
+		spin_lock_irqsave(&device->state_lock, flags);
+		device->next_stats_request = jiffies +
+			msecs_to_jiffies(SIANO_CNR_REFRESH_MS);
+		spin_unlock_irqrestore(&device->state_lock, flags);
+	}
+
+	spin_lock_irqsave(&device->state_lock, flags);
+	valid = device->stats_valid;
+	cnr_db = device->cnr_db;
+	spin_unlock_irqrestore(&device->state_lock, flags);
+	if (!valid) {
+		ret = -EAGAIN;
+		goto exit;
+	}
+
+	if (cnr_db < 0)
+		cnr_db = 0;
+	if (cnr_db >= (s32)ARRAY_SIZE(siano_cnr_raw_table))
+		cnr_db = ARRAY_SIZE(siano_cnr_raw_table) - 1;
+	*value = siano_cnr_raw_table[cnr_db];
+exit:
+	mutex_unlock(&device->operation_lock);
+	return ret;
+}
+
 static struct ptx_chrdev_operations siano_chrdev_ops = {
 	.init = siano_chrdev_init,
 	.term = siano_chrdev_term,
@@ -721,7 +891,7 @@ static struct ptx_chrdev_operations siano_chrdev_ops = {
 	.set_capture = siano_chrdev_set_capture,
 	.read_signal_strength = NULL,
 	.read_cnr = NULL,
-	.read_cnr_raw = NULL,
+	.read_cnr_raw = siano_chrdev_read_cnr_raw,
 };
 
 static int siano_find_endpoints(struct siano_device *device,
@@ -774,6 +944,14 @@ int siano_device_init(struct siano_device *device, struct device *dev,
 	ret = siano_find_endpoints(device, intf);
 	if (ret)
 		return ret;
+
+	/*
+	 * 直前に別のドライバー (標準の smsusb など) が使った RIO は、bulk エンドポイントの
+	 * データトグルが食い違い、最初の GET_VERSION に応答しないことがある。
+	 * 転送を始める前に clear halt しておく。失敗しても、最初の通信で回復を試みる。
+	 */
+	usb_clear_halt(usb_dev, usb_rcvbulkpipe(usb_dev, device->in_endpoint));
+	usb_clear_halt(usb_dev, usb_sndbulkpipe(usb_dev, 0x02));
 
 	get_device(dev);
 	kref_init(&device->kref);

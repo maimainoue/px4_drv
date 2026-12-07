@@ -33,7 +33,8 @@ Linux のカーネルドライバは、チューナーごとに chardev を作�
 |---|---|
 | PX-W3U4 / PX-W3PE4 / PX-W3PE5 | `/dev/px4video0` 〜 `3` (S, S, T, T の順) |
 | PX-Q3U4 / PX-Q3PE4 / PX-Q3PE5 | `/dev/px4video0` 〜 `7` (S, S, T, T が 2 組) |
-| PX-S1UD V2.0 / PX-Q1UD | `/dev/px4video0` |
+| PX-S1UD V2.0 | `/dev/sianovideo0` |
+| PX-Q1UD | `/dev/sianovideo0` 〜 `3` (USB function ごとに 1 つ) |
 | MyGica T230A / T230C | `/dev/px4video0` |
 | PX-MLT5PE / DTV02A-5TS-P | `/dev/pxmlt5video0` 〜 `4` |
 | PX-MLT8PE | `/dev/pxmlt8video0` 〜 `7` |
