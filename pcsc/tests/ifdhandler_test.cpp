@@ -43,6 +43,11 @@ struct Device {
 	unsigned int detects = 0;
 	/* 種類を問わない ioctl の呼び出し回数 (切断のときに検出し直さないことの確認に使う) */
 	unsigned int ioctls = 0;
+	/* PX4_CARD_GET_MAX_BLOCK の応答。0 は、この ioctl を知らないモジュール (ENOTTY)。max_block_error は、失敗させる errno */
+	unsigned int max_block = 0;
+	int max_block_error = 0;
+	/* 最後に受けた T=1 の IFS 要求の INF (IFSD) */
+	unsigned int last_ifsd = 0;
 	int power_error = ETIMEDOUT;
 	unsigned int power_failures = 0;
 	/* 制御転送のタイムアウトのように、失敗を返すまでにかかる時間 */
@@ -188,6 +193,13 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 		device->deadline_armed = true;
 		device->deadline_sets++;
 		return 0;
+	case PX4_CARD_GET_MAX_BLOCK:
+		if (device->max_block_error)
+			return Failure(device->max_block_error);
+		if (!device->max_block)
+			return Failure(ENOTTY);
+		value = device->max_block;
+		return 0;
 	case PX4_CARD_POWER_ON:
 		if (device->power_failures) {
 			device->power_failures--;
@@ -241,6 +253,8 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 	case PX4_CARD_WRITE:
 		assert(frame.length);
 		device->writes++;
+		if (frame.data[1] == 0xc1)
+			device->last_ifsd = frame.data[3];
 		if (device->error) {
 			const int error = device->error;
 			device->error = 0;
@@ -464,6 +478,24 @@ int main(int argc, char *argv[])
 	assert(IFDHCloseChannel(0) == IFD_NO_SUCH_DEVICE);
 	assert(IFDHCloseChannel(0x10000) == IFD_SUCCESS && !devices[1].opened && !devices[1].powered);
 	devices[0].available = true;
+	devices[0].present = true;
+	devices[0].detect_failures = 0;
+	/* PX4_CARD_GET_MAX_BLOCK: ENOTTY は従来の IFSD、それ以外の失敗は OpenCard() の失敗、値は IFSD の上限になる */
+	devices[0].max_block_error = EIO;
+	assert(IFDHCreateChannelByName(0, path0) == IFD_COMMUNICATION_ERROR && !devices[0].opened);
+	devices[0].max_block_error = 0;
+	for (const unsigned int limit : {0U, 128U}) {
+		devices[0].max_block = limit;
+		devices[0].last_ifsd = 0;
+		assert(IFDHCreateChannelByName(0, path0) == IFD_SUCCESS);
+		length = sizeof(buffer);
+		assert(IFDHPowerICC(0, IFD_POWER_UP, buffer, &length) == IFD_SUCCESS);
+		assert(IFDHSetProtocolParameters(0, SCARD_PROTOCOL_T1, 0, 0, 0, 0) == IFD_SUCCESS);
+		/* 上限 128 は、ヘッダー 3 バイトと EDC 1 バイトを除いた 124。上限のない機種は従来の 251 */
+		assert(devices[0].last_ifsd == (limit ? 124U : 251U));
+		assert(IFDHCloseChannel(0) == IFD_SUCCESS && !devices[0].opened);
+	}
+	devices[0].max_block = 0;
 	devices[0].old_module = true;
 	all_logs.clear();
 	assert(IFDHCreateChannelByName(0, path0) == IFD_COMMUNICATION_ERROR && !devices[0].opened);

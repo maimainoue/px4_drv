@@ -73,11 +73,20 @@ int LinuxCardDevice::OpenCard()
 	const int ret = Request(PX4_CARD_POWER_ON, nullptr);
 	if (ret)
 		return ret;
-	/* 上限を持つ機種 (FSUSB2N など) は、IFSD をその値に収める。古いモジュールは ENOTTY を返すため、従来の 255 のままにする */
+	/*
+	 * 上限を持つ機種 (FSUSB2N など) は、IFSD をその値に収める。この ioctl を知らない古いモジュール (ENOTTY) だけ、従来の 255 を使う。
+	 * 切断などの失敗を 255 へ戻すと、OpenCard() が成功し、128 バイトを超える応答で後から -EMSGSIZE になる。
+	 */
 	__u32 value = 0;
 	max_block_ = 255;
-	if (Request(PX4_CARD_GET_MAX_BLOCK, &value, false) == 0 && value >= 1 && value < 255)
-		max_block_ = static_cast<std::uint8_t>(value);
+	const int max_ret = Request(PX4_CARD_GET_MAX_BLOCK, &value, false);
+	if (max_ret == -ENOTTY)
+		return 0;
+	if (max_ret)
+		return max_ret;
+	if (value < 1 || value > 255)
+		return -EPROTO;
+	max_block_ = static_cast<std::uint8_t>(value);
 	return 0;
 }
 
