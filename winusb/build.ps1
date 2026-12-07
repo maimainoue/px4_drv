@@ -172,6 +172,16 @@ foreach ($build_platform in $build_platforms) {
         throw "DT-H11/U2 core test failed. platform: $build_platform"
     }
 
+    # DT-H71/U2 core (SMT_LJ101 kit, mock device; the expected sequences come from a usbmon capture).
+    msbuild tests/dth71_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "DT-H71/U2 core test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/dth71_core_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "DT-H71/U2 core test failed. platform: $build_platform"
+    }
+
     # DT-H11/U2 crypto (mock device).
     msbuild tests/dth11_crypto_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
@@ -294,6 +304,8 @@ New-Item -ItemType Directory dist/BonDriver_UT100B_32bit
 New-Item -ItemType Directory dist/BonDriver_UT100B_64bit
 New-Item -ItemType Directory dist/BonDriver_DTH11_32bit
 New-Item -ItemType Directory dist/BonDriver_DTH11_64bit
+New-Item -ItemType Directory dist/BonDriver_DTH71_32bit
+New-Item -ItemType Directory dist/BonDriver_DTH71_64bit
 New-Item -ItemType Directory dist/BonDriver_DT295_32bit
 New-Item -ItemType Directory dist/BonDriver_DT295_64bit
 New-Item -ItemType Directory dist/BonDriver_TBS5530_32bit
@@ -536,6 +548,18 @@ Copy-Item pkg/BonDriver_PX4/BonDriver_DTH11-T.ChSet.txt dist/BonDriver_DTH11_64b
 Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_DTH11_64bit/BonDriver_DTH11.dll
 Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_DTH11_64bit/DriverHost_PX4.exe
 Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DTH11_64bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_DTH71.ini dist/BonDriver_DTH71_32bit/BonDriver_DTH71.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_DTH71-T.ChSet.txt dist/BonDriver_DTH71_32bit/BonDriver_DTH71-T.ChSet.txt
+Copy-Item build/x86/Release-static/BonDriver_PX4.dll dist/BonDriver_DTH71_32bit/BonDriver_DTH71.dll
+Copy-Item build/x86/Release-static/DriverHost_PX4.exe dist/BonDriver_DTH71_32bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DTH71_32bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_DTH71.ini dist/BonDriver_DTH71_64bit/BonDriver_DTH71.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_DTH71-T.ChSet.txt dist/BonDriver_DTH71_64bit/BonDriver_DTH71-T.ChSet.txt
+Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_DTH71_64bit/BonDriver_DTH71.dll
+Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_DTH71_64bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DTH71_64bit/DriverHost_PX4.ini
 
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295.ini dist/BonDriver_DT295_32bit/BonDriver_DT295.ini
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295-T.ChSet.txt dist/BonDriver_DT295_32bit/BonDriver_DT295-T.ChSet.txt
