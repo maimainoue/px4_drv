@@ -47,6 +47,10 @@ Ubuntu / Debian 環境では Debian パッケージを使用してインスト�
 > $ sudo apt install -y ../px4-drv-dkms_0.7.1_all.deb
 > ```
 > 上記コマンドで、生成した px4_drv の Debian パッケージをインストールできます。
+>  
+> `./build_deb.sh` が呼ぶ `dkms mkdeb` は、Debian 13 の dkms 3.2.2 には存在せず、その環境では Debian パッケージを生成できません。  
+> `dkms mkdeb` がある環境 (Ubuntu 22.04 の dkms 2.8.7 で確認) で生成してください。生成したパッケージは、Debian 13 の dkms 3.2.2 へインストールできることを確認しています。  
+> そのほかのディストリビューションや dkms の版での動作は未確認です (経緯: [#36](https://github.com/maimainoue/px4_drv/issues/36))。
 
 #### DKMS を使用してインストールする
 
