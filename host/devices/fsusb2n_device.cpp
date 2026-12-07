@@ -372,6 +372,11 @@ void Fsusb2nDevice::SetAvailability(bool available)
 		/* 進行中の操作を回収してから、共通層の状態 (GPIO の記録、カードの受信バッファ) を捨てる。 */
 		std::lock_guard<std::mutex> lock(bus_mutex_);
 		em2874_set_available(&em2874_dev_, false);
+		/*
+		 * OpenCard() は bus_mutex_ の中で available_ を確かめた後に card_open_ を真にする。上の無効化の後でこのロックを待つ間に
+		 * OpenCard() が先に取っていると、真が残り、切断の後も DetectCard() がカードありを返す。ロックを得てから、改めて落とす。
+		 */
+		card_open_ = false;
 	}
 	if (failed_buffer)
 		failed_buffer->NotifyStreamFailure();
@@ -573,9 +578,11 @@ int Fsusb2nDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 {
 	if (!card_open_)
 		return -ENODEV;
+	/* 選局が bus_mutex_ を保持している間の待ちも、操作の期限に含める (取得後に数え直すと、待った分だけ期限が延びる) */
+	const std::uint64_t deadline_ms = NowCallback(nullptr) + timeout_ms;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
-	card_deadline_ms_ = NowCallback(nullptr) + timeout_ms;
-	return 0;
+	card_deadline_ms_ = deadline_ms;
+	return NowCallback(nullptr) >= deadline_ms ? -ETIMEDOUT : 0;
 }
 
 /* ---- 受信機 ---- */
@@ -606,6 +613,14 @@ void Fsusb2nDevice::Receiver::Close()
 {
 	SetCapture(false);
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	/*
+	 * 次のクライアントが、前のセッションのチャンネルの TS を受け取らないようにする。tuned_ を残すと、OpenTuner() が
+	 * 初回の選局より前に呼ぶ SetCapture(true) で、前のチャンネルの受信が再開する。未読の TS も捨てる。
+	 */
+	parent_.tuned_ = false;
+	parent_.lock_seen_ = false;
+	if (parent_.buffer_)
+		parent_.buffer_->Purge();
 	parent_.receiver_open_ = false;
 	parent_.client_open_ = false;
 	parent_.close_cond_.notify_all();
@@ -637,9 +652,10 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;
-	parent_.tuned_ = false;
-	parent_.lock_seen_ = false;
 	if (!ret) {
+		/* 周波数を書き換える直前に、前のチャンネルの状態を無効にする (書き換え前の失敗では、前のチャンネルの設定が残る) */
+		parent_.tuned_ = false;
+		parent_.lock_seen_ = false;
 		/* 選局の列は、待ちを含めて約 1.4 秒。この間、カードの操作は bus_mutex_ を待つ。 */
 		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
 		em2874_set_deadline(&parent_.em2874_dev_, ~static_cast<u64>(0));
@@ -648,7 +664,10 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 			parent_.tuned_ = true;
 	}
 	if (resume) {
-		if (parent_.defer_restart_) {
+		if (ret && parent_.tuned_) {
+			/* 周波数を書き換える前に失敗した。前のチャンネルのまま設定が残っているため、その受信を戻す。 */
+			parent_.StartUsbStream();
+		} else if (parent_.defer_restart_) {
 			/* TuneOverride が、ロックを確認してから再開する */
 			parent_.restart_pending_ = true;
 		} else {
@@ -752,12 +771,14 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	}
 	if (!ret && !locked)
 		ret = -ETIMEDOUT;
-	/* 選局で止めた受信を再開する。ロックしなかったときも、受信中だった状態 (SetCapture) は保つ。 */
+	/*
+	 * 選局で止めた受信は、ロックを確認できたときだけ再開する。ロックしなかった周波数の TS は、選局の失敗をクライアントへ返した後に
+	 * 流さない (後からロックした別の周波数の TS が、現在のチャンネルとして届く)。受信中だった状態 (SetCapture) は保つ。
+	 */
 	if (parent_.restart_pending_) {
 		parent_.restart_pending_ = false;
-		const int restart_ret = parent_.StartUsbStream();
 		if (!ret)
-			ret = restart_ret;
+			ret = parent_.StartUsbStream();
 	} else if (!ret && locked && parent_.buffer_started_ && !parent_.streaming_) {
 		/* 選局の前に SetCapture(true) が済んでいた場合 (TS は、選局の完了から流す) */
 		ret = parent_.StartUsbStream();
