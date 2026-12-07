@@ -394,45 +394,65 @@ int main()
 		}
 	}
 	/*
-	 * BUFFALO DT-H11/U2 (0411:01da): 地上波 1 受信機 (カードリーダーは持たない)。WinUSB の INF が同じ
+	 * BUFFALO DT-H11/U2 (0411:01da) と DT-H71/U2 (0411:01ff、地上波側だけ): 地上波 1 受信機 (カードリーダーは
+	 * 持たない)。どちらも Type=DTH11 で、機器情報のキット名から手順を選ぶ。WinUSB の INF が同じ
 	 * DeviceInterfaceGUID とハードウェア ID を持つこと。
 	 */
 	{
-		std::ifstream dth11_inf(root + "/winusb/pkg/inf/BUFFALO-DT-H11U2.inf", std::ios::binary);
-		const std::string dth11_inf_text((std::istreambuf_iterator<char>(dth11_inf)), std::istreambuf_iterator<char>());
-		for (const auto &[os_name, devices] : {
-			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
-			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
-			unsigned count = 0;
-			for (const auto &d : *devices) {
-				if (d.type != "DTH11")
-					continue;
-				count++;
-				if (d.systems != std::set<std::string>{"ISDB-T"}) {
-					std::fprintf(stderr, "%s DTH11 must expose one ISDB-T receiver\n", os_name);
-					ok = false;
-				}
-				if (d.vid != 0x0411 || d.pid != 0x01da) {
-					std::fprintf(stderr, "%s DTH11 has %04x:%04x, expected 0411:01da\n", os_name, d.vid, d.pid);
-					ok = false;
-				}
-				if (d.interface_guid.empty()) {
-					std::fprintf(stderr, "%s DTH11 lacks DeviceInterfaceGUID\n", os_name);
-					ok = false;
-				}
-				if (std::string(os_name) == "WinUSB" && dth11_inf_text.find(d.interface_guid) == std::string::npos) {
-					std::fprintf(stderr, "BUFFALO-DT-H11U2.inf lacks the DeviceInterfaceGUID %s\n", d.interface_guid.c_str());
-					ok = false;
-				}
-			}
-			if (count != 1) {
-				std::fprintf(stderr, "%s INI must define DTH11 exactly once\n", os_name);
+		struct DthModel {
+			unsigned pid;
+			const char *inf_name;
+			const char *hardware_id;
+		};
+		const DthModel dth_models[] = {
+			{0x01da, "BUFFALO-DT-H11U2.inf", "USB\\VID_0411&PID_01DA"},
+			{0x01ff, "BUFFALO-DT-H71U2.inf", "USB\\VID_0411&PID_01FF"},
+		};
+		std::map<unsigned, std::string> dth_inf_text;
+		for (const auto &model : dth_models) {
+			std::ifstream dth_inf(root + "/winusb/pkg/inf/" + model.inf_name, std::ios::binary);
+			dth_inf_text[model.pid].assign((std::istreambuf_iterator<char>(dth_inf)), std::istreambuf_iterator<char>());
+			if (dth_inf_text[model.pid].find(model.hardware_id) == std::string::npos) {
+				std::fprintf(stderr, "%s lacks the hardware ID\n", model.inf_name);
 				ok = false;
 			}
 		}
-		if (dth11_inf_text.find("USB\\VID_0411&PID_01DA") == std::string::npos) {
-			std::fprintf(stderr, "BUFFALO-DT-H11U2.inf lacks the hardware ID\n");
-			ok = false;
+		for (const auto &[os_name, devices] : {
+			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+			std::map<unsigned, unsigned> count;
+			for (const auto &d : *devices) {
+				if (d.type != "DTH11")
+					continue;
+				const DthModel *model = nullptr;
+				for (const auto &m : dth_models)
+					if (d.vid == 0x0411 && d.pid == m.pid)
+						model = &m;
+				if (!model) {
+					std::fprintf(stderr, "%s DTH11 has %04x:%04x, expected 0411:01da or 0411:01ff\n", os_name, d.vid, d.pid);
+					ok = false;
+					continue;
+				}
+				count[model->pid]++;
+				if (d.systems != std::set<std::string>{"ISDB-T"}) {
+					std::fprintf(stderr, "%s DTH11 %04x must expose one ISDB-T receiver\n", os_name, d.pid);
+					ok = false;
+				}
+				if (d.interface_guid.empty()) {
+					std::fprintf(stderr, "%s DTH11 %04x lacks DeviceInterfaceGUID\n", os_name, d.pid);
+					ok = false;
+				}
+				if (std::string(os_name) == "WinUSB" && dth_inf_text[model->pid].find(d.interface_guid) == std::string::npos) {
+					std::fprintf(stderr, "%s lacks the DeviceInterfaceGUID %s\n", model->inf_name, d.interface_guid.c_str());
+					ok = false;
+				}
+			}
+			for (const auto &model : dth_models) {
+				if (count[model.pid] != 1) {
+					std::fprintf(stderr, "%s INI must define DTH11 %04x exactly once\n", os_name, model.pid);
+					ok = false;
+				}
+			}
 		}
 		if (px4::ParseDeviceType(L"DTH11") == px4::DeviceType::UNKNOWN) {
 			std::fprintf(stderr, "device factory does not know Type=DTH11\n");
@@ -570,8 +590,9 @@ int main()
 		 * カーネルモジュールは、firmware を送った後の warm (GV-MVP/HZ2W の 04bb:0526) だけを扱う。
 		 */
 		{0x1738, 0x5211},
-		/* DT-H11/U2 は device モードのリンク暗号 (CEPM) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応。 */
+		/* DT-H11/U2 と DT-H71/U2 は device モードのリンク暗号 (CEPM) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応。 */
 		{0x0411, 0x01da},
+		{0x0411, 0x01ff},
 	};
 	const auto linux_ids = LoadLinuxIds(root);
 	if (linux_ids.empty()) {
