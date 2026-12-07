@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "fsusb2n_device.hpp"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <thread>
+
+#if defined(__APPLE__) || defined(PX4_USERLAND)
+#include <libusb.h>
+#endif
+#if defined(_WIN32) || defined(_WIN64)
+#include <windows.h>
+#endif
+
+#include "msg.h"
+#include "util.hpp"
+
+namespace px4 {
+namespace {
+	constexpr unsigned int kControlTimeoutMs = 1000;
+	constexpr unsigned int kStreamEndpoint = 0x84;
+	/* 1 回の転送の長さ (32 KiB)。受信の確認ツール (tools/fsusb2n_rx_check.c) で測った暫定の値 */
+	constexpr unsigned int kStreamBufferSize = 32768;
+	/* TS のインターフェースと、開始、停止の代替設定 (観測) */
+	constexpr int kTsAltStart = 1;
+	constexpr int kTsAltStop = 0;
+	constexpr std::uint32_t kUsbVendor = EM2874_USB_VENDOR;
+	constexpr std::uint32_t kUsbProduct = EM2874_USB_PRODUCT_KTV1;
+}
+
+class Fsusb2nDevice::Receiver final : public ReceiverBase {
+public:
+	explicit Receiver(Fsusb2nDevice &parent) : ReceiverBase(0), parent_(parent) {}
+	~Receiver() override;
+	int Open() override;
+	void Close() override;
+	int CheckLock(bool &locked) override;
+	int SetLnbVoltage(std::int32_t voltage) override;
+	int SetCapture(bool capture) override;
+	int ReadStat(command::StatType type, std::int32_t &value) override;
+
+protected:
+	bool TuneOverride(std::uint32_t timeout, bool &result) override;
+	int PrepareTune() override;
+	int SetFrequency() override;
+	int SetStreamId() override;
+
+private:
+	Fsusb2nDevice &parent_;
+	unsigned int channel_ = 0;
+};
+
+Fsusb2nDevice::Fsusb2nDevice(const std::wstring &path, const DeviceDefinition &definition,
+			     std::uintptr_t index, ReceiverManager &receiver_manager)
+	: DeviceBase(path, definition, index, receiver_manager)
+{
+	if (definition.receivers.size() != 1 || definition.receivers[0].index != 0 ||
+	    definition.receivers[0].systems != SystemType::ISDB_T)
+		throw DeviceError("FSUSB2N requires exactly one ISDB-T receiver.");
+	const auto vendor = static_cast<unsigned long>(
+		std::wcstoul(definition.configs.Get(L"VendorId", L"0").c_str(), nullptr, 0));
+	const auto product = static_cast<unsigned long>(
+		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
+	if (vendor != kUsbVendor || product != kUsbProduct)
+		throw DeviceError("FSUSB2N: unexpected USB ID in the device definition.");
+}
+
+Fsusb2nDevice::~Fsusb2nDevice()
+{
+	Term();
+}
+
+int Fsusb2nDevice::ControlCallback(void *context, u8 request_type, u8 request,
+				   u16 value, u16 index, void *buffer, u16 length, u32 timeout_ms)
+{
+	return static_cast<Fsusb2nDevice *>(context)->Control(request_type, request, value, index, buffer,
+							       length, timeout_ms);
+}
+
+void Fsusb2nDevice::SleepCallback(void *, u32 milliseconds)
+{
+	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
+u64 Fsusb2nDevice::NowCallback(void *)
+{
+	return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void Fsusb2nDevice::LogCallback(void *context, int level, const char *format, ...)
+{
+	auto *device = static_cast<Fsusb2nDevice *>(context);
+	char text[256];
+	va_list args;
+	va_start(args, format);
+	std::vsnprintf(text, sizeof(text), format, args);
+	va_end(args);
+	if (level <= EM2874_LOG_ERR)
+		msg_err("FSUSB2N %s: %s\n", device->dev_.device_name, text);
+	else if (level == EM2874_LOG_INFO)
+		msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "FSUSB2N %s: %s\n", device->dev_.device_name, text);
+	else
+		msg_log_at(PX4_LOG_DEBUG, PX4_LOG_CAT_DEVICE, "FSUSB2N %s: %s\n", device->dev_.device_name, text);
+}
+
+int Fsusb2nDevice::Control(u8 request_type, u8 request, u16 value, u16 index, void *buffer, u16 length,
+			   unsigned int timeout)
+{
+	if (!available_)
+		return -ENODEV;
+	if (length && !buffer)
+		return -EINVAL;
+	if (!timeout)
+		timeout = kControlTimeoutMs;
+#if defined(__APPLE__) || defined(PX4_USERLAND)
+	const int ret = libusb_control_transfer(usb_dev_.handle, request_type, request,
+		value, index, static_cast<unsigned char *>(buffer), length, timeout);
+	if (ret < 0) {
+		if (ret == LIBUSB_ERROR_TIMEOUT)
+			return -ETIMEDOUT;
+		if (ret == LIBUSB_ERROR_NO_DEVICE)
+			return -ENODEV;
+		if (ret == LIBUSB_ERROR_PIPE)
+			return -EPIPE;
+		return -EIO;
+	}
+	return ret;
+#else
+	if (!control_event_ || !ResetEvent(control_event_))
+		return -EIO;
+	WINUSB_SETUP_PACKET setup = {};
+	setup.RequestType = request_type;
+	setup.Request = request;
+	setup.Value = value;
+	setup.Index = index;
+	setup.Length = length;
+	ULONG transferred = 0;
+	OVERLAPPED overlapped = {};
+	overlapped.hEvent = control_event_;
+	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup, static_cast<PUCHAR>(buffer),
+				    length, &transferred, &overlapped)) {
+		DWORD error = GetLastError();
+		if (error == ERROR_IO_PENDING) {
+			const DWORD wait = WaitForSingleObject(overlapped.hEvent, timeout);
+			if (wait == WAIT_TIMEOUT) {
+				/* 転送を取り消し、完了するまで OVERLAPPED を保持する。 */
+				if (!CancelIoEx(usb_dev_.dev, &overlapped) && GetLastError() != ERROR_NOT_FOUND)
+					msg_warn("FSUSB2N: USB 制御転送の timeout 後、キャンセル完了を待っています\n");
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -ETIMEDOUT;
+			}
+			if (wait != WAIT_OBJECT_0) {
+				CancelIoEx(usb_dev_.dev, &overlapped);
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -EIO;
+			}
+			if (!GetOverlappedResult(usb_dev_.dev, &overlapped, &transferred, FALSE))
+				error = GetLastError();
+			else
+				error = ERROR_SUCCESS;
+		}
+		if (error == ERROR_SUCCESS)
+			return static_cast<int>(transferred);
+		if (error == ERROR_SEM_TIMEOUT)
+			return -ETIMEDOUT;
+		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE ||
+		    error == ERROR_FILE_NOT_FOUND || error == ERROR_INVALID_HANDLE)
+			return -ENODEV;
+		if (error == ERROR_OPERATION_ABORTED)
+			return -ECANCELED;
+		return -EIO;
+	}
+	return static_cast<int>(transferred);
+#endif
+}
+
+/* TS のインターフェース (0) の代替設定を切り替える。SET_INTERFACE は、OS が持つ代替設定の記録と合わせるため、OS の API で行う。 */
+int Fsusb2nDevice::SetAltSetting(int alt)
+{
+	if (!available_)
+		return -ENODEV;
+#if defined(__APPLE__) || defined(PX4_USERLAND)
+	const int ret = libusb_set_interface_alt_setting(usb_dev_.handle, 0, alt);
+	if (ret < 0)
+		return ret == LIBUSB_ERROR_NO_DEVICE ? -ENODEV : -EIO;
+	return 0;
+#else
+	if (!WinUsb_SetCurrentAlternateSetting(usb_dev_.winusb, static_cast<UCHAR>(alt))) {
+		const DWORD error = GetLastError();
+		return (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE) ? -ENODEV : -EIO;
+	}
+	return 0;
+#endif
+}
+
+int Fsusb2nDevice::NoteResult(int ret)
+{
+	if (ret == -ENODEV) {
+		available_ = false;
+		card_open_ = false;
+	}
+	return ret;
+}
+
+int Fsusb2nDevice::Init()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (initialized_)
+		return -EALREADY;
+#if defined(_WIN32) || defined(_WIN64)
+	if (!control_event_) {
+		control_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (!control_event_)
+			return -EIO;
+	}
+#endif
+	const auto &config = device_def_.configs;
+	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
+	max_urbs_ = util::wtoui(config.Get(L"Fsusb2nMaxUrbs", L"8"));
+	lock_settle_ms_ = util::wtoui(config.Get(L"Fsusb2nLockSettleMs", L"300"));
+	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
+	    !max_urbs_ || max_urbs_ > 64)
+		return -EINVAL;
+	receiver_packets_ = packets;
+
+	static const struct em2874_ops ops = {
+		&Fsusb2nDevice::ControlCallback,
+		&Fsusb2nDevice::NowCallback,
+		&Fsusb2nDevice::SleepCallback,
+		&Fsusb2nDevice::LogCallback,
+	};
+	em2874_init(&em2874_dev_, &ops, this, 0);
+
+	int ret;
+	{
+		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+		ret = em2874_init_bridge(&em2874_dev_);
+		if (ret) {
+			msg_err("FSUSB2N bridge setup failed: %d\n", ret);
+			return ret;
+		}
+		bridge_open_ = true;
+		/*
+		 * 観測した順序では、カードのリセット (GPIO を 7e にする手順を含む) が、チューナーの識別より前にある。
+		 * カードを使わなくても省略できるかは未確認 (--no-card では識別が -ENXIO で失敗した) のため、
+		 * カードの失敗 (抜去など) は、受信を妨げず、記録だけにする。
+		 */
+		const int card_ret = em2874_card_reset(&em2874_dev_);
+		if (card_ret)
+			msg_warn("FSUSB2N %s: card reset at start failed: %d\n", dev_.device_name, card_ret);
+		else
+			em2874_dev_.card.rx_len = em2874_dev_.card.rx_pos = 0;
+		ret = fsusb2n_rx_identify(&em2874_dev_);
+		if (ret) {
+			msg_err("FSUSB2N identify failed: %d\n", ret);
+			em2874_shutdown(&em2874_dev_);
+			bridge_open_ = false;
+			return ret;
+		}
+	}
+
+	if (t230c_ts_sync_init(&sync_, sync_buffer_, sizeof(sync_buffer_)))
+		return -EINVAL;
+	stream_bus_.dev = &dev_;
+	stream_bus_.type = ITEDTV_BUS_USB;
+	stream_bus_.usb.dev = &usb_dev_;
+	stream_bus_.usb.ctrl_timeout = kControlTimeoutMs;
+	stream_bus_.usb.streaming.endpoint = kStreamEndpoint;
+	stream_bus_.usb.streaming.urb_buffer_size = kStreamBufferSize;
+	stream_bus_.usb.streaming.urb_num = max_urbs_;
+	stream_bus_.usb.streaming.fail_on_error = true;
+	ret = itedtv_bus_init(&stream_bus_);
+	if (ret)
+		return ret;
+	bus_initialized_ = true;
+
+	try {
+		receiver_.reset(new Receiver(*this));
+		buffer_ = receiver_->GetStreamBuffer();
+	} catch (const std::bad_alloc &) {
+		return -ENOMEM;
+	}
+	if (!buffer_->Alloc(static_cast<std::size_t>(receiver_packets_) * 188U))
+		return -ENOMEM;
+	const auto &definition = device_def_.receivers.front();
+	command::ReceiverInfo info = {};
+	wcscpy_s(info.device_name, device_def_.name.c_str());
+	info.device_guid = device_def_.guid;
+	wcscpy_s(info.receiver_name, definition.name.c_str());
+	info.receiver_guid = definition.guid;
+	info.systems = definition.systems;
+	info.index = definition.index;
+	if (!receiver_manager_.Register(info, receiver_.get()))
+		return -EEXIST;
+	initialized_ = true;
+	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
+		   "FSUSB2N ready: host_index=%s\n", dev_.device_name);
+	return 0;
+}
+
+void Fsusb2nDevice::Term()
+{
+	if (initialized_.exchange(false) && receiver_)
+		receiver_manager_.Unregister(receiver_.get());
+	std::shared_ptr<ReceiverBase::StreamBuffer> failed_buffer;
+	std::unique_ptr<Receiver> receiver;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		StopUsbStream();
+		if (buffer_started_ && buffer_)
+			buffer_->Stop();
+		buffer_started_ = false;
+		receiver_open_ = false;
+		card_open_ = false;
+		failed_buffer = buffer_;
+	}
+	if (failed_buffer)
+		failed_buffer->NotifyStreamFailure();
+	/* 機器が残っている間に、観測した順序で閉じる (停止の要求は、成否にかかわらず停止済みとして扱う)。 */
+	if (bridge_open_) {
+		std::lock_guard<std::mutex> lock(bus_mutex_);
+		if (available_) {
+			if (tuned_)
+				fsusb2n_rx_standby(&em2874_dev_);
+			em2874_shutdown(&em2874_dev_);
+		}
+		bridge_open_ = false;
+		tuned_ = false;
+	}
+	available_ = false;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (bus_initialized_) {
+			itedtv_bus_term(&stream_bus_);
+			bus_initialized_ = false;
+		}
+#if defined(_WIN32) || defined(_WIN64)
+		if (control_event_) {
+			CloseHandle(control_event_);
+			control_event_ = nullptr;
+		}
+#endif
+		/* 受信機の破棄は、クライアントの Close() を待つため、機材のロックを解いてから行う。 */
+		receiver = std::move(receiver_);
+		buffer_.reset();
+	}
+	{
+		std::lock_guard<std::mutex> lock(bus_mutex_);
+		em2874_set_available(&em2874_dev_, false);
+	}
+	receiver.reset();
+}
+
+void Fsusb2nDevice::SetAvailability(bool available)
+{
+	std::shared_ptr<ReceiverBase::StreamBuffer> failed_buffer;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		available_ = available;
+		if (!available) {
+			card_open_ = false;
+			failed_buffer = buffer_;
+		}
+	}
+	if (!available) {
+		/* 進行中の操作を回収してから、共通層の状態 (GPIO の記録、カードの受信バッファ) を捨てる。 */
+		std::lock_guard<std::mutex> lock(bus_mutex_);
+		em2874_set_available(&em2874_dev_, false);
+	}
+	if (failed_buffer)
+		failed_buffer->NotifyStreamFailure();
+}
+
+ReceiverBase *Fsusb2nDevice::GetReceiver(int id) const
+{
+	if (id != 0)
+		throw std::out_of_range("receiver id out of range");
+	return receiver_.get();
+}
+
+/* 選局の後に、TS を有効にし (0x5f)、代替設定 1 にして、転送を出す。この順序は観測による。 */
+int Fsusb2nDevice::StartUsbStream()
+{
+	if (!available_ || !bus_initialized_ || !tuned_)
+		return -ENODEV;
+	if (streaming_)
+		return stream_failed_ ? -EIO : 0;
+	stream_failed_ = false;
+	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
+	if (lock_seen_) {
+		const auto until = lock_time_ + std::chrono::milliseconds(lock_settle_ms_);
+		const auto now = std::chrono::steady_clock::now();
+		if (now < until)
+			std::this_thread::sleep_for(until - now);
+	}
+	/* 前のチャンネルの端数を、次へ引き継がない */
+	t230c_ts_sync_reset(&sync_);
+	int ret;
+	{
+		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+		em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
+		ret = NoteResult(em2874_ts_enable(&em2874_dev_, true));
+	}
+	if (ret)
+		return ret;
+	ret = SetAltSetting(kTsAltStart);
+	if (!ret)
+		ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
+	if (ret) {
+		SetAltSetting(kTsAltStop);
+		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+		em2874_ts_enable(&em2874_dev_, false);
+		return ret;
+	}
+	streaming_ = true;
+	return 0;
+}
+
+/* 読み出しを止め、機器の TS も止める。 */
+int Fsusb2nDevice::StopUsbStream()
+{
+	int ret = 0;
+	if (bus_initialized_ && streaming_)
+		ret = itedtv_bus_stop_streaming(&stream_bus_);
+	const bool was_streaming = streaming_;
+	streaming_ = false;
+	if (was_streaming && available_) {
+		{
+			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+			em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
+			const int step = NoteResult(em2874_ts_enable(&em2874_dev_, false));
+			if (!ret)
+				ret = step;
+		}
+		const int alt = SetAltSetting(kTsAltStop);
+		if (!ret)
+			ret = alt;
+	}
+	return ret;
+}
+
+void Fsusb2nDevice::EmitPacket(void *context, const t230c_ts_u8 *packet)
+{
+	auto &device = *static_cast<Fsusb2nDevice *>(context);
+	std::size_t length = T230C_TS_PACKET_SIZE;
+	if (!device.buffer_->Write(packet, length)) {
+		device.stream_failed_ = true;
+		device.buffer_->NotifyStreamFailure();
+	}
+}
+
+int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
+{
+	auto &device = *static_cast<Fsusb2nDevice *>(context);
+	if (!data || !size) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EIO;
+	}
+	if (size > kStreamBufferSize) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EOVERFLOW;
+	}
+	if (!device.buffer_ || !device.available_)
+		return -ENODEV;
+	/* 1 回の転送は、188 バイトの境界と一致するとは限らない。端数は同期層が次の転送へ持ち越す。 */
+	t230c_ts_sync_push(&device.sync_, static_cast<const t230c_ts_u8 *>(data), size, EmitPacket, &device);
+	if (device.stream_failed_)
+		return -ENOBUFS;
+	device.buffer_->NotifyWrite();
+	return 0;
+}
+
+/* ---- 内蔵カード (T=1 のブロックを、解釈せずに共通層へ受け渡す) ---- */
+
+int Fsusb2nDevice::OpenCard()
+{
+	if (!available_ || !initialized_)
+		return -ENODEV;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	if (!available_)
+		return -ENODEV;
+	bool expected = false;
+	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
+}
+
+void Fsusb2nDevice::CloseCard()
+{
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	if (!card_open_)
+		return;
+	/* 共通層には、カードだけの電源断がない (終了の手順がチューナーと共有する GPIO を使う)。受信バッファだけを捨てる。 */
+	em2874_dev_.card = {};
+	card_deadline_ms_ = 0;
+	card_open_ = false;
+}
+
+/* カードの有無を知るレジスターは未確認。内蔵のカードがあるものとして扱い、不在は、リセットの失敗 (-EIO) で現れる。 */
+int Fsusb2nDevice::DetectCard(bool &detected)
+{
+	if (!card_open_)
+		return -ENODEV;
+	detected = true;
+	return 0;
+}
+
+int Fsusb2nDevice::ResetCard()
+{
+	if (!card_open_)
+		return -ENODEV;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	em2874_set_deadline(&em2874_dev_, card_deadline_ms_ ? card_deadline_ms_ : ~static_cast<u64>(0));
+	const int ret = NoteResult(em2874_card_reset(&em2874_dev_));
+	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
+	if (ret)
+		msg_warn("FSUSB2N %s: ResetCard failed: %d\n", dev_.device_name, ret);
+	return ret;
+}
+
+/* 通信の速度は、機器が扱う (観測した IFS と APDU は、速度の指定なしで往復した)。要求は受け付けるだけ。 */
+int Fsusb2nDevice::SetCardBaudrate(std::uint32_t baudrate)
+{
+	if (!card_open_)
+		return -ENODEV;
+	if (baudrate != 9600 && baudrate != 19200 && baudrate != 38400)
+		return -EINVAL;
+	return 0;
+}
+
+int Fsusb2nDevice::IsCardDataReady(bool &ready)
+{
+	if (!card_open_)
+		return -ENODEV;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	return em2874_card_rx_ready(&em2874_dev_, &ready);
+}
+
+int Fsusb2nDevice::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
+{
+	if (!card_open_)
+		return -ENODEV;
+	if (!buf)
+		return -EINVAL;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	return em2874_card_read(&em2874_dev_, buf, &len);
+}
+
+int Fsusb2nDevice::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
+{
+	if (!card_open_)
+		return -ENODEV;
+	if (!buf)
+		return -EINVAL;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	em2874_set_deadline(&em2874_dev_, card_deadline_ms_ ? card_deadline_ms_ : ~static_cast<u64>(0));
+	const int ret = NoteResult(em2874_card_write(&em2874_dev_, buf, len));
+	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
+	if (ret)
+		msg_warn("FSUSB2N %s: WriteCardData failed: %d\n", dev_.device_name, ret);
+	return ret;
+}
+
+int Fsusb2nDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
+{
+	if (!card_open_)
+		return -ENODEV;
+	std::lock_guard<std::mutex> lock(bus_mutex_);
+	card_deadline_ms_ = NowCallback(nullptr) + timeout_ms;
+	return 0;
+}
+
+/* ---- 受信機 ---- */
+
+/*
+ * クライアントの接続は、機材の抜去の後にも、受信機の Close() を呼ぶ。Close() が戻るまで受信機を破棄しないと、
+ * 破棄済みのオブジェクトの仮想関数を呼ぶ。他の機種の受信機と同じ契約。
+ */
+Fsusb2nDevice::Receiver::~Receiver()
+{
+	std::unique_lock<std::recursive_mutex> lock(parent_.mutex_);
+	parent_.close_cond_.wait(lock, [this] { return !parent_.client_open_; });
+}
+
+int Fsusb2nDevice::Receiver::Open()
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.bridge_open_)
+		return -ENODEV;
+	if (parent_.receiver_open_)
+		return -EALREADY;
+	parent_.receiver_open_ = true;
+	parent_.client_open_ = true;
+	return 0;
+}
+
+void Fsusb2nDevice::Receiver::Close()
+{
+	SetCapture(false);
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	parent_.receiver_open_ = false;
+	parent_.client_open_ = false;
+	parent_.close_cond_.notify_all();
+}
+
+int Fsusb2nDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
+{
+	return voltage == 0 ? 0 : -ENOSYS;
+}
+
+int Fsusb2nDevice::Receiver::PrepareTune()
+{
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (params_.system != SystemType::ISDB_T)
+		return -ENOSYS;
+	if (params_.bandwidth && params_.bandwidth != 6)
+		return -EINVAL;
+	/* 周波数から UHF のチャンネルを求める。中心から外れた周波数、UHF の外 (VHF、CATV) は選局しない。 */
+	return fsusb2n_tuner_channel_from_khz(params_.freq, &channel_);
+}
+
+int Fsusb2nDevice::Receiver::SetFrequency()
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	const bool resume = parent_.streaming_;
+	int ret = 0;
+	if (resume)
+		ret = parent_.StopUsbStream();
+	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
+		ret = -EIO;
+	parent_.tuned_ = false;
+	parent_.lock_seen_ = false;
+	if (!ret) {
+		/* 選局の列は、待ちを含めて約 1.4 秒。この間、カードの操作は bus_mutex_ を待つ。 */
+		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
+		em2874_set_deadline(&parent_.em2874_dev_, ~static_cast<u64>(0));
+		ret = parent_.NoteResult(fsusb2n_rx_tune(&parent_.em2874_dev_, channel_));
+		if (!ret)
+			parent_.tuned_ = true;
+	}
+	if (resume) {
+		if (parent_.defer_restart_) {
+			/* TuneOverride が、ロックを確認してから再開する */
+			parent_.restart_pending_ = true;
+		} else {
+			const int restart_ret = parent_.StartUsbStream();
+			if (!ret)
+				ret = restart_ret;
+		}
+	}
+	return ret;
+}
+
+int Fsusb2nDevice::Receiver::CheckLock(bool &locked)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	locked = false;
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (!parent_.tuned_)
+		return 0;
+	std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
+	em2874_set_deadline(&parent_.em2874_dev_, ~static_cast<u64>(0));
+	u8 state = 0;
+	const int ret = parent_.NoteResult(fsusb2n_rx_read_state(&parent_.em2874_dev_, &state));
+	if (!ret)
+		locked = state >= FSUSB2N_DEMOD_STATE_LOCKED;
+	if (!ret && locked && !parent_.lock_seen_) {
+		parent_.lock_seen_ = true;
+		parent_.lock_time_ = std::chrono::steady_clock::now();
+	}
+	return ret;
+}
+
+int Fsusb2nDevice::Receiver::SetCapture(bool capture)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	if (capture == parent_.buffer_started_) {
+		/* 受信中の選局で USB の受信の再開に失敗すると、buffer_started_ は真のまま、streaming_ は偽になる。 */
+		if (capture && !parent_.streaming_ && parent_.tuned_)
+			return parent_.StartUsbStream();
+		return 0;
+	}
+	if (capture) {
+		parent_.buffer_->Start();
+		parent_.buffer_started_ = true;
+		/* 選局の前の開始は、TS を流さない。選局の完了 (TuneOverride) が、受信を始める。 */
+		if (!parent_.tuned_)
+			return 0;
+		const int ret = parent_.StartUsbStream();
+		if (ret) {
+			parent_.buffer_started_ = false;
+			parent_.buffer_->Stop();
+		}
+		return ret;
+	}
+	const int ret = parent_.StopUsbStream();
+	parent_.buffer_started_ = false;
+	parent_.buffer_->Stop();
+	return ret;
+}
+
+/* 信号品質を読むレジスターは、観測した録画中の読み出し (0x45〜0x47) の意味が未確認のため、対応しない。 */
+int Fsusb2nDevice::Receiver::ReadStat(command::StatType, std::int32_t &)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	if (!parent_.available_ || !parent_.receiver_open_)
+		return -ENODEV;
+	return -ENOSYS;
+}
+
+int Fsusb2nDevice::Receiver::SetStreamId()
+{
+	return -ENOSYS;
+}
+
+bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
+{
+	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	result = false;
+	const auto start = std::chrono::steady_clock::now();
+	parent_.deadline_ = start + std::chrono::milliseconds(timeout);
+	const std::uint64_t tune_start_ms = msg_now_ms();
+	int ret = PrepareTune();
+	parent_.defer_restart_ = true;
+	parent_.restart_pending_ = false;
+	if (!ret)
+		ret = SetFrequency();
+	parent_.defer_restart_ = false;
+	const std::uint64_t freq_done_ms = msg_now_ms();
+	bool locked = false;
+	while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
+		ret = CheckLock(locked);
+		if (ret || locked)
+			break;
+		const auto remaining = parent_.deadline_ - std::chrono::steady_clock::now();
+		if (remaining > std::chrono::steady_clock::duration::zero())
+			std::this_thread::sleep_for((std::min)(remaining,
+				std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+					std::chrono::milliseconds(20))));
+	}
+	if (!ret && !locked)
+		ret = -ETIMEDOUT;
+	/* 選局で止めた受信を再開する。ロックしなかったときも、受信中だった状態 (SetCapture) は保つ。 */
+	if (parent_.restart_pending_) {
+		parent_.restart_pending_ = false;
+		const int restart_ret = parent_.StartUsbStream();
+		if (!ret)
+			ret = restart_ret;
+	} else if (!ret && locked && parent_.buffer_started_ && !parent_.streaming_) {
+		/* 選局の前に SetCapture(true) が済んでいた場合 (TS は、選局の完了から流す) */
+		ret = parent_.StartUsbStream();
+	}
+	result = !ret && locked;
+	if (result) {
+		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
+					   msg_now_ms() - tune_start_ms,
+					   params_.system, params_.freq);
+	} else {
+		stream_buf_->CancelTuneTiming();
+		msg_log_at(ret == -ECANCELED ? PX4_LOG_DEBUG : PX4_LOG_WARN,
+			   PX4_LOG_CAT_TS,
+			   "FSUSB2N tune failed: freq_khz=%u locked=%u result=%d\n",
+			   params_.freq, locked ? 1U : 0U, ret);
+	}
+	parent_.deadline_ = (std::chrono::steady_clock::time_point::max)();
+	return true;
+}
+
+} // namespace px4
