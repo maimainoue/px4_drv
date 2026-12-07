@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * dth11_core.c - BUFFALO DT-H11/U2 (EVA01 ブリッジ + PN2031 + MxL135RF) の共通層
+ * dth11_core.c - BUFFALO DT-H11/U2 (EVA01 ブリッジ + PN2031 + MxL135RF) と
+ *                DT-H71/U2 のチューナー #0 (EVA01 ブリッジ + TC90517 系 + MxL13xRF) の共通層
  *
  * 手順は i4M1k0SU/DTH10-series-driver (MIT License、Copyright (c) i4M1k0SU) の
- * crates/dth10-core/src/{device,pn2031,mxl13xrf,tlv}.rs による。
+ * crates/dth10-core/src/{device,pn2031,mxl13xrf,tlv,tc90517,lj101,tuner_bus}.rs による。
  */
 
 #include "dth11_core.h"
@@ -42,6 +43,24 @@
 
 #define INFO_FLAG_TUNER_DIRECT_I2C 0x08
 #define INFO_FLAG_SKIP_INIT_CONFIG 0x20
+
+/* DT-H71/U2 (SMT_LJ101 のキットで、地上波側のハードウェア版) */
+#define LJ101_HW_ISDB_T 0x102
+#define LJ101_DEMOD_ADDR 0x18
+/* TC90517 の I2C 中継のレジスタ。この後にチューナーの 8 ビットアドレスを書くと、残りがチューナーへ渡る */
+#define LJ101_REPEATER_REG 0xfe
+/* TC90517 系 (SMT_LJ101) の復調器のレジスタ */
+#define LJ101_REG_SYNC_STATE 0xb0 /* 下位 4 ビットが TS の同期状態 */
+#define LJ101_REG_ERR_FLAGS 0x80 /* 0x28 が立っている間は未ロック */
+#define LJ101_ERR_UNLOCKED 0x28
+#define LJ101_REG_CNDAT 0x8b /* C/N の生値。24 ビット、上位から */
+#define LJ101_REG_IFAGC 0x23 /* ビット 0 が IF-AGC の保持。選局中だけ立てる */
+#define LJ101_REG_STANDBY 0x1c
+#define LJ101_REG_POWER 0x03
+/* 選局の後、TS の出力を始める前に待つ時間 */
+#define LJ101_POST_TUNE_MS 20
+/* C/N の上限 (0.001 dB)。新しい純正ドライバーが報告する最大値 */
+#define LJ101_CNR_MAX_MDB 35000
 
 /* 選局の前処理で復調器へ 1 回の書き込みで送る 3 組のレジスタ値 (0x71 ← 00、0x39 ← 01、0x44 ← 00) */
 static const u8 dth11_tune_raw[6] = { 0x71, 0x00, 0x39, 0x01, 0x44, 0x00 };
@@ -207,6 +226,16 @@ static int dth11_reg_read(struct dth11_bridge *br, u8 addr, u8 reg, u8 *val)
 	if (r)
 		return r;
 	return dth11_in_exact(br, VAL_I2C_REG | addr, reg, val, 1);
+}
+
+/* 連続したレジスタを読む (TC90517 系の C/N は 3 バイト) */
+static int dth11_reg_read_n(struct dth11_bridge *br, u8 addr, u8 reg, u8 *buf, u16 len)
+{
+	int r = dth11_batch_flush(br);
+
+	if (r)
+		return r;
+	return dth11_in_exact(br, VAL_I2C_REG | addr, reg, buf, len);
 }
 
 static int dth11_raw_write(struct dth11_bridge *br, u8 addr, const u8 *data, u16 len)
@@ -378,15 +407,33 @@ int dth11_parse_info(const u8 *blob, size_t len, struct dth11_info *info)
 	if (n < 0)
 		return n;
 
-	/* この層が扱うのは PN2031 + MxL135RF のキットだけ。他のキットを同じ手順で動かさない */
-	if (!(info->present & DTH11_PRESENT_KIT_NAME) || strcmp(info->kit_name, "PN2031_MxL135RF"))
+	/*
+	 * この層が扱うのは PN2031 + MxL135RF (DT-H11/U2) と SMT_LJ101 hw 0x102 (DT-H71/U2 の地上波側) の
+	 * キットだけ。他のキット (SMT_LJ101 hw 0x402 の ISDB-S 側を含む) を同じ手順で動かさない
+	 */
+	if (!(info->present & DTH11_PRESENT_KIT_NAME))
 		return -ENODEV;
-	if (!info->demod_addr)
+	if (!strcmp(info->kit_name, "PN2031_MxL135RF")) {
+		info->kit = DTH11_KIT_PN2031;
+	} else if (!strncmp(info->kit_name, "SMT_LJ101", 9) && (info->present & DTH11_PRESENT_HW_VERSION) &&
+		   info->hw_version == LJ101_HW_ISDB_T) {
+		info->kit = DTH11_KIT_LJ101;
+	} else {
+		return -ENODEV;
+	}
+	if (info->kit == DTH11_KIT_LJ101) {
+		/* 設定ブロックは復調器の I2C アドレス 0x18 で固定 (TLV に無いときも 0x18) */
+		if (!info->demod_addr)
+			info->demod_addr = LJ101_DEMOD_ADDR;
+		if (info->demod_addr != LJ101_DEMOD_ADDR)
+			return -ENOTSUP;
+	} else if (!info->demod_addr) {
 		info->demod_addr = DEMOD_ADDR_DEFAULT;
+	}
 	if (!info->tuner_addr)
 		return -EPROTO;
-	/* 復調器の設定は IF 4 MHz 固定。別の値では受信できないため、使い始める前に断る */
-	if (info->if_freq_hz != DTH11_CONFIG_IF_HZ)
+	/* PN2031 の復調器の設定は IF 4 MHz 固定。別の値では受信できないため、使い始める前に断る (SMT_LJ101 は表が固定) */
+	if (info->kit == DTH11_KIT_PN2031 && info->if_freq_hz != DTH11_CONFIG_IF_HZ)
 		return -ENOTSUP;
 	/* チューナーを復調器のゲートの外に置く構成と、初期化を開く時に回す構成は未対応 */
 	if (info->flags & (INFO_FLAG_TUNER_DIRECT_I2C | INFO_FLAG_SKIP_INIT_CONFIG))
@@ -557,12 +604,26 @@ static int dth11_demod_restart_cn(struct dth11_bridge *br, const struct dth11_in
 	return dth11_reg_write(br, info->demod_addr, 0x45, v & 0x6f);
 }
 
-/* ---- チューナー (MxL135RF)。復調器の I2C ゲートの先 ---- */
+/* ---- チューナー (MxL135RF / MxL13xRF)。復調器の I2C の先 ---- */
+
+/* 1 回のチューナーへの書き込みの最大 (SMT_LJ101 の初期化表 36 バイト + 中継の 2 バイト) */
+#define DTH11_TUNER_WRITE_MAX 64
 
 static int dth11_tuner_write(struct dth11_bridge *br, const struct dth11_info *info, const u8 *data, u16 len)
 {
-	int r = dth11_reg_write(br, info->demod_addr, DEMOD_GATE_REG, 0x00);
+	u8 buf[DTH11_TUNER_WRITE_MAX];
+	int r;
 
+	if (info->kit == DTH11_KIT_LJ101) {
+		/* 復調器の中継 (0xFE) へチューナーの書き込みアドレスを書き、続けて送る内容を 1 回の転送で渡す */
+		if (len > sizeof(buf) - 2)
+			return -EINVAL;
+		buf[0] = LJ101_REPEATER_REG;
+		buf[1] = (u8)(info->tuner_addr << 1);
+		memcpy(buf + 2, data, len);
+		return dth11_raw_write(br, info->demod_addr, buf, (u16)(len + 2));
+	}
+	r = dth11_reg_write(br, info->demod_addr, DEMOD_GATE_REG, 0x00);
 	if (r)
 		return r;
 	return dth11_raw_write(br, info->tuner_addr, data, len);
@@ -575,6 +636,15 @@ static int dth11_tuner_read_reg(struct dth11_bridge *br, const struct dth11_info
 
 	if (r)
 		return r;
+	if (info->kit == DTH11_KIT_LJ101) {
+		/* 読み出しは、中継へチューナーの読み出しアドレスを書いてから、復調器のアドレスから読む */
+		const u8 rd[2] = { LJ101_REPEATER_REG, (u8)((info->tuner_addr << 1) | 1) };
+
+		r = dth11_raw_write(br, info->demod_addr, rd, sizeof(rd));
+		if (r)
+			return r;
+		return dth11_raw_read(br, info->demod_addr, val, 1);
+	}
 	r = dth11_reg_write(br, info->demod_addr, DEMOD_GATE_REG, 0x00);
 	if (r)
 		return r;
@@ -784,10 +854,262 @@ static int dth11_tuner_wake(struct dth11_bridge *br, const struct dth11_info *in
 	return dth11_tuner_write(br, info, data, sizeof(data));
 }
 
+/* ---- DT-H71/U2 (SMT_LJ101 hw 0x102、TC90517 系 + MxL13xRF) ---- */
+
+/* TS のピン制御 (0x1E、0x1F)。出力中と停止中の値は、純正ドライバーのキットごとの値 */
+static int dth11_lj_ts_mode(struct dth11_bridge *br, const struct dth11_info *info, bool output)
+{
+	static const struct dth11_regval on[2] = { { 0x1e, 0xa2 }, { 0x1f, 0x08 } };
+	static const struct dth11_regval off[2] = { { 0x1e, 0xaa }, { 0x1f, 0xa8 } };
+
+	return dth11_batch_pairs(br, info->demod_addr, output ? on : off, 2);
+}
+
+/* 復調器の初期設定。4 つのブロックをそれぞれ 1 回のバッチで送り、最後に 0x75 を直接書く */
+static int dth11_lj_demod_configure(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	const u8 a = info->demod_addr;
+	int r;
+
+	r = dth11_batch_pairs(br, a, dth11_lj_cfg_a1, sizeof(dth11_lj_cfg_a1) / sizeof(dth11_lj_cfg_a1[0]));
+	if (r)
+		return r;
+	r = dth11_batch_pairs(br, a, dth11_lj_cfg_a2, sizeof(dth11_lj_cfg_a2) / sizeof(dth11_lj_cfg_a2[0]));
+	if (r)
+		return r;
+	r = dth11_batch_pairs(br, a, dth11_lj_cfg_a3, sizeof(dth11_lj_cfg_a3) / sizeof(dth11_lj_cfg_a3[0]));
+	if (r)
+		return r;
+	r = dth11_batch_pairs(br, a, dth11_lj_cfg_a4, sizeof(dth11_lj_cfg_a4) / sizeof(dth11_lj_cfg_a4[0]));
+	if (r)
+		return r;
+	/* stream_param のビット 3 が TS の出力形式に対応する */
+	return dth11_reg_write(br, a, 0x75, (u8)(~(info->stream_param >> 3) & 0x02));
+}
+
+/* スタンバイ: TS を止め、0x1C のビット 7 を立て、0x03 を 0x90 にする */
+static int dth11_lj_demod_standby(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	const u8 a = info->demod_addr;
+	u8 v;
+	int r = dth11_lj_ts_mode(br, info, false);
+
+	if (r)
+		return r;
+	r = dth11_reg_read(br, a, LJ101_REG_STANDBY, &v);
+	if (r)
+		return r;
+	if (dth11_batch_append(br, a, LJ101_REG_STANDBY, (u8)((v & 0x3f) | 0x80)) ||
+	    dth11_batch_append(br, a, LJ101_REG_POWER, 0x90)) {
+		br->batch_len = 0;
+		return -ENOSPC;
+	}
+	return dth11_batch_flush(br);
+}
+
+/* 起床: 0x03 を 0 にし、0x1C のビット 7:6 を下ろす */
+static int dth11_lj_demod_wake(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	const u8 a = info->demod_addr;
+	u8 v;
+	int r = dth11_reg_write(br, a, LJ101_REG_POWER, 0x00);
+
+	if (r)
+		return r;
+	r = dth11_reg_read(br, a, LJ101_REG_STANDBY, &v);
+	if (r)
+		return r;
+	return dth11_reg_write(br, a, LJ101_REG_STANDBY, (u8)(v & 0x3f));
+}
+
+static int dth11_lj_tuner_init(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	static const u8 reset = 0xff;
+	int r = dth11_tuner_write(br, info, &reset, 1);
+
+	if (r)
+		return r;
+	return dth11_tuner_write_regs(br, info, dth11_lj_mxl_init_table,
+				      sizeof(dth11_lj_mxl_init_table) / sizeof(dth11_lj_mxl_init_table[0]));
+}
+
+/*
+ * 起動。純正のキットの順序で、電源投入、復調器とチューナーの初期化、両方のスタンバイ、機器の起動、
+ * その後に復調器とチューナーの起床とする。ISDB-S 側 (チューナー #1) の初期化は行わない
+ * (この層の対象外。GPIO は a と b を共有するため、電源投入は地上波側のキットのものだけで足りる)。
+ */
+static int dth11_lj_start(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	int r;
+
+	r = dth11_power_up(br, info);
+	if (r)
+		return r;
+	r = dth11_lj_demod_configure(br, info);
+	if (r)
+		return r;
+	r = dth11_lj_tuner_init(br, info);
+	if (r)
+		return r;
+	r = dth11_tuner_standby(br, info);
+	if (r)
+		return r;
+	r = dth11_lj_demod_standby(br, info);
+	if (r)
+		return r;
+	r = dth11_out(br, VAL_SYS, IDX_START, NULL, 0);
+	if (r)
+		return r;
+	r = dth11_lj_demod_wake(br, info);
+	if (r)
+		return r;
+	r = dth11_tuner_wake(br, info);
+	if (r)
+		return r;
+	if (info->gpio_mask_c)
+		return dth11_gpio(br, IDX_GPIO_SET, info->gpio_mask_c, info->gpio_c_open);
+	return 0;
+}
+
+static int dth11_lj_stop(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	int r = 0;
+
+	if (info->gpio_mask_c)
+		r = dth11_gpio(br, IDX_GPIO_SET, info->gpio_mask_c, info->gpio_c_close);
+	if (r)
+		return r;
+	r = dth11_tuner_standby(br, info);
+	if (r)
+		return r;
+	return dth11_lj_demod_standby(br, info);
+}
+
+/* 選局: TS を止めて IF-AGC を保持、チューナーの周波数設定、IF-AGC の保持を解いて 20 ms 待ち、TS を出す */
+static int dth11_lj_tune(struct dth11_bridge *br, const struct dth11_info *info, u32 freq_hz)
+{
+	struct dth11_regval regs[DTH11_MXL_RFTUNE_COUNT];
+	const u8 a = info->demod_addr;
+	u8 v, dummy;
+	int r;
+
+	r = dth11_lj_ts_mode(br, info, false);
+	if (r)
+		return r;
+	r = dth11_reg_read(br, a, LJ101_REG_IFAGC, &v);
+	if (r)
+		return r;
+	if (dth11_batch_append(br, a, 0x25, 0x00) || dth11_batch_append(br, a, LJ101_REG_IFAGC, (u8)(v | 0x01))) {
+		br->batch_len = 0;
+		return -ENOSPC;
+	}
+	r = dth11_batch_flush(br);
+	if (r)
+		return r;
+
+	dth11_mxl_rftune_registers(freq_hz, 6000000, regs);
+	r = dth11_tuner_write_regs(br, info, regs, DTH11_MXL_RFTUNE_COUNT);
+	if (r)
+		return r;
+	dth11_sleep(br, 3);
+	/* 純正は同期の確認としてレジスタ 0xD8 を 2 回読んで値を捨てる。読み出しの失敗は選局の失敗にしない */
+	(void)dth11_tuner_read_reg(br, info, 0xd8, &dummy);
+	(void)dth11_tuner_read_reg(br, info, 0xd8, &dummy);
+
+	r = dth11_reg_write(br, a, 0x01, 0x40);
+	if (r)
+		return r;
+	r = dth11_reg_read(br, a, LJ101_REG_IFAGC, &v);
+	if (r)
+		return r;
+	r = dth11_reg_write(br, a, LJ101_REG_IFAGC, (u8)(v & ~0x01));
+	if (r)
+		return r;
+	dth11_sleep(br, LJ101_POST_TUNE_MS);
+	return dth11_lj_ts_mode(br, info, true);
+}
+
+/* log2(n) の 24 ビット小数の固定小数点 (n >= 1) */
+static u32 dth11_log2_q24(u32 n)
+{
+	u32 k = 0, res;
+	u64 m;
+	int i;
+
+	while ((n >> k) > 1)
+		k++;
+	m = (u64)n << (31 - k); /* [1, 2) の仮数を 31 ビットの小数で持つ */
+	res = k << 24;
+	for (i = 1; i <= 24; i++) {
+		m = (m * m) >> 31;
+		if (m >= (1ULL << 32)) {
+			res |= 1u << (24 - i);
+			m >>= 1;
+		}
+	}
+	return res;
+}
+
+int dth11_cnr_mdb_lj101_from_raw(u32 raw)
+{
+	/* log10(2) の 24 ビット小数 */
+	static const s64 log10_2_q24 = 5050335;
+	s64 x, x2, x3, x4, v;
+
+	if (!raw)
+		return 0;
+	/* X = log10(5505024 / raw)。raw が 5505024 を超えると負になる (24 ビットの最大で約 -0.48) */
+	x = ((s64)dth11_log2_q24(5505024u) - (s64)dth11_log2_q24(raw)) * log10_2_q24 / (1 << 24);
+	x2 = x * x / (1 << 24);
+	x3 = x2 * x / (1 << 24);
+	x4 = x3 * x / (1 << 24);
+	v = 240 * x4 - 1600 * x3 + 3900 * x2 + 5491 * x + ((s64)3097 * (1 << 24) + (1 << 23));
+	v /= (1 << 24);
+	if (v > LJ101_CNR_MAX_MDB)
+		v = LJ101_CNR_MAX_MDB;
+	if (v < 0)
+		v = 0;
+	return (int)v;
+}
+
+static int dth11_lj_read_signal(struct dth11_bridge *br, const struct dth11_info *info, struct dth11_signal *sig)
+{
+	u8 raw[3], err, cc, ba;
+	int r;
+
+	memset(sig, 0, sizeof(*sig));
+	r = dth11_read_sync_state(br, info, &sig->sync_state);
+	if (r)
+		return r;
+	r = dth11_reg_read(br, info->demod_addr, LJ101_REG_ERR_FLAGS, &err);
+	if (r)
+		return r;
+	sig->locked = sig->sync_state >= DTH11_SYNC_LOCKED_LJ101 && !(err & LJ101_ERR_UNLOCKED);
+
+	/* C/N は復調器が連続して測っており、完了を待つビットはない。読めば常に有効 */
+	r = dth11_reg_read_n(br, info->demod_addr, LJ101_REG_CNDAT, raw, sizeof(raw));
+	if (r)
+		return r;
+	sig->cnr_raw = ((u32)raw[0] << 16) | ((u32)raw[1] << 8) | raw[2];
+	sig->cnr_tenth_db = (dth11_cnr_mdb_lj101_from_raw(sig->cnr_raw) + 50) / 100;
+	sig->valid_cnr = true;
+
+	r = dth11_tuner_read_reg(br, info, 0xcc, &cc);
+	if (r)
+		return r;
+	r = dth11_tuner_read_reg(br, info, 0xba, &ba);
+	if (r)
+		return r;
+	sig->strength = dth11_signal_strength(cc, ba);
+	return 0;
+}
+
 int dth11_start(struct dth11_bridge *br, const struct dth11_info *info)
 {
 	int r;
 
+	if (info->kit == DTH11_KIT_LJ101)
+		return dth11_lj_start(br, info);
 	r = dth11_power_up(br, info);
 	if (r)
 		return r;
@@ -817,6 +1139,8 @@ int dth11_stop(struct dth11_bridge *br, const struct dth11_info *info)
 {
 	int r = 0;
 
+	if (info->kit == DTH11_KIT_LJ101)
+		return dth11_lj_stop(br, info);
 	if (info->gpio_mask_c)
 		r = dth11_gpio(br, IDX_GPIO_SET, info->gpio_mask_c, info->gpio_c_close);
 	if (r)
@@ -840,6 +1164,8 @@ int dth11_tune(struct dth11_bridge *br, const struct dth11_info *info, u32 freq_
 	u8 dummy;
 	int r;
 
+	if (info->kit == DTH11_KIT_LJ101)
+		return dth11_lj_tune(br, info, freq_hz);
 	r = dth11_reg_write(br, a, 0x08, 0x01);
 	if (r)
 		return r;
@@ -883,11 +1209,33 @@ int dth11_tune(struct dth11_bridge *br, const struct dth11_info *info, u32 freq_
 int dth11_read_sync_state(struct dth11_bridge *br, const struct dth11_info *info, u8 *sync_state)
 {
 	u8 v;
-	int r = dth11_reg_read(br, info->demod_addr, 0x0a, &v);
+	int r = dth11_reg_read(br, info->demod_addr, info->kit == DTH11_KIT_LJ101 ? LJ101_REG_SYNC_STATE : 0x0a, &v);
 
 	if (r)
 		return r;
 	*sync_state = v & 0x0f;
+	return 0;
+}
+
+int dth11_read_locked(struct dth11_bridge *br, const struct dth11_info *info, bool *locked)
+{
+	u8 state, err;
+	int r = dth11_read_sync_state(br, info, &state);
+
+	*locked = false;
+	if (r)
+		return r;
+	if (info->kit != DTH11_KIT_LJ101) {
+		*locked = state >= DTH11_SYNC_LOCKED;
+		return 0;
+	}
+	/* 同期状態が 8 以上でも、エラーフラグの 0x28 が立っている間は未ロックとして扱う */
+	if (state < DTH11_SYNC_LOCKED_LJ101)
+		return 0;
+	r = dth11_reg_read(br, info->demod_addr, LJ101_REG_ERR_FLAGS, &err);
+	if (r)
+		return r;
+	*locked = !(err & LJ101_ERR_UNLOCKED);
 	return 0;
 }
 
@@ -896,6 +1244,8 @@ int dth11_read_signal(struct dth11_bridge *br, const struct dth11_info *info, st
 	u8 v, hi, lo, cc, ba;
 	int r;
 
+	if (info->kit == DTH11_KIT_LJ101)
+		return dth11_lj_read_signal(br, info, sig);
 	memset(sig, 0, sizeof(*sig));
 	r = dth11_read_sync_state(br, info, &sig->sync_state);
 	if (r)
@@ -917,7 +1267,8 @@ int dth11_read_signal(struct dth11_bridge *br, const struct dth11_info *info, st
 		if (r)
 			return r;
 		sig->cnr_raw = (u16)(((u16)hi << 8) | lo);
-		sig->cnr_tenth_db = dth11_cnr_tenth_db_from_raw(sig->cnr_raw);
+		/* PN2031 の生値は 16 ビット (cnr_raw は TC90517 系の 24 ビットを収める u32) */
+		sig->cnr_tenth_db = dth11_cnr_tenth_db_from_raw((u16)sig->cnr_raw);
 		sig->valid_cnr = true;
 	}
 

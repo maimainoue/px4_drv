@@ -433,6 +433,13 @@ if(BUILD_TESTING)
         "${DTH11_DIR}/dth11_core.c")
     target_include_directories(dth11_core_test PRIVATE "${DTH11_DIR}")
     add_test(NAME dth11_core_test COMMAND dth11_core_test)
+    # DT-H71/U2 (SMT_LJ101) の共通層。C/N の基準値に libm を使う。
+    add_executable(dth71_core_test
+        "${REPO_ROOT}/tests/dth71_core_test.c"
+        "${DTH11_DIR}/dth11_core.c")
+    target_include_directories(dth71_core_test PRIVATE "${DTH11_DIR}")
+    target_link_libraries(dth71_core_test PRIVATE m)
+    add_test(NAME dth71_core_test COMMAND dth71_core_test)
     add_executable(dth11_crypto_test
         "${REPO_ROOT}/tests/dth11_crypto_test.c"
         "${DTH11_DIR}/dth11_crypto.c")
