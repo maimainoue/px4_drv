@@ -761,6 +761,9 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	bool locked = false;
 	while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
 		ret = CheckLock(locked);
+		/* バスの待ちや読み出しの最中に期限を超えたときは、そのロックを受理しない (選局の列は中断しない) */
+		if (!ret && locked && std::chrono::steady_clock::now() >= parent_.deadline_)
+			locked = false;
 		if (ret || locked)
 			break;
 		const auto remaining = parent_.deadline_ - std::chrono::steady_clock::now();

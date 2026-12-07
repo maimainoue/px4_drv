@@ -28,6 +28,8 @@ private:
 	int fd_ = -1;
 	/* OpenCard() が PX4_CARD_GET_MAX_BLOCK で取得する。未対応のモジュールでは、従来の 255 */
 	std::uint8_t max_block_ = 255;
+	/* OpenCard() が失敗した操作の名前。Connect() が呼び出し元へ返す (電源投入の失敗だけが、電源投入の再試行の対象になる) */
+	const char *open_failed_operation_ = "PX4_CARD_POWER_ON";
 };
 
 /* 同じ機種を複数台つないだときに VID と PID だけでは区別できないため、sysfs で USB のバス番号とデバイス番号まで照合する */

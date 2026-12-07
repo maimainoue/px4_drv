@@ -36,8 +36,11 @@ int LinuxCardDevice::Connect(const std::string &path, const char **failed_operat
 		*failed_operation = "PX4_CARD_POWER_ON";
 	/* PX-W3U4 は電源停止中の検出値が無効なので、リーダーの監視が終わるまで基板電源の参照を保持する */
 	const int ret = OpenCard();
-	if (ret)
+	if (ret) {
+		if (failed_operation)
+			*failed_operation = open_failed_operation_;
 		Disconnect();
+	}
 	return ret;
 }
 
@@ -70,9 +73,11 @@ int LinuxCardDevice::Request(unsigned long command, void *argument, bool log_uns
 
 int LinuxCardDevice::OpenCard()
 {
+	open_failed_operation_ = "PX4_CARD_POWER_ON";
 	const int ret = Request(PX4_CARD_POWER_ON, nullptr);
 	if (ret)
 		return ret;
+	open_failed_operation_ = "PX4_CARD_GET_MAX_BLOCK";
 	/*
 	 * 上限を持つ機種 (FSUSB2N など) は、IFSD をその値に収める。この ioctl を知らない古いモジュール (ENOTTY) だけ、従来の 255 を使う。
 	 * 切断などの失敗を 255 へ戻すと、OpenCard() が成功し、128 バイトを超える応答で後から -EMSGSIZE になる。

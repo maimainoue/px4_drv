@@ -482,7 +482,13 @@ int main(int argc, char *argv[])
 	devices[0].detect_failures = 0;
 	/* PX4_CARD_GET_MAX_BLOCK: ENOTTY は従来の IFSD、それ以外の失敗は OpenCard() の失敗、値は IFSD の上限になる */
 	devices[0].max_block_error = EIO;
+	all_logs.clear();
+	const auto started = std::chrono::steady_clock::now();
 	assert(IFDHCreateChannelByName(0, path0) == IFD_COMMUNICATION_ERROR && !devices[0].opened);
+	/* 問い合わせの失敗は、電源投入の失敗とは別の操作として伝え、再試行しない (電源投入の再試行は約 3 秒かかる) */
+	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
+		last_log.find("PX4_CARD_POWER_ON") == std::string::npos);
+	assert(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
 	devices[0].max_block_error = 0;
 	for (const unsigned int limit : {0U, 128U}) {
 		devices[0].max_block = limit;
