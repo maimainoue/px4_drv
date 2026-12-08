@@ -55,6 +55,8 @@ struct fsusb2n_device {
 	struct t230c_ts_sync sync;
 	u8 sync_buffer[T230C_TS_PACKET_SIZE * T230C_TS_SYNC_COUNT];
 	u8 *ts_output;
+	/* TS を有効にした直後に、まだ捨てていないバイト数 (FSUSB2N_TS_START_DISCARD_BYTES)。stream_lock が守る。 */
+	u32 start_discard_remaining;
 	size_t ts_output_size;
 
 	/* 選局したチャンネル (UHF の 13〜62) */

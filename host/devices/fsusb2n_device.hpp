@@ -102,6 +102,8 @@ private:
 	bool bus_initialized_ = false;
 	bool streaming_ = false;
 	bool tuned_ = false;
+	/* TS を有効にした直後に、まだ捨てていないバイト数 (FSUSB2N_TS_START_DISCARD_BYTES)。開始時に設定し、以後は受信の通知の中だけで読み書きする。 */
+	std::size_t start_discard_remaining_ = 0;
 	/*
 	 * 周波数を書き込んだが、選局の成功を返していない (ロックの未確認、または受信の再開の失敗)。選局の失敗をクライアントへ返した後は、SetCapture(true) からも TS を流さない
 	 * (後からロックした別の周波数の TS が、現在のチャンネルとして届く)。tuned_ は、機器へ周波数が書かれていることを表し、

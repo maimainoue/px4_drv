@@ -406,6 +406,8 @@ int Fsusb2nDevice::StartUsbStream()
 	}
 	/* 前のチャンネルの端数を、次へ引き継がない */
 	t230c_ts_sync_reset(&sync_);
+	/* 機器の FIFO に残った前の TS を捨てる (理由と実測は FSUSB2N_TS_START_DISCARD_BYTES)。受信の通知の開始より前に設定する。 */
+	start_discard_remaining_ = FSUSB2N_TS_START_DISCARD_BYTES;
 	int ret;
 	{
 		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
@@ -478,7 +480,15 @@ int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
 	if (!device.buffer_ || !device.available_)
 		return -ENODEV;
 	/* 1 回の転送は、188 バイトの境界と一致するとは限らない。端数は同期層が次の転送へ持ち越す。 */
-	t230c_ts_sync_push(&device.sync_, static_cast<const t230c_ts_u8 *>(data), size, EmitPacket, &device);
+	const t230c_ts_u8 *payload = static_cast<const t230c_ts_u8 *>(data);
+	if (device.start_discard_remaining_) {
+		const std::size_t discard = (std::min)(device.start_discard_remaining_, static_cast<std::size_t>(size));
+		device.start_discard_remaining_ -= discard;
+		payload += discard;
+		size -= static_cast<u32>(discard);
+	}
+	if (size)
+		t230c_ts_sync_push(&device.sync_, payload, size, EmitPacket, &device);
 	if (device.stream_failed_)
 		return -ENOBUFS;
 	device.buffer_->NotifyWrite();

@@ -304,7 +304,16 @@ static int fsusb2n_stream_handler(void *context, void *buffer, u32 length)
 	spin_lock_irqsave(&device->stream_lock, flags);
 	if (READ_ONCE(device->capture_enabled)) {
 		device->ts_output_size = 0;
-		ret = t230c_ts_sync_push(&device->sync, buffer, length, fsusb2n_stream_emit, device);
+		/* 機器の FIFO に残った前の TS を捨てる (理由と実測は FSUSB2N_TS_START_DISCARD_BYTES) */
+		if (device->start_discard_remaining) {
+			const u32 discard = min(device->start_discard_remaining, length);
+
+			device->start_discard_remaining -= discard;
+			buffer = (u8 *)buffer + discard;
+			length -= discard;
+		}
+		if (length)
+			ret = t230c_ts_sync_push(&device->sync, buffer, length, fsusb2n_stream_emit, device);
 		if (device->ts_output_size) {
 			ptx_chrdev_put_stream(device->chrdev, device->ts_output, device->ts_output_size);
 			device->ts_output_size = 0;
@@ -321,6 +330,7 @@ static void fsusb2n_reset_stream_sync(struct fsusb2n_device *device)
 	spin_lock_irqsave(&device->stream_lock, flags);
 	t230c_ts_sync_reset(&device->sync);
 	device->ts_output_size = 0;
+	device->start_discard_remaining = FSUSB2N_TS_START_DISCARD_BYTES;
 	spin_unlock_irqrestore(&device->stream_lock, flags);
 }
 
