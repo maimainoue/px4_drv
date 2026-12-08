@@ -668,7 +668,7 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 		ret = parent_.NoteResult(fsusb2n_rx_tune(&parent_.em2874_dev_, channel_));
 		if (!ret) {
 			parent_.tuned_ = true;
-			/* TuneOverride が、ロックを確認できたときに解除する */
+			/* TuneOverride が、選局の成功 (ロックの確認と受信の再開) を返すときに解除する */
 			parent_.tune_unconfirmed_ = true;
 		}
 	}
@@ -783,9 +783,6 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	}
 	if (!ret && !locked)
 		ret = -ETIMEDOUT;
-	/* ロックを確認できた周波数は、受信の再開に失敗しても、SetCapture(true) から再開できるようにする */
-	if (locked)
-		parent_.tune_unconfirmed_ = false;
 	/*
 	 * 選局で止めた受信は、ロックを確認できたときだけ再開する。ロックしなかった周波数の TS は、選局の失敗をクライアントへ返した後に
 	 * 流さない (後からロックした別の周波数の TS が、現在のチャンネルとして届く)。受信中だった状態 (SetCapture) は保つ。
@@ -799,6 +796,12 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 		ret = parent_.StartUsbStream();
 	}
 	result = !ret && locked;
+	/*
+	 * 選局の失敗をクライアントへ返した後は、ロックを確認できた周波数でも、受信の再開に失敗していれば、SetCapture(true) から流さない
+	 * (クライアントは、失敗前のチャンネルを保持している)。選局し直せば、回復する。
+	 */
+	if (result)
+		parent_.tune_unconfirmed_ = false;
 	if (result) {
 		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
 					   msg_now_ms() - tune_start_ms,
