@@ -129,7 +129,7 @@ Ubuntu 24.04 では `pcscd` グループが存在しないため、udev はグ�
 
 Ubuntu 24.04 の pcscd は、polkit の既定でログインしていないユーザーからの接続を拒否します。  
 `video` グループに入った一般ユーザーを systemd のサービスとして動かすと、`SCardEstablishContext` が `Access denied` になり、pcscd のログに `is NOT authorized for action: access_pcsc` が出ました。  
-README に載せた polkit の規則でそのユーザーを許可すると、同じサービスから APDU 10回がすべて成功し、規則を外すと再び拒否されました。
+[Linux のインストール手順](install_linux.md)に載せた polkit の規則でそのユーザーを許可すると、同じサービスから APDU 10回がすべて成功し、規則を外すと再び拒否されました。
 
 ### Docker のコンテナで使う場合
 

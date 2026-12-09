@@ -73,7 +73,13 @@ DeviceBase::DeviceBase(const std::wstring &path, const px4::DeviceDefinition &de
 		throw DeviceError("px4::DeviceBase::DeviceBase: WinUsb_GetDescriptor(USB_DEVICE_DESCRIPTOR_TYPE) failed.");
 	}
 
-	if (usb_dev_.descriptor.iSerialNumber) {
+	/*
+	 * Astrometa T2hybrid (15f4:0135) は、iSerialNumber が存在しない文字列 (インデックス 3) を指す。
+	 * 取得すると、bLength と bDescriptorType が 0xff の無関係なデータを返し、USB の再接続の後は転送が失敗するため、
+	 * 読まずに、シリアル番号を持たない機器として扱う。他の機器の不正な記述子は、従来どおり失敗にする。
+	 */
+	const bool no_serial = usb_dev_.descriptor.idVendor == 0x15f4 && usb_dev_.descriptor.idProduct == 0x0135;
+	if (usb_dev_.descriptor.iSerialNumber && !no_serial) {
 		const ULONG buffer_size = offsetof(USB_STRING_DESCRIPTOR, bString) +
 			(sizeof(wchar_t) * MAXIMUM_USB_STRING_LENGTH);
 		std::vector<std::uint8_t> descriptor_buffer(buffer_size);
@@ -95,11 +101,12 @@ DeviceBase::DeviceBase(const std::wstring &path, const px4::DeviceDefinition &de
 		// USB 文字列は終端文字を持たないため、実際に返された記述子長だけを文字列として保持する
 		const auto *serial_descriptor = reinterpret_cast<const USB_STRING_DESCRIPTOR *>(descriptor_buffer.data());
 		const ULONG header_size = offsetof(USB_STRING_DESCRIPTOR, bString);
-		if ((size < header_size) ||
+		const bool serial_valid = !((size < header_size) ||
 			(serial_descriptor->bDescriptorType != USB_STRING_DESCRIPTOR_TYPE) ||
 			(serial_descriptor->bLength < header_size) ||
 			(serial_descriptor->bLength > size) ||
-			(((serial_descriptor->bLength - header_size) % sizeof(wchar_t)) != 0)) {
+			(((serial_descriptor->bLength - header_size) % sizeof(wchar_t)) != 0));
+		if (!serial_valid) {
 			WinUsb_Free(usb_dev_.winusb);
 			CloseHandle(usb_dev_.dev);
 			throw DeviceError("px4::DeviceBase::DeviceBase: Invalid USB serial string descriptor.");

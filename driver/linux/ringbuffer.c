@@ -65,6 +65,8 @@ static void ringbuffer_reset_nolock(struct ringbuffer *ringbuf)
 	atomic_set(&ringbuf->actual_size, 0);
 	atomic_set(&ringbuf->head, 0);
 	atomic_set(&ringbuf->tail, 0);
+	atomic_long_set(&ringbuf->total_written, 0);
+	atomic_long_set(&ringbuf->total_read, 0);
 
 	return;
 }
@@ -217,6 +219,7 @@ int ringbuffer_read_user(struct ringbuffer *ringbuf,
 		atomic_xchg(&ringbuf->head, head);
 		atomic_sub_return_release(read_size,
 					  &ringbuf->actual_size);
+		atomic_long_add(read_size, &ringbuf->total_read);
 	}
 
 	if (unlikely(!atomic_sub_return(1, &ringbuf->rw_count) &&
@@ -261,6 +264,8 @@ int ringbuffer_write_atomic(struct ringbuffer *ringbuf,
 		}
 
 		atomic_xchg(&ringbuf->tail, tail);
+		/* 累積量は、読み出し側に見える (actual_size の加算) より先に進める。境界の記録が、見え始める前の書き込みも含められる。 */
+		atomic_long_add(write_size, &ringbuf->total_written);
 		atomic_add_return_release(write_size,
 					  &ringbuf->actual_size);
 	}
@@ -280,6 +285,47 @@ int ringbuffer_write_atomic(struct ringbuffer *ringbuf,
 bool ringbuffer_is_running(struct ringbuffer *ringbuf)
 {
 	return !!atomic_read_acquire(&ringbuf->state);
+}
+
+/* 現時点までに書き込みが受け付けたバイト数。これより前のデータを「旧データ」の境界として使う。 */
+unsigned long ringbuffer_written_total(struct ringbuffer *ringbuf)
+{
+	return (unsigned long)atomic_long_read(&ringbuf->total_written);
+}
+
+/*
+ * 読み出し側が、累積の書き込み量が boundary までの旧データを、読まずに捨てる。境界は書き込みの累積量で
+ * 表すため、記録の後に読み出しが旧データを消費しても、その分を含めて数え直さず、新しいデータを捨てない。
+ * head を進めるのは読み出し側だけなので、書き込み側と競合せずに、受信中のリングバッファから捨てられる
+ * (reset は停止中にしか呼べない)。read_user() と同じスレッドから呼ぶ。
+ * 境界まで捨て終えたとき true。境界までの書き込みの一部がまだ読み出し側に見えていないときは false を返し、
+ * 呼び出し側は、見え始めた後にもう一度呼ぶ。
+ */
+bool ringbuffer_discard_until(struct ringbuffer *ringbuf, unsigned long boundary)
+{
+	size_t actual_size, head, n;
+	long remain;
+	bool done;
+
+	atomic_add_return_acquire(1, &ringbuf->rw_count);
+
+	remain = (long)(boundary - (unsigned long)atomic_long_read(&ringbuf->total_read));
+	actual_size = atomic_read_acquire(&ringbuf->actual_size);
+	n = (remain > 0) ? ((size_t)remain < actual_size ? (size_t)remain : actual_size) : 0;
+	if (n) {
+		head = atomic_read(&ringbuf->head);
+		head = (head + n) % ringbuf->size;
+		atomic_xchg(&ringbuf->head, head);
+		atomic_sub_return_release(n, &ringbuf->actual_size);
+		atomic_long_add(n, &ringbuf->total_read);
+	}
+	done = remain <= 0 || (size_t)remain == n;
+
+	if (unlikely(!atomic_sub_return(1, &ringbuf->rw_count) &&
+	    atomic_read(&ringbuf->wait_count)))
+		wake_up(&ringbuf->wait);
+
+	return done;
 }
 
 bool ringbuffer_is_readable(struct ringbuffer *ringbuf)

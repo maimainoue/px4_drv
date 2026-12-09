@@ -651,9 +651,11 @@ bool Tbs5530Device::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	if (!ret && locked && params_.system == SystemType::ISDB_C) {
 		/* ロックより前に届いた TS で判断しないよう、ロック後に TSMF の解析をやり直し、
 		 * 指定した TS が見つかるか、ないと分かるまで同じ期限で待つ。 */
-		stream_buf_->RestartTsmf();
+		/* 前の搬送波の TS を捨てられなかったときは、新しい TSMF を見つけても成功にしない */
 		bool found = false;
-		while (std::chrono::steady_clock::now() < parent_.deadline_) {
+		if (!stream_buf_->RestartTsmf(parent_.deadline_))
+			ret = -EIO;
+		while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
 			const tsmf_filter_state state = stream_buf_->GetTsmfState();
 			if (state != TSMF_FILTER_SEARCHING) {
 				found = state == TSMF_FILTER_FOUND;

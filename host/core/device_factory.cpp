@@ -14,12 +14,14 @@
 #include "xz_device.hpp"
 #include "tbs5530_device.hpp"
 #include "dt295_device.hpp"
+#include "asv5211_loader_device.hpp"
 #include "hz2w_device.hpp"
 #include "ut100b_device.hpp"
 #include "dth11_device.hpp"
 #if defined(__linux__) && defined(PX4_USERLAND)
 #include "xcode_card_device.hpp"
 #endif
+#include "t2hybrid_device.hpp"
 
 namespace px4 {
 
@@ -42,9 +44,11 @@ constexpr TypeEntry kTypes[] = {
 	{ DeviceType::TBS5530, L"TBS5530" },
 	{ DeviceType::DT295, L"DT295" },
 	{ DeviceType::HZ2W, L"HZ2W" },
+	{ DeviceType::ASV5211, L"ASV5211" },
 	{ DeviceType::UT100B, L"UT100B" },
 	{ DeviceType::DTH11, L"DTH11" },
 	{ DeviceType::XCODE_CARD, L"XCODE_CARD" },
+	{ DeviceType::T2HYBRID, L"T2HYBRID" },
 };
 
 template <typename T>
@@ -110,10 +114,13 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 		/* Rev.01 と Rev.02 は USB ID だけが違い、同じクラスを使う。起動直後の機材だけが対象。 */
 		return Make<Dt295Device>(path, definition, index, receiver_manager);
 	case DeviceType::HZ2W:
-		/* 内蔵カードリーダーだけ (受信機なし)。cold (1738:5211) は firmware を送って再列挙させ、warm (04bb:0526) がカードを開く。 */
+		/* 内蔵カードリーダーだけ (受信機なし)。warm (04bb:0526) だけ。cold は ASV5211 の定義が firmware を送る。 */
 		return Make<Hz2wDevice>(path, definition, index, receiver_manager);
+	case DeviceType::ASV5211:
+		/* cold (1738:5211) へ firmware を送って再列挙させるだけ。warm は機種ごとの定義 (HZ2W、UT100B) が開く。 */
+		return Make<Asv5211LoaderDevice>(path, definition, index, receiver_manager);
 	case DeviceType::UT100B:
-		/* 地上波 1 受信機と内蔵カード。warm (3275:7020) だけ。cold は HZ2W の定義が firmware を送る。 */
+		/* 地上波 1 受信機と内蔵カード。warm (3275:7020) だけ。cold は ASV5211 の定義が firmware を送る。 */
 		return Make<Ut100bDevice>(path, definition, index, receiver_manager);
 	case DeviceType::DTH11:
 		/* 地上波 1 受信機。device モードだけ (この機体は raw モードを受け付けない)。資格情報は利用者の CoBDACom.dll から読む。 */
@@ -125,6 +132,9 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 #else
 		break;
 #endif
+	case DeviceType::T2HYBRID:
+		/* ISDB-C 専用の 1 受信機。TS は isochronous 転送 (libusb と WinUSB)。 */
+		return Make<T2hybridDevice>(path, definition, index, receiver_manager);
 	default:
 		break;
 	}

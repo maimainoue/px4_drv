@@ -35,6 +35,7 @@
 #include "tbs5530_device.h"
 #include "ut100b_device.h"
 #include "hz2w_device.h"
+#include "t2hybrid_device.h"
 
 /*
  * fallthrough は Linux 5.4 で追加されたため、それより古いカーネルでは 5.4 と同じ定義を置く
@@ -116,6 +117,22 @@
 #endif
 #define UT100B_USB_MAX_CHRDEV	(UT100B_USB_MAX_DEVICE * UT100B_CHRDEV_NUM)
 
+#ifndef HZ2W_USB_MAX_DEVICE
+#define HZ2W_USB_MAX_DEVICE	16
+#endif
+#define HZ2W_USB_MAX_CHRDEV	(HZ2W_USB_MAX_DEVICE * HZ2W_CHRDEV_NUM)
+
+#ifndef T2HYBRID_USB_MAX_DEVICE
+#define T2HYBRID_USB_MAX_DEVICE	16
+#endif
+#define T2HYBRID_USB_MAX_CHRDEV	(T2HYBRID_USB_MAX_DEVICE * T2HYBRID_CHRDEV_NUM)
+
+/* PX-Q1UD は USB function ごとに 1 受信機を持つため、4 受信機分の USB デバイスが接続される。 */
+#ifndef SIANO_USB_MAX_DEVICE
+#define SIANO_USB_MAX_DEVICE	64
+#endif
+#define SIANO_USB_MAX_CHRDEV	(SIANO_USB_MAX_DEVICE * SIANO_CHRDEV_NUM)
+
 
 struct px4_usb_context {
 	enum px4_usb_device_type type;
@@ -135,6 +152,7 @@ struct px4_usb_context {
 		struct tbs5530_device tbs5530;
 		struct ut100b_device ut100b;
 		struct hz2w_device hz2w;
+		struct t2hybrid_device t2hybrid;
 	} ctx;
 };
 
@@ -381,7 +399,7 @@ static int px4_usb_probe(struct usb_interface *intf,
 
 		ctx->type = SIANO_USB_DEVICE;
 		ret = siano_device_init(&ctx->ctx.siano, dev, intf,
-					px4_usb_chrdev_ctx[PX4_USB_DEVICE],
+					px4_usb_chrdev_ctx[SIANO_USB_DEVICE],
 					&ctx->quit_completion);
 		break;
 
@@ -423,10 +441,12 @@ static int px4_usb_probe(struct usb_interface *intf,
 		break;
 
 	case USB_VID_IODATA:
-		/* GV-MVP/HZ2W は、内蔵カードだけを扱う (地上波の受信は未対応) */
+		/* GV-MVP/HZ2W は、地上波 2 系統と内蔵カード (firmware 送信後の warm だけ) */
 		if (id->idProduct == USB_PID_IODATA_GV_MVP_HZ2W) {
 			ctx->type = HZ2W_USB_DEVICE;
-			ret = hz2w_device_init(&ctx->ctx.hz2w, dev, intf, &ctx->quit_completion);
+			ret = hz2w_device_init(&ctx->ctx.hz2w, dev, intf,
+					       px4_usb_chrdev_ctx[HZ2W_USB_DEVICE],
+					       &ctx->quit_completion);
 			break;
 		}
 		if (id->idProduct != USB_PID_IODATA_GV_MVP_XZ) {
@@ -438,6 +458,18 @@ static int px4_usb_probe(struct usb_interface *intf,
 		ret = xz_device_init(&ctx->ctx.xz, dev, intf,
 				     px4_usb_chrdev_ctx[XZ_USB_DEVICE],
 				     &ctx->quit_completion);
+		break;
+
+	case USB_VID_ASTROMETA:
+		if (id->idProduct != USB_PID_ASTROMETA_T2HYBRID) {
+			ret = -EINVAL;
+			break;
+		}
+
+		ctx->type = T2HYBRID_USB_DEVICE;
+		ret = t2hybrid_device_init(&ctx->ctx.t2hybrid, dev, intf,
+					   px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE],
+					   &ctx->quit_completion);
 		break;
 
 	case USB_VID_TBS:
@@ -554,6 +586,11 @@ static void px4_usb_disconnect(struct usb_interface *intf)
 		wait_for_completion(&ctx->quit_completion);
 		break;
 
+	case T2HYBRID_USB_DEVICE:
+		t2hybrid_device_term(&ctx->ctx.t2hybrid);
+		wait_for_completion(&ctx->quit_completion);
+		break;
+
 	default:
 		/* unknown device */
 		break;
@@ -607,6 +644,8 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
 	/* 複合デバイスのうち、映像の MI_00 だけを受け持つ (MI_01 はリモコン) */
 	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_SIANO, USB_PID_QUIXUN_QRS_UT100B, 0) },
+	/* 複合デバイスのうち、TS の isochronous エンドポイントを持つインターフェース 2 だけを受け持つ */
+	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_ASTROMETA, USB_PID_ASTROMETA_T2HYBRID, 2) },
 	{ 0 }
 };
 
@@ -740,6 +779,35 @@ int px4_usb_register(void)
 		goto fail_ut100b;
 	}
 
+	ret = ptx_chrdev_context_create("hz2w", "hz2wvideo",
+					HZ2W_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"hz2w\") failed.\n");
+		goto fail_hz2w;
+	}
+
+	ret = ptx_chrdev_context_create("t2hybrid", "t2hybridvideo",
+					T2HYBRID_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"t2hybrid\") failed.\n");
+		goto fail_t2hybrid;
+	}
+
+	/*
+	 * Siano は PX4 系の「S, S, T, T」の並びを前提にする px4video* とは別の名前にする。
+	 * px4video* へ混ぜると、同時接続した PX-W3U4 等と接続順で番号が入れ替わり、
+	 * recpt1 や recisdb に渡すデバイスパスを取り違える。
+	 */
+	ret = ptx_chrdev_context_create("siano", "sianovideo",
+					SIANO_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"siano\") failed.\n");
+		goto fail_siano;
+	}
+
 	ret = usb_register(&px4_usb_driver);
 	if (ret) {
 		pr_err("px4_usb_register: usb_register() failed.\n");
@@ -749,6 +817,15 @@ int px4_usb_register(void)
 	return 0;
 
 fail_usb:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
+
+fail_siano:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+
+fail_t2hybrid:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
+
+fail_hz2w:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 
 fail_ut100b:
@@ -794,6 +871,9 @@ fail:
 void px4_usb_unregister(void)
 {
 	usb_deregister(&px4_usb_driver);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[XZ_USB_DEVICE]);

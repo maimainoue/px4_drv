@@ -87,9 +87,12 @@ include_directories(
     "${DRIVER_DIR}/common/xz"
     "${DRIVER_DIR}/common/dt295"
     "${DRIVER_DIR}/common/hz2w"
+    "${DRIVER_DIR}/common/asie5606"
+    "${DRIVER_DIR}/common/asv5211"
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/dth11"
     "${DRIVER_DIR}/common/tbs5530"
+    "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
 )
 
@@ -156,9 +159,11 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/torne_device.cpp"
     "${HOST_SRC}/devices/xz_device.cpp"
     "${HOST_SRC}/devices/dt295_device.cpp"
+    "${HOST_SRC}/devices/asv5211_loader_device.cpp"
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
     "${HOST_SRC}/devices/dth11_device.cpp"
+    "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
     "${HOST_SRC}/devices/isdb2056_device.cpp"
@@ -193,10 +198,13 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dt295/dt295_frontend.c"
     "${DRIVER_DIR}/common/dt295/dt295_program.c"
     "${DRIVER_DIR}/common/dt295/dt295_card.c"
+    "${DRIVER_DIR}/common/asv5211/asv5211.c"
     "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
     "${DRIVER_DIR}/common/hz2w/hz2w_card.c"
+    "${DRIVER_DIR}/common/hz2w/hz2w_auth.c"
+    "${DRIVER_DIR}/common/hz2w/hz2w_rx.c"
     "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
-    "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
+    "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
     "${DRIVER_DIR}/common/dth11/dth11_core.c"
     "${DRIVER_DIR}/common/dth11/dth11_crypto.c"
     "${DRIVER_DIR}/common/dth11/dth11_ec.c"
@@ -204,6 +212,10 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dth11/dth11_cepm.c"
     "${DRIVER_DIR}/common/dth11/dth11_psi.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
+    "${DRIVER_DIR}/common/bridge/cx23102.c"
+    "${DRIVER_DIR}/common/tuner/r828d.c"
+    "${DRIVER_DIR}/common/demod/mn88473.c"
+    "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
     "${DRIVER_DIR}/common/signal/signal_stat.c"
     "${DRIVER_DIR}/common/demod/cxd2856er.c"
     "${DRIVER_DIR}/common/demod/cxd2858er.c"
@@ -411,19 +423,66 @@ if(BUILD_TESTING)
     # GV-MVP/HZ2W の共通層 (模擬機材) の自動試験。
     add_executable(hz2w_core_test
         "${REPO_ROOT}/tests/hz2w_core_test.c"
+        "${DRIVER_DIR}/common/asv5211/asv5211.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_card.c")
-    target_include_directories(hz2w_core_test PRIVATE "${DRIVER_DIR}/common/hz2w")
+    target_include_directories(hz2w_core_test PRIVATE "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME hz2w_core_test COMMAND hz2w_core_test)
+
+    # GV-MVP/HZ2W のチューナー直接 I2C の認証の計算と、受信の共通層 (模擬機材) の自動試験。
+    add_executable(hz2w_auth_test
+        "${REPO_ROOT}/tests/hz2w_auth_test.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_auth.c")
+    target_include_directories(hz2w_auth_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
+    add_test(NAME hz2w_auth_test COMMAND hz2w_auth_test)
+    add_executable(hz2w_rx_test
+        "${REPO_ROOT}/tests/hz2w_rx_test.c"
+        "${DRIVER_DIR}/common/asv5211/asv5211.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_auth.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_rx.c")
+    target_include_directories(hz2w_rx_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
+    add_test(NAME hz2w_rx_test COMMAND hz2w_rx_test)
+
+    # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
+    add_executable(cx23102_test
+        "${REPO_ROOT}/tests/cx23102_test.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c")
+    target_include_directories(cx23102_test PRIVATE "${DRIVER_DIR}/common/bridge")
+    add_test(NAME cx23102_test COMMAND cx23102_test)
+
+    # T2hybrid のチューナー (R828D) と復調器 (MN88473) の共通層 (模擬機材) の自動試験。
+    add_executable(r828d_test
+        "${REPO_ROOT}/tests/r828d_test.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c")
+    target_include_directories(r828d_test PRIVATE "${DRIVER_DIR}/common/tuner")
+    add_test(NAME r828d_test COMMAND r828d_test)
+    add_executable(mn88473_test
+        "${REPO_ROOT}/tests/mn88473_test.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(mn88473_test PRIVATE "${DRIVER_DIR}/common/demod")
+    add_test(NAME mn88473_test COMMAND mn88473_test)
+
+    # T2hybrid の接続層 (ブリッジ、チューナー、復調器をつなぐ。模擬機材) の自動試験。
+    add_executable(t2hybrid_core_test
+        "${REPO_ROOT}/tests/t2hybrid_core_test.c"
+        "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
+        "${DRIVER_DIR}/common/bridge/cx23102.c"
+        "${DRIVER_DIR}/common/tuner/r828d.c"
+        "${DRIVER_DIR}/common/demod/mn88473.c")
+    target_include_directories(t2hybrid_core_test PRIVATE
+        "${DRIVER_DIR}/common/t2hybrid" "${DRIVER_DIR}/common/bridge"
+        "${DRIVER_DIR}/common/tuner" "${DRIVER_DIR}/common/demod")
+    add_test(NAME t2hybrid_core_test COMMAND t2hybrid_core_test)
 
     # QRS-UT100B の共通層 (模擬機材) の自動試験。
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
         "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
-        "${DRIVER_DIR}/common/ut100b/ut100b_stream.c"
+        "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
+        "${DRIVER_DIR}/common/asv5211/asv5211.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_card.c")
-    target_include_directories(ut100b_core_test PRIVATE "${DRIVER_DIR}/common/ut100b" "${DRIVER_DIR}/common/hz2w")
+    target_include_directories(ut100b_core_test PRIVATE "${DRIVER_DIR}/common/ut100b" "${DRIVER_DIR}/common/asie5606" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME ut100b_core_test COMMAND ut100b_core_test)
 
     # DT-H11/U2 の共通層 (模擬機材) と暗号部品、楕円曲線、資格情報の読み出し、リンク暗号、番組表の自動試験。

@@ -915,6 +915,26 @@ int main(int argc, char *argv[])
 			return 1;
 		}
 
+		/* ISDB-C は、選局の後ではなく、受信を始めた直後 (選局の前) に PURGE を送る。
+		 * ロックの確認と同時に TS が流れ始める受信機 (T2hybrid) では、選局の後の PURGE が、
+		 * 流れ始めた TS の途中の TSMF のフレームを捨て、録画の先頭の約 0.2 秒に連続性エラーを起こす。
+		 * 選局の前の PURGE は、前の搬送波の TS が残っていれば、それを捨てる。 */
+		if (is_c) {
+			px4::command::DataCmd cmd{};
+			cmd.cmd = px4::command::DataCmdCode::PURGE;
+			if (!send_all(data_fd, &cmd, sizeof(cmd))) {
+				fprintf(stderr, "Error: PURGE failed\n");
+				free(rbuf);
+				if (b25) b25->release(b25);
+				if (bcas) bcas->release(bcas);
+				close(data_fd);
+				send_close(ctrl_fd);
+				close(ctrl_fd);
+				if (outfd != STDOUT_FILENO) close(outfd);
+				return 1;
+			}
+		}
+
 		if (!tune_session(ctrl_fd, sys_type, freq_kHz, is_c, tsmf, sys_str, channel)) {
 			free(rbuf);
 			if (b25) b25->release(b25);
@@ -926,8 +946,8 @@ int main(int argc, char *argv[])
 			return 1;
 		}
 
-		// 選局後にホストのリングバッファと TSMF の途中状態を破棄する。
-		{
+		// 選局後にホストのリングバッファと TSMF の途中状態を破棄する (ISDB-C は、選局の前に済ませた)。
+		if (!is_c) {
 			px4::command::DataCmd cmd{};
 			cmd.cmd = px4::command::DataCmdCode::PURGE;
 			if (!send_all(data_fd, &cmd, sizeof(cmd))) {

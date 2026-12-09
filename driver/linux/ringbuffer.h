@@ -22,6 +22,9 @@ struct ringbuffer {
 	atomic_t actual_size;
 	atomic_t head;	// read
 	atomic_t tail;	// write
+	/* 書き込みが受け付けた累積バイト数と、読み出し側が消費した (読んだ、または捨てた) 累積バイト数。ラップする。 */
+	atomic_long_t total_written;
+	atomic_long_t total_read;
 };
 
 int ringbuffer_create(struct ringbuffer **ringbuf);
@@ -37,6 +40,8 @@ int ringbuffer_read_user(struct ringbuffer *ringbuf,
 int ringbuffer_write_atomic(struct ringbuffer *ringbuf,
 			    const void *buf, size_t *len);
 bool ringbuffer_is_readable(struct ringbuffer *ringbuf);
+unsigned long ringbuffer_written_total(struct ringbuffer *ringbuf);
+bool ringbuffer_discard_until(struct ringbuffer *ringbuf, unsigned long boundary);
 bool ringbuffer_is_running(struct ringbuffer *ringbuf);
 
 #endif

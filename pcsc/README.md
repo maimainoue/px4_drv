@@ -1,7 +1,7 @@
 # macOS / Linux 版内蔵カードリーダー (IFD ハンドラー) 設計資料
 
 この文書は、macOS / Linux 版の内蔵カードリーダー対応を保守する開発者に向けて、実装の目的、責務の境界、壊してはいけない条件、検証方法を記録したものです。
-利用者向けの導入手順はリポジトリルートの [README.md](../README.md#4-内蔵-b-cas-カードリーダーの利用) を参照してください。  
+利用者向けの導入手順はリポジトリルートの [Linux のインストール手順](../docs/install_linux.md#4-内蔵-b-cas-カードリーダーの利用) を参照してください。  
 Windows 版の設計は [WinSCard_PX4 設計資料](../winusb/src/WinSCard_PX4/README.md) にあります。ATR と T=1 の状態機械は Windows / macOS / Linux で [`smart_card.cpp`](../host/core/smart_card.cpp) を共有します。
 
 ## 解決する問題

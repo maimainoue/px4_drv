@@ -6,10 +6,24 @@
 日付で始まる文書は、その日付の時点で何を確認し、何を未確認として残したかを保存する記録です。
 後の変更でファイルの場所や判断が変わっている場合があるため、現在の仕様は日付のない文書とコードで確認してください。
 
+## 利用者向けの手順
+
+| 文書 | 内容 |
+|---|---|
+| [structure.md](structure.md) | リポジトリの構成と、OS ごとの役割の分担 |
+| [supported_devices.md](supported_devices.md) | 対応機種の実装状況、未完了条件、製品の一覧、機種別の資料 |
+| [install_windows.md](install_windows.md) | Windows (WinUSB) のインストールとアンインストール、内蔵 B-CAS カードリーダーの利用 |
+| [install_linux.md](install_linux.md) | Linux のインストールとアンインストール、デバイスファイルの確認、pcscd 用ドライバ |
+| [install_macos.md](install_macos.md) | macOS の DriverHost_PX4 のインストール、起動、`px4rec` による録画、アンインストール |
+| [usage.md](usage.md) | 受信方法、ISDB-C / J.83B の受信、LNB 電源、診断ログ |
+| [fork_changes.md](fork_changes.md) | このフォークの経緯と、版ごとの主な変更 |
+| [technical.md](technical.md) | デバイスの構成と TS Aggregation の設定 |
+
 ## 機種別の資料
 
 | 文書 | 内容 |
 |---|---|
+| [devices/t2hybrid.md](devices/t2hybrid.md) | Astrometa T2hybrid (`15f4:0135`) の利用手順 (ファームウェア、cx231xx との共存、Linux、Windows)、仕組みと実装 (選局手順、TS の転送、層構成)、実機で確認した範囲 |
 | [t230c.md](t230c.md) | MyGica T230C2 (`0572:C68A`) のファームウェア、設定、ISDB-C / J.83B の制限、実機確認 |
 | [t230c_linux_reference.md](t230c_linux_reference.md) | Linux 公開ドライバーから読み取った T230C の制御手順と方式の制限 |
 | [t230c_requirements.md](t230c_requirements.md) | T230C 対応を始める時点の要件 (2026-10-30) |
@@ -20,7 +34,8 @@
 | [devices/dth71.md](devices/dth71.md) | BUFFALO DT-H71/U2 の ISDB-T (チューナー #0) の対応範囲、DT-H11/U2 との違い (キット、チューナーへの経路、ロックと C/N)、raw モードを扱わない理由、検証 |
 | [devices/xz.md](devices/xz.md) | I-O DATA GV-MVP/XZ2 の仕組み (起動直後の機材の識別、書き込みが 4 バイトまでのリンク、初期化の表、機材内のポンプ、カード)、Windows と macOS の提供方法と確認の要点、実装元と権利、実機試験、前面の最小化が成立しなかった経緯 |
 | [devices/tbs5530.md](devices/tbs5530.md) | TurboSight TBS 5530 (ISDB-T) の構成 (FX2 のブリッジ、CXD6822 と内蔵チューナー)、ファームウェアの扱い、実機で分かった落とし穴 (`SET_INTERFACE`、FIFO の不整合)、実機試験 |
-| [devices/hz2w.md](devices/hz2w.md) | I-O DATA GV-MVP/HZ2W (ASICEN ASV5211) の実装資料: firmware の取り出し (`fwtool/asv5211fw`)、実機で分かったこと (起動、基板の情報、I2C の応答)、メーカー製ドライバーの静的解析、未確認の事項、実装の段階 |
+| [devices/hz2w.md](devices/hz2w.md) | I-O DATA GV-MVP/HZ2W (ASICEN ASV5211) の現在の対応状況、構成、設定、検証の範囲、未確認の事項 |
+| [devices/hz2w_records.md](devices/hz2w_records.md) | HZ2W の調査と検証の記録: firmware の取り出し (`fwtool/asv5211fw`)、実機で分かったこと (起動、基板の情報、I2C の応答)、メーカー製ドライバーの静的解析、受信とカードの検証の詳細、実装前の計画 |
 | [devices/ut100b.md](devices/ut100b.md) | Quixun QRS-UT100B (ASICEN ASV5211、HZ2W と同じブリッジ) の調査記録: 2 版の firmware での起動、warm の識別情報と EEPROM、起動時の GPIO、周期処理と機器が消える現象、内蔵 B-CAS カードの読み出し、TS の受信 (Linux の recfriio と Windows の BonDriver_HDP2)、64 ビット Windows でのドライバーの扱い、未確認の事項 |
 | [devices/hz2w.md](devices/hz2w.md) | I-O DATA GV-MVP/HZ2W (ASICEN ASV5211) の対応に向けた実装資料。メーカー製ドライバーの解析結果、firmware の取り出し (`fwtool/asv5211fw`)、未確認の事項、参考資料とライセンス、実装の段階 |
 | [devices/xcode_internal_card.md](devices/xcode_internal_card.md) | VIXS XCode6 搭載 STB (I-O DATA HVT-4KBC、SHARP 4S-C00AS1) の内蔵 ACAS/B-CAS リーダー。固定パスでの機種登録、`ioctl 0x25` のプロトコル、ライブ視聴中の同時アクセスに関する未確認事項 |
@@ -39,6 +54,9 @@
 |---|---|
 | [restructure_plan.md](restructure_plan.md) | Linux / WinUSB / macOS の共通化、ログ、信号品質、ISDB-C / J.83B の計画と進捗 |
 | [linux_pending_verification.md](linux_pending_verification.md) | Linux 実機での確認が残っている変更の一覧 |
+| [20261129_t2hybrid_isdbc_investigation.md](20261129_t2hybrid_isdbc_investigation.md) | Astrometa T2hybrid (`15f4:0135`) の ISDB-C 受信の調査記録。標準の Linux ドライバーでの受信結果、公式 Windows ドライバーとの USB 通信の比較、GPIO と電源の再現、未確認の事項 |
+| [20261129_t2hybrid_design.md](20261129_t2hybrid_design.md) | T2hybrid を受信機として取り込むための設計メモ。検証すべき仮説、`cx231xx` との共存、試験、段階ごとの中止条件。現行の仕様 (選局手順、TS の転送、層構成) は [devices/t2hybrid.md](devices/t2hybrid.md) へ移しました |
+| [20261201_hz2w_receiver_design.md](20261201_hz2w_receiver_design.md) | GV-MVP/HZ2W の地上波受信を共通層へ取り込むための設計メモ。層構成、先に確かめるべき危険 (同時受信、カード通信との競合)、試験、段階ごとの中止条件 |
 
 ## 内蔵カードリーダーの記録 (2026年7月)
 

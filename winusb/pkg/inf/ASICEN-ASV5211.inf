@@ -1,0 +1,40 @@
+; ASICEN ASV5211 (cold, 1738:5211): firmware loader
+; The cold USB ID is shared by the ASV5211 devices (I-O DATA GV-MVP/HZ2W, Quixun QRS-UT100B, and others).
+; This INF binds every device with that ID to WinUSB so that DriverHost_PX4 can send the firmware.
+; The warm USB IDs (04BB:0526, 3275:7020) are bound by I-ODATA-GV-MVP-HZ2W.inf and Quixun-QRS-UT100B.inf.
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=12/02/2026,26.12.02.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=ASV5211_WinUSB,ntx86,ntamd64,ntarm64
+
+[ASV5211_WinUSB.ntx86]
+%ASV5211_COLD.DeviceDesc%=ASV5211_COLD.DeviceInstall,USB\VID_1738&PID_5211
+[ASV5211_WinUSB.ntamd64]
+%ASV5211_COLD.DeviceDesc%=ASV5211_COLD.DeviceInstall,USB\VID_1738&PID_5211
+[ASV5211_WinUSB.ntarm64]
+%ASV5211_COLD.DeviceDesc%=ASV5211_COLD.DeviceInstall,USB\VID_1738&PID_5211
+
+[ASV5211_COLD.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=ASV5211.DeviceSetup.AddProperty
+[ASV5211_COLD.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[ASV5211_COLD.DeviceInstall.HW]
+AddReg=ASV5211_COLD.DeviceSetup.AddReg
+[ASV5211_COLD.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{29828700-3473-435D-8543-021C544A9DA2}"
+
+[ASV5211.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+ASV5211_COLD.DeviceDesc="ASICEN ASV5211 (firmware loader, WinUSB)"
