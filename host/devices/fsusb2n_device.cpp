@@ -29,6 +29,8 @@ namespace {
 	/* TS のインターフェースと、開始、停止の代替設定 (観測) */
 	constexpr int kTsAltStart = 1;
 	constexpr int kTsAltStop = 0;
+	/* 既定は 300 ms。StartUsbStream は mutex_ を保持して待つため、設定の誤りで抜去や選局が長時間止まらないよう、上限を設ける。 */
+	constexpr unsigned int kLockSettleMsMax = 5000;
 	constexpr std::uint32_t kUsbVendor = EM2874_USB_VENDOR;
 	constexpr std::uint32_t kUsbProduct = EM2874_USB_PRODUCT_KTV1;
 }
@@ -225,7 +227,8 @@ int Fsusb2nDevice::Init()
 	max_urbs_ = util::wtoui(config.Get(L"Fsusb2nMaxUrbs", L"8"));
 	lock_settle_ms_ = util::wtoui(config.Get(L"Fsusb2nLockSettleMs", L"300"));
 	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
-	    !max_urbs_ || max_urbs_ > 64)
+	    !max_urbs_ || max_urbs_ > 64 ||
+	    lock_settle_ms_ > kLockSettleMsMax)
 		return -EINVAL;
 	receiver_packets_ = packets;
 
@@ -331,7 +334,7 @@ void Fsusb2nDevice::Term()
 		bool was_tuned;
 		{
 			std::lock_guard<std::recursive_mutex> lock(mutex_);
-			was_tuned = tuned_;
+			was_tuned = tuner_active_;
 		}
 		{
 			std::lock_guard<std::mutex> lock(bus_mutex_);
@@ -344,6 +347,7 @@ void Fsusb2nDevice::Term()
 		}
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
 		tuned_ = false;
+		tuner_active_ = false;
 	}
 	available_ = false;
 	{
@@ -687,6 +691,8 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 		/* 選局の列は、待ちを含めて約 1.4 秒。この間、カードの操作は bus_mutex_ を待つ。 */
 		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
 		em2874_set_deadline(&parent_.em2874_dev_, ~static_cast<u64>(0));
+		/* 書き込みの途中で失敗しても、チューナーは動き出していることがあるため、閉じるときに待機を送る */
+		parent_.tuner_active_ = true;
 		ret = parent_.NoteResult(fsusb2n_rx_tune(&parent_.em2874_dev_, channel_));
 		if (!ret) {
 			parent_.tuned_ = true;
@@ -810,6 +816,16 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	if (!ret && !locked)
 		ret = -ETIMEDOUT;
 	/*
+	 * ロックの確認までの時間は、受信の再開 (ロックからの安定待ちを含む) の前に確定する。選局の時間の内訳は、最初の TS が届く前に
+	 * 用意する。再開の後だと、再開の直後に届いた TS の後で用意することになり、その選局の内訳が出ない。
+	 */
+	const bool timing_armed = !ret && locked;
+	if (timing_armed) {
+		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
+					   msg_now_ms() - tune_start_ms,
+					   params_.system, params_.freq);
+	}
+	/*
 	 * 選局で止めた受信は、ロックを確認できたときだけ再開する。ロックしなかった周波数の TS は、選局の失敗をクライアントへ返した後に
 	 * 流さない (後からロックした別の周波数の TS が、現在のチャンネルとして届く)。受信中だった状態 (SetCapture) は保つ。
 	 */
@@ -828,11 +844,7 @@ bool Fsusb2nDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	 */
 	if (result)
 		parent_.tune_unconfirmed_ = false;
-	if (result) {
-		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,
-					   msg_now_ms() - tune_start_ms,
-					   params_.system, params_.freq);
-	} else {
+	if (!result) {
 		stream_buf_->CancelTuneTiming();
 		msg_log_at(ret == -ECANCELED ? PX4_LOG_DEBUG : PX4_LOG_WARN,
 			   PX4_LOG_CAT_TS,

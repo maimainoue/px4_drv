@@ -128,7 +128,7 @@ static const struct em2874_ops ops = {
 struct ts_stat {
 	unsigned long packets, bytes;
 	unsigned long sync_loss, sync_skipped;
-	unsigned long tei, cc_err, transfers;
+	unsigned long tei, cc_err, bad_af, transfers;
 	double first_ms, last_ms, max_gap_ms, tail_gap_ms;
 	/* 未同期の間は、次の同期バイトを確かめるため、最大 2 パケット - 1 バイトを持ち越す */
 	u8 leftover[2 * PKT];
@@ -156,13 +156,24 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 	}
 	if (pid == 0x1fff)
 		return;
+	/* adaptation field の長さがパケット内へ収まることを確かめてから読む (tools/ts_check.py の bad_af と同じ条件) */
+	if (adapt && ((!payload && p[4] != 183) || (payload && p[4] > 182))) {
+		s->bad_af++;
+		return;
+	}
 	if (adapt && p[4] >= 1 && (p[5] & 0x80)) { /* discontinuity_indicator */
 		s->last_cc[pid] = payload ? cc : -1;
 		s->last_dup[pid] = false;
 		return;
 	}
-	if (!payload)
+	if (!payload) {
+		/* ペイロードのないパケットは、CC が増えない (直前と同じ値) */
+		if (s->last_cc[pid] >= 0 && cc != s->last_cc[pid])
+			s->cc_err++;
+		s->last_cc[pid] = cc;
+		s->last_dup[pid] = false;
 		return;
+	}
 	u8 cmp[PKT];
 
 	memcpy(cmp, p, PKT);
@@ -438,21 +449,25 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 		}
 		if (o->apdu) {
 			double sum = 0, mx = 0, mn = 1e9;
-			unsigned int resp = 0;
+			unsigned int resp = 0, seq = 0, apdu_ok = 0;
 
 			for (int i = 0; i < o->apdu; i++) {
 				double a = now_msf(), d;
 
-				ret = bcas_init_cond(dev, (unsigned int)i, &resp);
+				ret = bcas_init_cond(dev, seq, &resp);
 				d = now_msf() - a;
 				if (ret) {
 					apdu_fail++;
 					fprintf(stderr, "cycle %d: APDU %d failed (%d)\n", index, i, ret);
 					/* T=1 の再送は共通の smart_card.cpp の担当。ここでは、失敗を数えて、リセットからやり直す */
+					/* リセットと IFS の後の I ブロックは、送信順序番号が 0 から始まる */
+					seq = 0;
 					if (em2874_card_reset(dev) || t1_ifs(dev))
 						break;
 					continue;
 				}
+				seq++;
+				apdu_ok++;
 				sum += d;
 				if (d > mx)
 					mx = d;
@@ -462,8 +477,8 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 					usleep((useconds_t)o->apdu_interval_ms * 1000);
 			}
 			printf("cycle %d: APDU x%d fail=%d resp_len=%u min=%.1f avg=%.1f max=%.1f ms\n", index,
-			       o->apdu, apdu_fail, resp, apdu_fail == o->apdu ? 0 : mn,
-			       o->apdu - apdu_fail ? sum / (o->apdu - apdu_fail) : 0, mx);
+			       o->apdu, apdu_fail, resp, apdu_ok ? mn : 0,
+			       apdu_ok ? sum / apdu_ok : 0, mx);
 		}
 	}
 	ret = fsusb2n_rx_identify(dev);
@@ -490,6 +505,11 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 		if (o->save) {
 			snprintf(path, sizeof(path), "%s_%02d.ts", o->save, index);
 			s->save = fopen(path, "wb");
+			if (!s->save) {
+				fprintf(stderr, "cycle %d: cannot open %s for saving\n", index, path);
+				ret = -EIO;
+				goto out;
+			}
 		}
 		/* 観測した順序: 選局の後に 0x5f を書き、直後に SET_INTERFACE の alt 1 */
 		ret = em2874_ts_enable(dev, true);
@@ -524,14 +544,45 @@ out:
 		fclose(s->save);
 	}
 	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%lu transfers=%lu sync_loss=%lu "
-	       "skipped=%lu tei=%lu cc=%lu max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
+	       "skipped=%lu tei=%lu cc=%lu bad_af=%lu max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
 	       index, res->channel, ret, res->lock_ms, res->lock_state, s->packets, s->bytes, s->transfers, s->sync_loss,
-	       s->sync_skipped, s->tei, s->cc_err, s->max_gap_ms, rx_errors, now_msf() - t0);
-	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 */
-	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err &&
-		  (o->seconds <= 0 || (s->packets > 0 && s->tail_gap_ms < RX_STALL_MS));
+	       s->sync_skipped, s->tei, s->cc_err, s->bad_af, s->max_gap_ms, rx_errors, now_msf() - t0);
+	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 (途中で回復した受信停止も、max_gap が RX_STALL_MS 以上なら失敗) */
+	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err && !s->bad_af &&
+		  (o->seconds <= 0 || (s->packets > 0 && s->max_gap_ms < RX_STALL_MS));
 	free(s);
 	return ret;
+}
+
+/* 数値引数は、全体が数値で範囲内のときだけ受け付ける (atoi() は "abc" を 0 にし、試験を空で成功させる) */
+static int parse_int(const char *arg, long min, long max, int *out)
+{
+	char *end;
+	long v;
+
+	errno = 0;
+	v = strtol(arg, &end, 10);
+	if (errno || end == arg || *end || v < min || v > max) {
+		fprintf(stderr, "invalid numeric argument: %s\n", arg);
+		return -1;
+	}
+	*out = (int)v;
+	return 0;
+}
+
+static int parse_double(const char *arg, double min, double max, double *out)
+{
+	char *end;
+	double v;
+
+	errno = 0;
+	v = strtod(arg, &end);
+	if (errno || end == arg || *end || !(v >= min && v <= max)) {
+		fprintf(stderr, "invalid numeric argument: %s\n", arg);
+		return -1;
+	}
+	*out = v;
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -548,11 +599,11 @@ int main(int argc, char **argv)
 
 	while ((opt = getopt_long(argc, argv, "", longopts, NULL)) != -1) {
 		switch (opt) {
-		case 'c': o.cycles = atoi(optarg); break;
-		case 's': o.seconds = atof(optarg); break;
+		case 'c': if (parse_int(optarg, 1, 1000000, &o.cycles)) return 2; break;
+		case 's': if (parse_double(optarg, 0, 86400, &o.seconds)) return 2; break;
 		case 'S': o.save = optarg; break;
-		case 'a': o.apdu = atoi(optarg); break;
-		case 'i': o.apdu_interval_ms = atoi(optarg); break;
+		case 'a': if (parse_int(optarg, 0, 1000000, &o.apdu)) return 2; break;
+		case 'i': if (parse_int(optarg, 0, 60000, &o.apdu_interval_ms)) return 2; break;
 		case 'n': o.no_card = true; break;
 		case 'C': {
 			char *rest = optarg;

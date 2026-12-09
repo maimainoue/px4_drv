@@ -428,7 +428,8 @@ static int fsusb2n_chrdev_open(struct ptx_chrdev *chrdev)
 	int ret;
 
 	mutex_lock(&device->operation_lock);
-	ret = atomic_read(&device->available) && device->bridge_open ? 0 : -ENODEV;
+	/* 終了処理 (stopping) に入った後の open は、unbind がその参照の解放を待つため、受け付けない */
+	ret = atomic_read(&device->available) && device->bridge_open && !READ_ONCE(device->stopping) ? 0 : -ENODEV;
 	mutex_unlock(&device->operation_lock);
 	if (!ret)
 		kref_get(&device->kref);
@@ -460,17 +461,24 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	unsigned int channel = 0;
 	int ret;
 
-	if (!params || params->system != PTX_ISDB_T_SYSTEM)
-		return -EINVAL;
-	/* 周波数から UHF のチャンネルを求める。中心から外れた周波数、UHF の外 (VHF、CATV) は選局しない。 */
-	ret = fsusb2n_tuner_channel_from_khz(params->freq, &channel);
-	if (ret)
-		return -EINVAL;
+	/* tune_touched は、この要求の失敗の後処理 (tune_failed) が読む。要求ごとに、最初に落とす。 */
 	mutex_lock(&device->operation_lock);
+	device->tune_touched = false;
+	if (!params || params->system != PTX_ISDB_T_SYSTEM) {
+		ret = -EINVAL;
+		goto out;
+	}
+	/* 周波数から UHF のチャンネルを求める。中心から外れた周波数、UHF の外 (VHF、CATV) は選局しない。受信中のチャンネルには触れない。 */
+	ret = fsusb2n_tuner_channel_from_khz(params->freq, &channel);
+	if (ret) {
+		ret = -EINVAL;
+		goto out;
+	}
 	if (!atomic_read(&device->available) || !device->bridge_open || READ_ONCE(device->stopping)) {
 		ret = -ENODEV;
 		goto out;
 	}
+	device->tune_touched = true;
 	if (device->streaming)
 		fsusb2n_stop_stream(device);
 	/*
@@ -484,6 +492,8 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	ret = fsusb2n_bus_lock(device);
 	if (!ret) {
 		em2874_set_deadline(&device->em2874, ~(u64)0);
+		/* 書き込みの途中で失敗しても、チューナーは動き出していることがあるため、閉じるときに待機を送る */
+		device->tuner_active = true;
 		ret = fsusb2n_rx_tune(&device->em2874, channel);
 		mutex_unlock(&device->bus_lock);
 	}
@@ -527,8 +537,17 @@ static int fsusb2n_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 			device->lock_seen = true;
 			device->lock_time_ms = fsusb2n_now_ms();
 		}
-		if (*locked && READ_ONCE(device->capture_enabled) && !device->streaming)
+		if (*locked && READ_ONCE(device->capture_enabled) && !device->streaming) {
 			ret = fsusb2n_start_stream(device);
+			/*
+			 * ロックの後の受信の開始の失敗は、再試行しても同じ失敗を、期限つきの転送のまま最大 300 回繰り返す。
+			 * ptx_chrdev に再試行させず、-ECANCELED で選局を打ち切る (元のエラーはログへ残す)。
+			 */
+			if (ret && ret != -ERESTARTSYS) {
+				dev_warn_ratelimited(device->dev, "FSUSB2N start stream failed after lock: %d\n", ret);
+				ret = -ECANCELED;
+			}
+		}
 	}
 	mutex_unlock(&device->operation_lock);
 	return ret;
@@ -578,7 +597,7 @@ static int fsusb2n_chrdev_read_signal_strength(struct ptx_chrdev *chrdev, u32 *v
 }
 
 /*
- * 選局の要求が失敗を返した。周波数は設定済みのことがあり (ロックの待ちの失敗)、tuned は待機の判定のために残す。
+ * 選局の要求が失敗を返した。周波数は設定済みのことがあり (ロックの待ちの失敗)。tuned は選局の成功を表し、受信の再開の判定に使う (待機の判定は tuner_active)。
  * 後からロックした周波数の TS を、失敗した選局先の TS として流さないよう、次の選局まで受信を再開しない。
  */
 static void fsusb2n_chrdev_tune_failed(struct ptx_chrdev *chrdev)
@@ -586,8 +605,11 @@ static void fsusb2n_chrdev_tune_failed(struct ptx_chrdev *chrdev)
 	struct fsusb2n_device *device = chrdev->priv;
 
 	mutex_lock(&device->operation_lock);
-	device->tune_failed = true;
-	fsusb2n_stop_stream(device);
+	/* 周波数を拒否しただけで、前の受信にも機器にも触れていないときは、受信中のチャンネルを止めない */
+	if (device->tune_touched) {
+		device->tune_failed = true;
+		fsusb2n_stop_stream(device);
+	}
 	mutex_unlock(&device->operation_lock);
 }
 
@@ -631,8 +653,9 @@ static void fsusb2n_close_bridge(struct fsusb2n_device *device)
 	if (device->bridge_open) {
 		if (atomic_read(&device->available)) {
 			em2874_set_deadline(&device->em2874, ~(u64)0);
-			if (device->tuned)
+			if (device->tuner_active)
 				fsusb2n_rx_standby(&device->em2874);
+			device->tuner_active = false;
 			em2874_shutdown(&device->em2874);
 		}
 		device->bridge_open = false;
