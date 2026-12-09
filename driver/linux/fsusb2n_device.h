@@ -65,6 +65,8 @@ struct fsusb2n_device {
 	bool capture_enabled;
 	bool streaming;
 	bool tuned;
+	/* 選局の要求が失敗を返した後、次の選局まで真。周波数が設定済みのまま、後からロックした TS を、失敗した選局先の TS として流さない。 */
+	bool tune_failed;
 	/*
 	 * ロックを確認した直後の復調は安定せず、TEI が付いた乱れたパケットが続く。start_stream は、最初にロックを確認してから
 	 * FSUSB2N_LOCK_SETTLE_MS が経つまで、TS を有効にしない。

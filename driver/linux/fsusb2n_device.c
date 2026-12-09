@@ -443,6 +443,7 @@ static int fsusb2n_chrdev_release(struct ptx_chrdev *chrdev)
 	WRITE_ONCE(device->capture_enabled, false);
 	fsusb2n_stop_stream(device);
 	device->tuned = false;
+	device->tune_failed = false;
 	mutex_unlock(&device->operation_lock);
 	kref_put(&device->kref, fsusb2n_device_release);
 	return 0;
@@ -478,6 +479,7 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	 */
 	ptx_chrdev_discard_pending(chrdev);
 	device->tuned = false;
+	device->tune_failed = false;
 	device->lock_seen = false;
 	ret = fsusb2n_bus_lock(device);
 	if (!ret) {
@@ -508,7 +510,8 @@ static int fsusb2n_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 		return -EINVAL;
 	*locked = false;
 	mutex_lock(&device->operation_lock);
-	if (!device->tuned) {
+	/* 失敗を返した選局は、後からロックしても確認しない (ロックの確認の呼び出しから、受信を再開しない) */
+	if (!device->tuned || device->tune_failed) {
 		mutex_unlock(&device->operation_lock);
 		return 0;
 	}
@@ -550,7 +553,7 @@ static int fsusb2n_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 		}
 		WRITE_ONCE(device->capture_enabled, true);
 		/* 選局の前の開始は、選局の完了 (ロックの確認) まで、USB の受信を始めない */
-		if (device->tuned) {
+		if (device->tuned && !device->tune_failed) {
 			ret = fsusb2n_start_stream(device);
 			if (ret)
 				WRITE_ONCE(device->capture_enabled, false);
@@ -574,6 +577,20 @@ static int fsusb2n_chrdev_read_signal_strength(struct ptx_chrdev *chrdev, u32 *v
 	return -EOPNOTSUPP;
 }
 
+/*
+ * 選局の要求が失敗を返した。周波数は設定済みのことがあり (ロックの待ちの失敗)、tuned は待機の判定のために残す。
+ * 後からロックした周波数の TS を、失敗した選局先の TS として流さないよう、次の選局まで受信を再開しない。
+ */
+static void fsusb2n_chrdev_tune_failed(struct ptx_chrdev *chrdev)
+{
+	struct fsusb2n_device *device = chrdev->priv;
+
+	mutex_lock(&device->operation_lock);
+	device->tune_failed = true;
+	fsusb2n_stop_stream(device);
+	mutex_unlock(&device->operation_lock);
+}
+
 static const struct ptx_chrdev_operations fsusb2n_chrdev_ops = {
 	.init = fsusb2n_chrdev_init,
 	.term = fsusb2n_chrdev_term,
@@ -587,6 +604,7 @@ static const struct ptx_chrdev_operations fsusb2n_chrdev_ops = {
 	.read_signal_strength = fsusb2n_chrdev_read_signal_strength,
 	.read_cnr = NULL,
 	.read_cnr_raw = NULL,
+	.tune_failed = fsusb2n_chrdev_tune_failed,
 };
 
 /* ---- 寿命 ---- */

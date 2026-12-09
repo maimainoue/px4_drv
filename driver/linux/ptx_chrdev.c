@@ -476,6 +476,9 @@ static int ptx_chrdev_tune(struct ptx_chrdev *chrdev, enum ptx_system_type syste
 	 * TS を失わないため。
 	 */
 
+	if (ret && chrdev->ops->tune_failed)
+		chrdev->ops->tune_failed(chrdev);
+
 	return ret;
 }
 

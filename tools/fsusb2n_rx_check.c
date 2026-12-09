@@ -135,6 +135,9 @@ struct ts_stat {
 	size_t leftover_len;
 	bool synced;
 	int last_cc[0x2000];
+	/* 同じ CC の重複を、内容の一致と 1 回だけの許可で判定するための、PID ごとの直前のパケットと重複の履歴 */
+	u8 last_pkt[0x2000][PKT];
+	bool last_dup[0x2000];
 	FILE *save;
 };
 
@@ -155,13 +158,29 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		return;
 	if (adapt && p[4] >= 1 && (p[5] & 0x80)) { /* discontinuity_indicator */
 		s->last_cc[pid] = payload ? cc : -1;
+		s->last_dup[pid] = false;
 		return;
 	}
 	if (!payload)
 		return;
-	if (s->last_cc[pid] >= 0 && cc != s->last_cc[pid] && cc != ((s->last_cc[pid] + 1) & 15))
-		s->cc_err++;
+	u8 cmp[PKT];
+
+	memcpy(cmp, p, PKT);
+	/* 重複の比較は、PCR (adaptation field のフラグ 0x10 が立つとき 6 バイト) を除く (tools/ts_check.py の comparable と同じ) */
+	if (adapt && p[4] >= 7 && p[4] <= 183 && (p[5] & 0x10))
+		memset(cmp + 6, 0, 6);
+	if (s->last_cc[pid] >= 0 && cc != ((s->last_cc[pid] + 1) & 15)) {
+		/* 同じ CC は、内容が一致するパケットの重複を、1 回だけ許す (H.222.0)。内容が違う、または 2 回続く場合は誤り */
+		bool dup = cc == s->last_cc[pid] && !s->last_dup[pid] && !memcmp(cmp, s->last_pkt[pid], PKT);
+
+		if (!dup)
+			s->cc_err++;
+		s->last_dup[pid] = dup;
+	} else {
+		s->last_dup[pid] = false;
+	}
 	s->last_cc[pid] = cc;
+	memcpy(s->last_pkt[pid], cmp, PKT);
 }
 
 /* 188 バイトの境界を保ち、同期を失ったら 0x47 を探し直す。前回の端数は、次の入力の前へ連結する。 */

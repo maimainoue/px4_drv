@@ -696,8 +696,12 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 	}
 	if (resume) {
 		if (ret && parent_.tuned_) {
-			/* 周波数を書き換える前に失敗した。前のチャンネルのまま設定が残っているため、その受信を戻す。 */
-			parent_.StartUsbStream();
+			/*
+			 * 周波数を書き換える前に失敗した。前のチャンネルのまま設定が残っているため、その受信を戻す。
+			 * 戻せなければ、配信側は TS を待ち続けてしまうため、受信の異常として通知する。選局の失敗 (ret) は保つ。
+			 */
+			if (parent_.StartUsbStream() && parent_.buffer_)
+				parent_.buffer_->NotifyStreamFailure();
 		} else if (parent_.defer_restart_) {
 			/* TuneOverride が、ロックを確認してから再開する */
 			parent_.restart_pending_ = true;
