@@ -93,7 +93,7 @@ PIX-DT295 と GV-MVP/XZ は、Linux、Windows、macOS (Intel Mac、macOS 11) の
 > [stz2012/recpt1](https://github.com/stz2012/recpt1) や [recisdb](https://github.com/kazuki0824/recisdb-rs) では、当該機種にて C13ch ~ C62ch を正常に選局できないことが報告されています（[詳細はこちら](https://github.com/tsukumijima/px4_drv/issues/16)）。  
 > ただし、C13ch ~ C24ch 以外のチャンネルであれば、stz2012/recpt1 や recisdb でも問題なく選局・受信が可能です。
 
-PX-S1UD V2.0 / PX-Q1UD は Siano RIO 系の別プロトコルです。Windows/macOS DriverHost と Linux px4_drv の `/dev/px4video*` 経路、ファームウェア、検証状況は [Siano チューナーの説明](siano_tuners.md)を参照してください。Linux 標準 `smsusb` ドライバーも同じ USB ID を扱うため、同じ USB function はどちらか一方のドライバーへ割り当てます。
+PX-S1UD V2.0 / PX-Q1UD は Siano RIO 系の別プロトコルです。Windows/macOS DriverHost と Linux px4_drv の `/dev/sianovideo*` 経路、ファームウェア、検証状況は [Siano チューナーの説明](siano_tuners.md)を参照してください。Linux 標準 `smsusb` ドライバーも同じ USB ID を扱うため、同じ USB function はどちらか一方のドライバーへ割り当てます。
 
 ## 機種別資料
 

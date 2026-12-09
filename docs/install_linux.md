@@ -47,6 +47,10 @@ Ubuntu / Debian 環境では Debian パッケージを使用してインスト�
 > $ sudo apt install -y ../px4-drv-dkms_0.7.1_all.deb
 > ```
 > 上記コマンドで、生成した px4_drv の Debian パッケージをインストールできます。
+>  
+> `./build_deb.sh` が呼ぶ `dkms mkdeb` は、Debian 13 の dkms 3.2.2 には存在せず、その環境では Debian パッケージを生成できません。  
+> `dkms mkdeb` がある環境 (Ubuntu 22.04 の dkms 2.8.7 で確認) で生成してください。生成したパッケージは、Debian 13 の dkms 3.2.2 へインストールできることを確認しています。  
+> そのほかのディストリビューションや dkms の版での動作は未確認です (経緯: [#36](https://github.com/maimainoue/px4_drv/issues/36))。
 
 #### DKMS を使用してインストールする
 
@@ -176,11 +180,12 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 
 ##### PLEX PX-S1UD V2.0 / PX-Q1UD を接続した場合
 
-	$ ls /dev/px4video*
-	/dev/px4video0
+	$ ls /dev/sianovideo*
+	/dev/sianovideo0  /dev/sianovideo1  /dev/sianovideo2  /dev/sianovideo3
 
-受信できるのは ISDB-T のみで、USB function ごとに 1 つのデバイスファイルが作成されます。PX-S1UD V2.0 の USB function は 1 つです。
-Linux 標準の `smsusb` ドライバーも同じ USB ID に結び付くため、先に `smsusb` から unbind する必要があります。詳細は [Siano の別紙](siano_tuners.md) を参照してください。
+受信できるのは ISDB-T のみで、USB function ごとに 1 つのデバイスファイルが作成されます。PX-S1UD V2.0 の USB function は 1 つ、PX-Q1UD は 4 つです。
+PX-W3U4 などの `/dev/px4video*` と番号が混ざらないよう、別の名前を使います。どのファイルがどの USB function に対応するかは接続順で決まるため、特定の受信機を使いたい場合は `udevadm info -a /dev/sianovideo0` で USB のポート位置を確認してください。
+Linux 標準の `smsusb` ドライバーも同じ USB ID に結び付くため、先に `smsusb` から unbind する必要があります。DKMS と deb でのインストールでは、`/etc/modprobe.d/px4-siano-blacklist.conf` で `smsusb` と `smsdvb` の自動ロードを止めます。他の Siano 製 DVB 受信機を `smsusb` で使っている場合は、このファイルを削除してください。詳細は [Siano の別紙](siano_tuners.md) を参照してください。
 
 ##### Sony CECH-ZD1 J を接続した場合
 
