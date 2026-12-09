@@ -48,6 +48,8 @@
 #define TS_URBS 8
 #define TS_URB_SIZE (512 * 64)
 #define LOCK_TIMEOUT_MS 5000
+/* 最後の受信から終了までの空白が、これ以上なら、受信が途中で止まったとして失敗にする (通常の転送の間隔の最大は 109 ms 以下) */
+#define RX_STALL_MS 1000.0
 #define PKT 188
 
 static double now_msf(void)
@@ -127,7 +129,7 @@ struct ts_stat {
 	unsigned long packets, bytes;
 	unsigned long sync_loss, sync_skipped;
 	unsigned long tei, cc_err, transfers;
-	double first_ms, last_ms, max_gap_ms;
+	double first_ms, last_ms, max_gap_ms, tail_gap_ms;
 	/* 未同期の間は、次の同期バイトを確かめるため、最大 2 パケット - 1 バイトを持ち越す */
 	u8 leftover[2 * PKT];
 	size_t leftover_len;
@@ -268,6 +270,12 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 		struct timeval tv = { 0, 100000 };
 
 		libusb_handle_events_timeout(lc, &tv);
+	}
+	/* 最後の受信から終了までの空白。途中で止まった受信を、max_gap と成功の判定へ反映する。 */
+	if (s->first_ms) {
+		s->tail_gap_ms = now_msf() - s->last_ms;
+		if (s->tail_gap_ms > s->max_gap_ms)
+			s->max_gap_ms = s->tail_gap_ms;
 	}
 	stop = true;
 	for (i = 0; i < TS_URBS; i++)
@@ -502,7 +510,7 @@ out:
 	       s->sync_skipped, s->tei, s->cc_err, s->max_gap_ms, rx_errors, now_msf() - t0);
 	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 */
 	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err &&
-		  (o->seconds <= 0 || s->packets > 0);
+		  (o->seconds <= 0 || (s->packets > 0 && s->tail_gap_ms < RX_STALL_MS));
 	free(s);
 	return ret;
 }

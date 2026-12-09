@@ -155,5 +155,6 @@ int ptx_chrdev_context_remove_group(struct ptx_chrdev_context *chrdev_ctx,
 				    unsigned int minor_base);
 void ptx_chrdev_group_destroy(struct ptx_chrdev_group *chrdev_group);
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len);
+void ptx_chrdev_discard_pending(struct ptx_chrdev *chrdev);
 
 #endif

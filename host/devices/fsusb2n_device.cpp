@@ -324,13 +324,25 @@ void Fsusb2nDevice::Term()
 		failed_buffer->NotifyStreamFailure();
 	/* 機器が残っている間に、観測した順序で閉じる (停止の要求は、成否にかかわらず停止済みとして扱う)。 */
 	if (bridge_open_) {
-		std::lock_guard<std::mutex> lock(bus_mutex_);
-		if (available_) {
-			if (tuned_)
-				fsusb2n_rx_standby(&em2874_dev_);
-			em2874_shutdown(&em2874_dev_);
+		/*
+		 * tuned_ は、Close() と SetFrequency() が mutex_ の下で読み書きする。抜去と重なっても競合しないよう、bus_mutex_ とは
+		 * 入れ子にせず (取得順は mutex_、bus_mutex_ の順)、mutex_ の下で別に読み書きする。
+		 */
+		bool was_tuned;
+		{
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			was_tuned = tuned_;
 		}
-		bridge_open_ = false;
+		{
+			std::lock_guard<std::mutex> lock(bus_mutex_);
+			if (available_) {
+				if (was_tuned)
+					fsusb2n_rx_standby(&em2874_dev_);
+				em2874_shutdown(&em2874_dev_);
+			}
+			bridge_open_ = false;
+		}
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
 		tuned_ = false;
 	}
 	available_ = false;

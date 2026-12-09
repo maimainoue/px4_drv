@@ -1470,6 +1470,17 @@ static int ptx_chrdev_put_stream_tsmf(struct ptx_chrdev *chrdev, u8 *buf, size_t
 	return ret;
 }
 
+/*
+ * 受信機が、受信を止めた後、次の受信を始める前に呼ぶ。ここまでにリングバッファへ書かれた TS (前の搬送波の TS) は、
+ * 次の read() が読まずに捨てる (TSMF の再選局と同じ仕組み)。受信中のリングバッファは reset できないため、
+ * 書き込みの累積量で境界を記録する。呼び出しの後に書かれた TS は捨てない。
+ */
+void ptx_chrdev_discard_pending(struct ptx_chrdev *chrdev)
+{
+	atomic_long_set(&chrdev->stale_end, (long)ringbuffer_written_total(chrdev->ringbuf));
+	atomic_set_release(&chrdev->stale_pending, 1);
+}
+
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len)
 {
 	int ret = 0;

@@ -472,6 +472,11 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	}
 	if (device->streaming)
 		fsusb2n_stop_stream(device);
+	/*
+	 * 受信を止めた後に、リングバッファへ残った前のチャンネルの TS を、次の read() で捨てる。
+	 * 残さないと、選局の成功の後に、前のチャンネルの TS が先に読み出される。
+	 */
+	ptx_chrdev_discard_pending(chrdev);
 	device->tuned = false;
 	device->lock_seen = false;
 	ret = fsusb2n_bus_lock(device);
