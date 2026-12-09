@@ -177,7 +177,7 @@ int Dth11Device::Init()
 	int ret = dth11_read_info(&bridge_, &info_);
 	if (ret) {
 		msg_err("DTH11 device information failed: %d%s\n", ret,
-			ret == -ENODEV ? " (not a PN2031_MxL135RF kit)" :
+			ret == -ENODEV ? " (not a PN2031_MxL135RF or SMT_LJ101 hw 0x102 kit)" :
 			ret == -ENOTSUP ? " (unsupported configuration)" : "");
 		return ret;
 	}
@@ -951,11 +951,8 @@ int Dth11Device::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
-	u8 state = 0;
-	const int ret = dth11_read_sync_state(&parent_.bridge_, &parent_.info_, &state);
-	if (!ret)
-		locked = state >= DTH11_SYNC_LOCKED;
-	return ret;
+	/* ロックの判定はキットごとに異なる (PN2031 は同期状態だけ、TC90517 系はエラーフラグも見る) */
+	return dth11_read_locked(&parent_.bridge_, &parent_.info_, &locked);
 }
 
 int Dth11Device::Receiver::SetCapture(bool capture)

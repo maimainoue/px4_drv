@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * dth11_core.h - BUFFALO DT-H11/U2 (EVA01 ブリッジ + PN2031 + MxL135RF) の共通層
+ * dth11_core.h - BUFFALO DT-H11/U2 (EVA01 ブリッジ + PN2031 + MxL135RF) と
+ *                 DT-H71/U2 のチューナー #0 (EVA01 ブリッジ + TC90517 系 + MxL13xRF) の共通層
  *
  * OS に依存しない。USB の制御転送と時刻は struct dth11_ops のコールバックで受けるため、
  * ホストの実装と自動試験 (模擬機材) が同じコードを使う。
@@ -9,7 +10,9 @@
  * 機種の資料は docs/devices/dth11.md を参照。
  *
  * 扱う範囲は地上波 (ISDB-T) の受信まで。ストリームは device モード (byte0 = 0) だけを使う。
- * この機体のファームウェアは raw モード (byte0 = 1) の有効化を拒否する。
+ * DT-H11/U2 のファームウェアは raw モード (byte0 = 1) の有効化を拒否する。DT-H71/U2 は raw を
+ * 受け付けるが、連続性エラーが出る状態があり (Issue #33)、この層は raw を扱わない。
+ * DT-H71/U2 の ISDB-S 側 (チューナー #1、hw 0x402) は対象外。
  * device モードのストリームのリンク暗号 (CEPM) は dth11_cepm.h が扱う。
  */
 #ifndef DTH11_CORE_H
@@ -30,10 +33,13 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int32_t s32;
+typedef int64_t s64;
 #endif
 
 #define DTH11_USB_VENDOR 0x0411
 #define DTH11_USB_PRODUCT 0x01da
+/* DT-H71/U2。キット (SMT_LJ101、hw 0x102) が DT-H11/U2 と異なる */
+#define DTH11_USB_PRODUCT_H71 0x01ff
 
 /* ベンダー要求。WinUSB で通るように、受け取り先は機器 (device) にする */
 #define DTH11_REQ_OUT 0x40
@@ -73,8 +79,17 @@ struct dth11_bridge {
 	u16 batch_len;
 };
 
+/* チューナー #0 のキット。機器情報のキット名で決まり、復調器とチューナーの手順が異なる */
+enum dth11_kit {
+	/* DT-H11/U2: PN2031 + MxL135RF (キット名 PN2031_MxL135RF) */
+	DTH11_KIT_PN2031 = 0,
+	/* DT-H71/U2: TC90517 系 + MxL13xRF (キット名 SMT_LJ101、hw 0x102)。チューナーは復調器の中継経由 */
+	DTH11_KIT_LJ101,
+};
+
 /* 機器情報 TLV (wValue 0 / wIndex 0xC0DE) の内容のうち、この層が使うもの */
 struct dth11_info {
+	enum dth11_kit kit;
 	char model_name[64];
 	char maker[64];
 	char serial[64];
@@ -108,15 +123,21 @@ struct dth11_info {
 #define DTH11_PRESENT_IF 0x04000
 #define DTH11_PRESENT_OPTS 0x08000
 
-/* ロックの状態。復調器のレジスタ 0x0A の下位 4 ビット (同期状態) が 9 以上で完全ロック */
+/*
+ * ロックの状態。PN2031 は復調器のレジスタ 0x0A の下位 4 ビット (同期状態) が 9 以上で完全ロック。
+ * TC90517 系 (DT-H71/U2) は、レジスタ 0xB0 の下位 4 ビットが 8 以上で、かつエラーフラグ (0x80) の
+ * 0x28 が立っていないとき。キットごとの判定は dth11_read_locked() を使う。
+ */
 #define DTH11_SYNC_LOCKED 9
+#define DTH11_SYNC_LOCKED_LJ101 8
 
 struct dth11_signal {
 	u8 sync_state;
 	bool locked;
 	/* C/N (0.1 dB)。測定が完了していないときは valid_cnr が false */
 	bool valid_cnr;
-	u16 cnr_raw;
+	/* 復調器の生値。PN2031 は 16 ビット、TC90517 系は 24 ビット */
+	u32 cnr_raw;
 	int cnr_tenth_db;
 	/* チューナーの信号強度 (0.001 単位の相対値)。純正ドライバーの式による */
 	int strength;
@@ -156,8 +177,10 @@ int dth11_tune(struct dth11_bridge *br, const struct dth11_info *info, u32 freq_
 u32 dth11_uhf_freq_hz(int channel);
 
 int dth11_read_signal(struct dth11_bridge *br, const struct dth11_info *info, struct dth11_signal *sig);
-/* 復調器の同期状態だけを読む (ロック待ちの周期処理用) */
+/* 復調器の同期状態だけを読む (ロック待ちの周期処理用)。ロックの判定は dth11_read_locked() で行う */
 int dth11_read_sync_state(struct dth11_bridge *br, const struct dth11_info *info, u8 *sync_state);
+/* ロック待ちの周期処理用。キットごとの判定でロックしているかを返す */
+int dth11_read_locked(struct dth11_bridge *br, const struct dth11_info *info, bool *locked);
 
 int dth11_stream_enable(struct dth11_bridge *br, const struct dth11_info *info, enum dth11_stream_mode mode);
 int dth11_stream_disable(struct dth11_bridge *br);
@@ -179,6 +202,12 @@ int dth11_vendor_in(struct dth11_bridge *br, u8 path_flags, u16 value, u16 index
 
 /* C/N の生値 (レジスタ 0x46/0x47) から 0.1 dB 単位。0 と 19648 以上は 0、788 未満は 300 (30.0 dB) */
 int dth11_cnr_tenth_db_from_raw(u16 raw);
+/*
+ * TC90517 系 (DT-H71/U2) の C/N の生値 (レジスタ 0x8B..0x8D の 24 ビット) から 0.001 dB 単位。
+ * X = log10(5505024 / raw) の 4 次式 (240X^4 - 1600X^3 + 3900X^2 + 5491X + 3097.5) で、35 dB を上限にする。
+ * 整数だけで計算する (カーネルでは浮動小数点を使えないため)。raw が 0 のときは 0。
+ */
+int dth11_cnr_mdb_lj101_from_raw(u32 raw);
 /* MxL135RF の周波数ワード (整数部と 1/64 MHz 単位の小数) */
 u16 dth11_rf_tune_word(u32 freq_hz);
 /* MxL135RF の初期化表を機器情報で補正して out (22 個) に書く。IF が 0 のとき -EINVAL */
