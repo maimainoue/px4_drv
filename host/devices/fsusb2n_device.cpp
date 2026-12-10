@@ -3,7 +3,9 @@
 #include "fsusb2n_device.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <limits>
 #include <new>
@@ -225,10 +227,18 @@ int Fsusb2nDevice::Init()
 	const auto &config = device_def_.configs;
 	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
 	max_urbs_ = util::wtoui(config.Get(L"Fsusb2nMaxUrbs", L"8"));
-	lock_settle_ms_ = util::wtoui(config.Get(L"Fsusb2nLockSettleMs", L"300"));
+	/* util::wtoui() は桁あふれを検出せず、4294967296 が 0 になる。この設定は、桁あふれも拒否する。 */
+	{
+		const std::wstring settle = config.Get(L"Fsusb2nLockSettleMs", L"300");
+		wchar_t *settle_end = nullptr;
+		errno = 0;
+		const unsigned long settle_value = std::wcstoul(settle.c_str(), &settle_end, 10);
+		if (errno || settle_end == settle.c_str() || *settle_end || settle_value > kLockSettleMsMax)
+			return -EINVAL;
+		lock_settle_ms_ = static_cast<unsigned int>(settle_value);
+	}
 	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
-	    !max_urbs_ || max_urbs_ > 64 ||
-	    lock_settle_ms_ > kLockSettleMsMax)
+	    !max_urbs_ || max_urbs_ > 64)
 		return -EINVAL;
 	receiver_packets_ = packets;
 

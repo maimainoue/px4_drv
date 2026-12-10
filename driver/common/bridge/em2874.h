@@ -181,8 +181,8 @@ void em2874_set_available(struct em2874 *dev, bool available);
 void em2874_set_deadline(struct em2874 *dev, u64 deadline_ms);
 
 /*
- * レジスター。reg_write は、GPIO (0x80) を書くとき、その値を記録する。
- * 0x80 への直接の書き込みは、この API では -EINVAL で断る (冒頭の理由による)。
+ * レジスター。0x80 (GPIO) への直接の書き込みは、この API では -EINVAL で断る (冒頭の理由による)。
+ * GPIO を書いて値を記録するのは、内部の手順 (初期化、終了、カードのリセット) だけ。
  */
 int em2874_reg_read(struct em2874 *dev, u16 reg, u8 *value);
 int em2874_reg_write(struct em2874 *dev, u16 reg, u8 value);

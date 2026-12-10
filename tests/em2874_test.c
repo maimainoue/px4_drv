@@ -781,6 +781,8 @@ static void test_card_exchange_splits_buffer_by_64(void)
 		if (m.log[i].request_type == EM2874_REQ_OUT) {
 			CHECK(m.log[i].index == (writes ? 0x0240 : 0x0200));
 			CHECK(m.log[i].len == (writes ? 6 : 64));
+			/* 各チャンクの中身も、要求の該当位置と一致する (記録は先頭の 16 バイトまで) */
+			CHECK(!memcmp(m.log[i].data, req + (writes ? 64 : 0), writes ? 6 : 16));
 			writes++;
 		} else {
 			CHECK(m.log[i].index == (reads ? 64 : 0));

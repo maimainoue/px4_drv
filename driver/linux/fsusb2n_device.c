@@ -339,11 +339,15 @@ static int fsusb2n_stop_stream(struct fsusb2n_device *device)
 {
 	int ret = 0, step;
 
-	if (!device->streaming)
+	/* URB の停止が済んでいても、機器側の停止が失敗したままなら、機器側の手順をやり直す */
+	if (!device->streaming && !device->stop_pending)
 		return 0;
-	if (device->bus_initialized)
-		ret = itedtv_bus_stop_streaming(&device->stream_bus);
-	device->streaming = false;
+	if (device->streaming) {
+		if (device->bus_initialized)
+			ret = itedtv_bus_stop_streaming(&device->stream_bus);
+		device->streaming = false;
+	}
+	device->stop_pending = false;
 	if (atomic_read(&device->available)) {
 		step = fsusb2n_bus_lock(device);
 		if (!step) {
@@ -353,7 +357,11 @@ static int fsusb2n_stop_stream(struct fsusb2n_device *device)
 		}
 		if (!ret)
 			ret = step;
+		if (step)
+			device->stop_pending = true;
 		step = usb_set_interface(device->usb_dev, FSUSB2N_TS_INTERFACE, FSUSB2N_TS_ALT_STOP);
+		if (step)
+			device->stop_pending = true;
 		if (!ret)
 			ret = step;
 	}
@@ -405,6 +413,7 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 		return ret;
 	}
 	device->streaming = true;
+	device->stop_pending = false;
 	return 0;
 }
 

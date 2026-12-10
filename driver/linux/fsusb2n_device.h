@@ -74,6 +74,8 @@ struct fsusb2n_device {
 	 * チューナーが待機を必要とする状態は、ブリッジを閉じるまで保つ。
 	 */
 	bool tuner_active;
+	/* URB の停止は済んだが、機器側の停止 (TS の無効化、alt 0) が失敗した。停止の再試行で、機器側だけをやり直す。 */
+	bool stop_pending;
 	/*
 	 * ロックを確認した直後の復調は安定せず、TEI が付いた乱れたパケットが続く。start_stream は、最初にロックを確認してから
 	 * FSUSB2N_LOCK_SETTLE_MS が経つまで、TS を有効にしない。

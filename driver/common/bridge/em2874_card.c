@@ -18,11 +18,27 @@
  */
 #define EM2874_CARD_FIRST_POLL_WAIT_MS 8U
 
+/*
+ * 観測した固定の待ちは維持するが、操作全体の絶対期限の内に収まらないときは、待たずに -ETIMEDOUT を返す
+ * (待った後の次の転送で初めて期限切れになり、期限を大きく超えて戻るのを避ける)。
+ */
+static int em2874_card_sleep(struct em2874 *dev, u64 deadline, u32 ms)
+{
+	if (deadline != ~(u64)0 && dev->ops->now_ms(dev->priv) + ms > deadline)
+		return -ETIMEDOUT;
+	dev->ops->msleep(dev->priv, ms);
+	return 0;
+}
+
 /* 0x70 が READY になるまで待つ。first_wait_ms は最初の読み出しの前の待ち。 */
 static int em2874_card_wait_ready(struct em2874 *dev, u64 deadline, u32 first_wait_ms)
 {
-	if (first_wait_ms)
-		dev->ops->msleep(dev->priv, first_wait_ms);
+	if (first_wait_ms) {
+		int wait_ret = em2874_card_sleep(dev, deadline, first_wait_ms);
+
+		if (wait_ret)
+			return wait_ret;
+	}
 	for (;;) {
 		u8 status;
 		int ret = em2874_reg_read_dl(dev, deadline, EM2874_REG_CARD_STATUS, &status);
@@ -39,7 +55,9 @@ static int em2874_card_wait_ready(struct em2874 *dev, u64 deadline, u32 first_wa
 		/* 3、4 (ATR の受信の途中) と 0x80 (こちらが書いた開始の表示) は、完了を待つ。 */
 		if (dev->ops->now_ms(dev->priv) >= deadline)
 			return -ETIMEDOUT;
-		dev->ops->msleep(dev->priv, EM2874_CARD_POLL_MS);
+		ret = em2874_card_sleep(dev, deadline, EM2874_CARD_POLL_MS);
+		if (ret)
+			return ret;
 	}
 }
 
@@ -129,7 +147,9 @@ int em2874_card_reset(struct em2874 *dev)
 	if (ret)
 		goto fail;
 	/* 待ちは、USB と制御ロックを保持せずに行う (呼び出し側の責任。em2874.h の ops->msleep) */
-	dev->ops->msleep(dev->priv, EM2874_CARD_RESET_WAIT_MS);
+	ret = em2874_card_sleep(dev, deadline, EM2874_CARD_RESET_WAIT_MS);
+	if (ret)
+		goto fail;
 	/* GPIO の 0x7e は、観測した遷移 (3e の次)。ビットごとの意味は未確認 */
 	ret = em2874_reg_write_dl(dev, deadline, EM2874_REG_GPIO, 0x7e);
 	if (ret)
@@ -217,8 +237,11 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 	ret = em2874_reg_write_dl(dev, deadline, EM2874_REG_CARD_STATUS, EM2874_CARD_STATUS_BUSY);
 	if (ret)
 		goto fail;
-	if (EM2874_CARD_START_WAIT_MS)
-		dev->ops->msleep(dev->priv, EM2874_CARD_START_WAIT_MS);
+	if (EM2874_CARD_START_WAIT_MS) {
+		ret = em2874_card_sleep(dev, deadline, EM2874_CARD_START_WAIT_MS);
+		if (ret)
+			goto fail;
+	}
 	ret = em2874_reg_write_dl(dev, deadline, EM2874_REG_CARD_LEN, len);
 	if (ret)
 		goto fail;

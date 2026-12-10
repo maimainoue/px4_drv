@@ -168,6 +168,13 @@ static ssize_t ptx_chrdev_read(struct file *file,
 			break;
 		}
 
+		/*
+		 * この read() がすでに旧チャンネルの TS をコピーしている間に、再選局の境界が公開された場合は、コピーした分だけで返す。
+		 * 続けると、同じ read() の戻りへ、旧チャンネルの TS の後に新チャンネルの TS が連なる。境界は残し、次の read() が、
+		 * 未読の旧 TS を捨てる。
+		 */
+		if (unlikely(atomic_read(&chrdev->stale_pending)) && remain != count)
+			break;
 		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
 		if (unlikely(atomic_read(&chrdev->stale_pending)) && atomic_xchg(&chrdev->stale_pending, 0)) {
 			/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */

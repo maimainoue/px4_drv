@@ -228,6 +228,9 @@ static void test_tune_sequence_shape(void)
 	CHECK(fsusb2n_rx_tune(&dev, FSUSB2N_CHANNEL_UHF27) == 0);
 	/* 観測した区間: 430 回の I2C の書き込みと、各 3 回の転送 (0x06、書き込み、完了の確認) */
 	CHECK(m.calls == 1290);
+	/* 転送の数が違うと、以後が記録の範囲外を読むため、ここで終える */
+	if (m.calls != 1290)
+		return;
 	for (i = 0; i + 2 < m.calls; i += 3) {
 		const struct xfer *a = &m.log[i], *b = &m.log[i + 1], *c = &m.log[i + 2];
 
@@ -464,6 +467,41 @@ static void test_tune_stops_at_failure(void)
 		/* チューナーの書き込み本体の失敗では、ゲートを閉じる試み (3 転送) が続く。 */
 		CHECK(m.calls == at + 1 || m.calls == at + 1 + 3 || m.calls == at + 1 + 2);
 	}
+	/*
+	 * チューナーの書き込み本体の完了の確認 (3 転送の 3 つ目) が失敗した場合は、直後に、ゲートを閉じる書き込み
+	 * (0x06、fe 01、完了の確認) が続く。閉じる試みを削ると、この確認が失敗する。
+	 */
+	setup(&m, &dev);
+	CHECK(fsusb2n_rx_tune(&dev, FSUSB2N_CHANNEL_UHF27) == 0);
+	{
+		struct xfer ref[1290];
+		unsigned int g;
+
+		if (m.calls != 1290)
+			return;
+		memcpy(ref, m.log, sizeof(ref));
+		for (g = 0; g + 2 < 1290; g += 3) {
+			if (ref[g + 1].index == FSUSB2N_I2C_TUNER)
+				break;
+		}
+		CHECK(g + 2 < 1290);
+		setup(&m, &dev);
+		m.fail_at = (int)(g + 2);
+		m.fail_ret = -EPIPE;
+		CHECK(fsusb2n_rx_tune(&dev, FSUSB2N_CHANNEL_UHF27) == -EPIPE);
+		CHECK(m.calls == g + 2 + 1 + 3);
+		CHECK(m.log[g + 4].index == FSUSB2N_I2C_DEMOD && m.log[g + 4].data[0] == FSUSB2N_DEMOD_REG_GATE &&
+		      m.log[g + 4].data[1] == 0x01);
+		/* ゲートを開く書き込みの完了の確認だけが失敗した場合も、閉じる試みが続く */
+		setup(&m, &dev);
+		m.fail_at = 2;
+		m.fail_ret = -EPIPE;
+		CHECK(ref[1].index == FSUSB2N_I2C_DEMOD && ref[1].data[0] == FSUSB2N_DEMOD_REG_GATE && ref[1].data[1] == 0x00);
+		CHECK(fsusb2n_rx_tune(&dev, FSUSB2N_CHANNEL_UHF27) == -EPIPE);
+		CHECK(m.calls == 3 + 3);
+		CHECK(m.log[4].index == FSUSB2N_I2C_DEMOD && m.log[4].data[0] == FSUSB2N_DEMOD_REG_GATE &&
+		      m.log[4].data[1] == 0x01);
+	}
 	/* 切断では、以後を転送しない。 */
 	setup(&m, &dev);
 	m.fail_at = 100;
@@ -520,6 +558,19 @@ static void test_wait_lock_timeout_and_errors(void)
 	CHECK(fsusb2n_rx_wait_lock(&dev, 1000, &st) == -EPIPE);
 	CHECK(m.calls == 3);
 	CHECK(fsusb2n_rx_wait_lock(NULL, 1000, &st) == -EINVAL);
+
+	/* 期限の後に得たロックは、期限内のロックとして返さない。読み出した状態は返す。 */
+	setup(&m, &dev);
+	m.states[0] = 8;
+	m.states[1] = 9;
+	m.state_n = 2;
+	CHECK(fsusb2n_rx_wait_lock(&dev, 150, &st) == -ETIMEDOUT);
+	CHECK(st == 9);
+	/* 期限の前のロックは成功する */
+	setup(&m, &dev);
+	m.states[0] = 9;
+	m.state_n = 1;
+	CHECK(fsusb2n_rx_wait_lock(&dev, 150, &st) == 0 && st == 9);
 }
 
 static void test_standby_matches_observed(void)

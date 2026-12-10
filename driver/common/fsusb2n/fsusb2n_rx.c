@@ -76,8 +76,15 @@ static int rx_tuner_write(struct em2874 *dev, const u8 *data, u16 len)
 	int ret;
 
 	ret = rx_i2c_write(dev, FSUSB2N_I2C_DEMOD, gate_open, sizeof(gate_open));
-	if (ret)
+	if (ret) {
+		/*
+		 * 開く書き込みの OUT が成功し、完了の確認だけが失敗した場合は、ゲートが開いている可能性がある。切断以外は、閉じる書き込みを
+		 * 試みて、元のエラーを返す (閉じる書き込みの失敗は、元のエラーを隠さない)。
+		 */
+		if (ret != -ENODEV)
+			(void)rx_i2c_write(dev, FSUSB2N_I2C_DEMOD, gate_close, sizeof(gate_close));
 		return ret;
+	}
 	ret = rx_i2c_write(dev, FSUSB2N_I2C_TUNER, data, len);
 	if (ret) {
 		/*
@@ -116,8 +123,12 @@ int fsusb2n_rx_identify(struct em2874 *dev)
 
 	/* ゲートを開き、チューナーのレジスター 0 を読む (stop なしの書き込みで番号を指定し、読む) */
 	ret = rx_i2c_write(dev, FSUSB2N_I2C_DEMOD, gate_open, sizeof(gate_open));
-	if (ret)
+	if (ret) {
+		/* 開く書き込みの完了の確認だけが失敗したときの、ゲートの閉鎖 (rx_tuner_write と同じ。切断では試みない) */
+		if (ret != -ENODEV)
+			(void)em2874_i2c_write(dev, FSUSB2N_I2C_DEMOD, gate_close, sizeof(gate_close), true);
 		return ret;
+	}
 	ret = em2874_i2c_write(dev, FSUSB2N_I2C_TUNER, tuner_reg0, sizeof(tuner_reg0), false);
 	if (!ret)
 		ret = em2874_i2c_read(dev, FSUSB2N_I2C_TUNER, &tuner_id, 1);
@@ -200,6 +211,9 @@ int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 		u8 v;
 		int ret;
 
+		/* 次の確認 (待ちと読み出し) を始める前に期限を過ぎていれば、待たない */
+		if (dev->ops->now_ms(dev->priv) >= deadline)
+			return -ETIMEDOUT;
 		/* 観測では、最初の確認も、復調器の初期化の約 100 ms 後だった。 */
 		dev->ops->msleep(dev->priv, FSUSB2N_LOCK_POLL_MS);
 		ret = fsusb2n_rx_read_state(dev, &v);
@@ -207,10 +221,11 @@ int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 			return ret;
 		if (state)
 			*state = v;
+		/* 読み出した状態は返すが、期限の後に得たロックは、期限内のロックとして返さない */
+		if (dev->ops->now_ms(dev->priv) > deadline)
+			return -ETIMEDOUT;
 		if (v >= FSUSB2N_DEMOD_STATE_LOCKED)
 			return 0;
-		if (dev->ops->now_ms(dev->priv) >= deadline)
-			return -ETIMEDOUT;
 	}
 }
 

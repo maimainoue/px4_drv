@@ -313,6 +313,9 @@ int em2874_ts_enable(struct em2874 *dev, bool enable)
 {
 	if (!em2874_ops_valid(dev))
 		return -EINVAL;
+	/* 切断の後は、初期化前 (-EINVAL) と区別できるよう、先に -ENODEV を返す */
+	if (enable && !dev->available)
+		return -ENODEV;
 	/* 開始は、初期化の後でなければ、受信の前提 (GPIO、カードの順序) が整っていない。停止は、いつでも行える。 */
 	if (enable && !dev->bridge_ready)
 		return -EINVAL;
