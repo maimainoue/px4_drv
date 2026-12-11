@@ -61,6 +61,8 @@ struct mock {
 	u8 last_i2c_write_first;
 	u64 now;
 	u32 sleeps[SLEEP_MAX];
+	/* 各待ちの時点で、それまでに行った転送の数 */
+	unsigned int sleep_at[SLEEP_MAX];
 	unsigned int sleep_n;
 	u32 sleep_sum;
 };
@@ -117,8 +119,10 @@ static void mock_msleep(void *priv, u32 ms)
 {
 	struct mock *m = priv;
 
-	if (m->sleep_n < SLEEP_MAX)
+	if (m->sleep_n < SLEEP_MAX) {
 		m->sleeps[m->sleep_n] = ms;
+		m->sleep_at[m->sleep_n] = m->calls;
+	}
 	m->sleep_n++;
 	m->sleep_sum += ms;
 	m->now += ms;
@@ -195,7 +199,7 @@ static void test_identify_rejects_other_units(void)
 	m.tuner_id = 0x85;
 	CHECK(fsusb2n_rx_identify(&dev) == -EOPNOTSUPP);
 	CHECK(m.calls == COUNT(observed_i2c));
-	CHECK(m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
+	CHECK(m.calls >= 2 && m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
 
 	/* 読み出しの失敗は、そのまま返す。EEPROM の識別と見なさない。 */
 	setup(&m, &dev);
@@ -215,7 +219,7 @@ static void test_identify_closes_gate_when_tuner_read_fails(void)
 	m.fail_ret = -EPIPE;
 	CHECK(fsusb2n_rx_identify(&dev) == -EPIPE);
 	/* ゲートを閉じる書き込みを試み、元のエラーを返す。 */
-	CHECK(m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
+	CHECK(m.calls >= 2 && m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
 }
 
 static void test_tune_sequence_shape(void)
@@ -266,6 +270,18 @@ static void test_tune_sequence_shape(void)
 	/* 待ちの合計: チューナーの校正と選局の待ち 240 ms と、復調器の初期化の前の 5 ms */
 	CHECK(m.sleep_sum == 245);
 	CHECK(m.sleep_n == 18);
+	/* 待ちは、観測した転送の位置で入る (待ちを隣の書き込みへ移すと、合計と回数は同じでも、機器の動作が変わる) */
+	{
+		static const struct { u32 ms; unsigned int at; } expect[] = {
+			{ 5, 108 }, { 5, 117 }, { 5, 126 }, { 30, 135 }, { 5, 144 }, { 5, 153 }, { 5, 162 }, { 30, 171 },
+			{ 5, 180 }, { 5, 189 }, { 5, 198 }, { 30, 207 }, { 10, 252 }, { 5, 351 }, { 10, 405 }, { 60, 414 },
+			{ 20, 468 }, { 5, 477 },
+		};
+
+		CHECK(m.sleep_n == COUNT(expect));
+		for (i = 0; i < COUNT(expect) && i < m.sleep_n; i++)
+			CHECK(m.sleeps[i] == expect[i].ms && m.sleep_at[i] == expect[i].at);
+	}
 }
 
 /* 選局で、チューナー (0xc0) へ書いた列を取り出す。戻り値は件数。 */
@@ -564,8 +580,16 @@ static void test_wait_lock_timeout_and_errors(void)
 	m.states[0] = 8;
 	m.states[1] = 9;
 	m.state_n = 2;
+	/* 期限をまたぐ読み出しは、転送の層が期限後の完了として -ETIMEDOUT にする (状態は返らなくてよい) */
 	CHECK(fsusb2n_rx_wait_lock(&dev, 150, &st) == -ETIMEDOUT);
-	CHECK(st == 9);
+	CHECK(st != 9);
+	/* 待ちは残り時間で切る。残りが 45 ms のときに、100 ms 待たない */
+	setup(&m, &dev);
+	m.states[0] = 8;
+	m.state_n = 1;
+	start = m.now;
+	CHECK(fsusb2n_rx_wait_lock(&dev, 145, &st) == -ETIMEDOUT);
+	CHECK(m.now - start <= 145 + 10);
 	/* 期限の前のロックは成功する */
 	setup(&m, &dev);
 	m.states[0] = 9;

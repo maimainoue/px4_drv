@@ -518,6 +518,13 @@ static void test_deadline_bounds_transfers(void)
 	CHECK(em2874_reg_read(&dev, 0x10, &v) == -ETIMEDOUT);
 	CHECK(em2874_reg_write(&dev, 0x10, 1) == -ETIMEDOUT);
 	CHECK(m.calls == 0);
+	/* 期限の前に始めた転送が、期限の後に完了した場合は、成功にしない。期限の前に完了すれば成功 */
+	m.now_step = 10;
+	em2874_set_deadline(&dev, m.now + 5);
+	CHECK(em2874_reg_read(&dev, 0x10, &v) == -ETIMEDOUT);
+	em2874_set_deadline(&dev, m.now + 50);
+	CHECK(em2874_reg_read(&dev, 0x10, &v) == 0);
+	m.now_step = 0;
 	em2874_set_deadline(&dev, ~(u64)0);
 	CHECK(em2874_reg_read(&dev, 0x10, &v) == 0);
 	CHECK(m.last_timeout_ms == EM2874_DEFAULT_TIMEOUT_MS);

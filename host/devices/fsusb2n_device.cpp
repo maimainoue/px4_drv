@@ -33,6 +33,28 @@ namespace {
 	constexpr int kTsAltStop = 0;
 	/* 既定は 300 ms。StartUsbStream は mutex_ を保持して待つため、設定の誤りで抜去や選局が長時間止まらないよう、上限を設ける。 */
 	constexpr unsigned int kLockSettleMsMax = 5000;
+	/*
+	 * 設定値を 10 進の数字だけの文字列として読む。util::wtoui() は符号と桁あふれを検出せず、4294967297 が 1 になる。
+	 * 前後の空白は許し、負号、数字以外、空、max を超える値は拒否する。
+	 */
+	bool ParseUnsigned(const std::wstring &text, unsigned long max, unsigned long &value)
+	{
+		const std::wstring::size_type begin = text.find_first_not_of(L" \t");
+		if (begin == std::wstring::npos)
+			return false;
+		const std::wstring::size_type end = text.find_last_not_of(L" \t") + 1;
+		unsigned long result = 0;
+		for (std::wstring::size_type i = begin; i < end; i++) {
+			if (text[i] < L'0' || text[i] > L'9')
+				return false;
+			const unsigned long digit = static_cast<unsigned long>(text[i] - L'0');
+			if (result > (max - digit) / 10)
+				return false;
+			result = result * 10 + digit;
+		}
+		value = result;
+		return true;
+	}
 	constexpr std::uint32_t kUsbVendor = EM2874_USB_VENDOR;
 	constexpr std::uint32_t kUsbProduct = EM2874_USB_PRODUCT_KTV1;
 }
@@ -225,18 +247,14 @@ int Fsusb2nDevice::Init()
 	}
 #endif
 	const auto &config = device_def_.configs;
-	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
-	max_urbs_ = util::wtoui(config.Get(L"Fsusb2nMaxUrbs", L"8"));
-	/* util::wtoui() は桁あふれを検出せず、4294967296 が 0 になる。この設定は、桁あふれも拒否する。 */
-	{
-		const std::wstring settle = config.Get(L"Fsusb2nLockSettleMs", L"300");
-		wchar_t *settle_end = nullptr;
-		errno = 0;
-		const unsigned long settle_value = std::wcstoul(settle.c_str(), &settle_end, 10);
-		if (errno || settle_end == settle.c_str() || *settle_end || settle_value > kLockSettleMsMax)
-			return -EINVAL;
-		lock_settle_ms_ = static_cast<unsigned int>(settle_value);
-	}
+	unsigned long packets_value = 0, urbs_value = 0, settle_value = 0;
+	if (!ParseUnsigned(config.Get(L"ReceiverMaxPackets", L"16384"), (std::numeric_limits<std::uint32_t>::max)(), packets_value) ||
+	    !ParseUnsigned(config.Get(L"Fsusb2nMaxUrbs", L"8"), 64, urbs_value) ||
+	    !ParseUnsigned(config.Get(L"Fsusb2nLockSettleMs", L"300"), kLockSettleMsMax, settle_value))
+		return -EINVAL;
+	const unsigned int packets = static_cast<unsigned int>(packets_value);
+	max_urbs_ = static_cast<unsigned int>(urbs_value);
+	lock_settle_ms_ = static_cast<unsigned int>(settle_value);
 	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
 	    !max_urbs_ || max_urbs_ > 64)
 		return -EINVAL;
@@ -446,12 +464,21 @@ int Fsusb2nDevice::StartUsbStream()
 	if (!ret)
 		ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
 	if (ret) {
-		SetAltSetting(kTsAltStop);
-		std::lock_guard<std::mutex> bus_lock(bus_mutex_);
-		em2874_ts_enable(&em2874_dev_, false);
+		const int alt = SetAltSetting(kTsAltStop);
+		int step;
+		{
+			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+			step = em2874_ts_enable(&em2874_dev_, false);
+		}
+		/* 後処理も失敗したときは、機器側が動いたままになる。停止の再試行 (stop_pending_) に残す */
+		stop_pending_ = alt || step;
+		/* 開始の途中で完了した転送が、新チャンネルの TS を配信バッファーへ書いていることがある。失敗した選局の後には残さない */
+		if (buffer_)
+			buffer_->Purge();
 		return ret;
 	}
 	streaming_ = true;
+	stop_pending_ = false;
 	return 0;
 }
 
@@ -461,17 +488,23 @@ int Fsusb2nDevice::StopUsbStream()
 	int ret = 0;
 	if (bus_initialized_ && streaming_)
 		ret = itedtv_bus_stop_streaming(&stream_bus_);
-	const bool was_streaming = streaming_;
+	/* URB の停止が済んでいても、機器側の停止 (TS の無効化、alt 0) が失敗したままなら、機器側の手順をやり直す */
+	const bool device_stop = streaming_ || stop_pending_;
 	streaming_ = false;
-	if (was_streaming && available_) {
+	stop_pending_ = false;
+	if (device_stop && available_) {
 		{
 			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
 			em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
 			const int step = NoteResult(em2874_ts_enable(&em2874_dev_, false));
+			if (step)
+				stop_pending_ = true;
 			if (!ret)
 				ret = step;
 		}
 		const int alt = SetAltSetting(kTsAltStop);
+		if (alt)
+			stop_pending_ = true;
 		if (!ret)
 			ret = alt;
 	}
@@ -491,12 +524,15 @@ void Fsusb2nDevice::EmitPacket(void *context, const t230c_ts_u8 *packet)
 int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
 {
 	auto &device = *static_cast<Fsusb2nDevice *>(context);
-	if (!data || !size) {
+	if (!data) {
 		device.stream_failed_ = true;
 		if (device.buffer_)
 			device.buffer_->NotifyStreamFailure();
 		return -EIO;
 	}
+	/* バルク転送は、長さ 0 で正常に完了することがある。データのない完了として扱い、受信の失敗にしない */
+	if (!size)
+		return 0;
 	if (size > kStreamBufferSize) {
 		device.stream_failed_ = true;
 		if (device.buffer_)
@@ -617,6 +653,9 @@ int Fsusb2nDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 	/* 選局が bus_mutex_ を保持している間の待ちも、操作の期限に含める (取得後に数え直すと、待った分だけ期限が延びる) */
 	const std::uint64_t deadline_ms = NowCallback(nullptr) + timeout_ms;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
+	/* 待っている間に抜去でカードが無効になったときは、期限を保存して成功を返さない */
+	if (!available_ || !card_open_)
+		return -ENODEV;
 	card_deadline_ms_ = deadline_ms;
 	return NowCallback(nullptr) >= deadline_ms ? -ETIMEDOUT : 0;
 }
@@ -689,7 +728,8 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
 	const bool resume = parent_.streaming_;
 	int ret = 0;
-	if (resume)
+	/* 前の停止が機器側で完了していないとき (stop_pending_) も、止め直してから選局を書く。止められなければ、選局へ進まない */
+	if (resume || parent_.stop_pending_)
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;
@@ -760,6 +800,9 @@ int Fsusb2nDevice::Receiver::SetCapture(bool capture)
 		/* 受信中の選局で USB の受信の再開に失敗すると、buffer_started_ は真のまま、streaming_ は偽になる。 */
 		if (capture && !parent_.streaming_ && parent_.tuned_ && !parent_.tune_unconfirmed_)
 			return parent_.StartUsbStream();
+		/* 前の SetCapture(false) で機器側の停止だけが失敗していたときは、やり直す */
+		if (!capture && parent_.stop_pending_)
+			return parent_.StopUsbStream();
 		return 0;
 	}
 	if (capture) {

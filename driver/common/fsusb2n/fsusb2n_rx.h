@@ -9,7 +9,10 @@
  *
  * 呼び出しの順序: em2874_init_bridge、em2874_card_reset (観測した順序。em2874.h)、
  * fsusb2n_rx_identify、fsusb2n_rx_tune、fsusb2n_rx_wait_lock、em2874_ts_enable(true)、
- * OS の API で SET_INTERFACE の alt 1。停止は、em2874_ts_enable(false)、alt 0、fsusb2n_rx_standby、em2874_shutdown。
+ * OS の API で SET_INTERFACE の alt 1。
+ * 観測した停止の順序は、em2874_ts_enable(false)、fsusb2n_rx_standby、em2874_shutdown (ブリッジの終了列) の後に、alt 0。
+ * Linux 版は、受信の停止 (em2874_ts_enable(false)、alt 0) を、ブリッジを閉じる (standby、shutdown) より先に行う。
+ * alt 0 の位置は、観測した順序と異なる。
  */
 #ifndef FSUSB2N_RX_H
 #define FSUSB2N_RX_H

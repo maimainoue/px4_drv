@@ -101,6 +101,8 @@ private:
 	std::atomic_bool stream_failed_{false};
 	bool bus_initialized_ = false;
 	bool streaming_ = false;
+	/* USB 転送の停止は済んだが、機器側の停止 (TS の無効化、alt 0) が失敗した。停止の再試行で、機器側だけをやり直す。 */
+	bool stop_pending_ = false;
 	bool tuned_ = false;
 	/* チューナーへ選局の書き込みを始めた後、待機 (standby) を送るまで真。tuned_ は Close() が消すが、待機の必要は Term() まで保つ。 */
 	bool tuner_active_ = false;

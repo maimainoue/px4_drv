@@ -186,6 +186,11 @@ static int fsusb2n_backend_card_detect(void *context, bool *present)
 static void fsusb2n_set_card_deadline(struct fsusb2n_device *device)
 {
 	em2874_set_deadline(&device->em2874, device->card_deadline_ms ? device->card_deadline_ms : ~(u64)0);
+	/*
+	 * PX4_CARD_SET_TIMEOUT は次のカード I/O (RESET か WRITE) の 1 回分。使った後も残すと、期限が過ぎた後に
+	 * 期限を設定し直さない呼び出しが、前回の期限で -ETIMEDOUT になる。
+	 */
+	device->card_deadline_ms = 0;
 }
 
 static int fsusb2n_backend_card_reset(void *context)
@@ -302,7 +307,8 @@ static int fsusb2n_stream_handler(void *context, void *buffer, u32 length)
 	if (length > FSUSB2N_URB_SIZE)
 		return -EOVERFLOW;
 	spin_lock_irqsave(&device->stream_lock, flags);
-	if (READ_ONCE(device->capture_enabled)) {
+	/* publish_enabled は、すべての URB の提出が成功してから立つ。提出の途中で失敗した開始の TS を、リングへ書かない。 */
+	if (READ_ONCE(device->capture_enabled) && READ_ONCE(device->publish_enabled)) {
 		device->ts_output_size = 0;
 		/* 機器の FIFO に残った前の TS を捨てる (理由と実測は FSUSB2N_TS_START_DISCARD_BYTES) */
 		if (device->start_discard_remaining) {
@@ -342,6 +348,7 @@ static int fsusb2n_stop_stream(struct fsusb2n_device *device)
 	/* URB の停止が済んでいても、機器側の停止が失敗したままなら、機器側の手順をやり直す */
 	if (!device->streaming && !device->stop_pending)
 		return 0;
+	WRITE_ONCE(device->publish_enabled, false);
 	if (device->streaming) {
 		if (device->bus_initialized)
 			ret = itedtv_bus_stop_streaming(&device->stream_bus);
@@ -396,6 +403,11 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	ret = fsusb2n_bus_lock(device);
 	if (ret)
 		return ret;
+	/* 安定待ちと bus_lock の待ちの間に終了処理が始まっていたら、TS を有効にしない */
+	if (READ_ONCE(device->stopping)) {
+		mutex_unlock(&device->bus_lock);
+		return -ENODEV;
+	}
 	em2874_set_deadline(&device->em2874, ~(u64)0);
 	ret = em2874_ts_enable(&device->em2874, true);
 	mutex_unlock(&device->bus_lock);
@@ -405,15 +417,20 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	if (!ret)
 		ret = itedtv_bus_start_streaming(&device->stream_bus, fsusb2n_stream_handler, device);
 	if (ret) {
-		usb_set_interface(device->usb_dev, FSUSB2N_TS_INTERFACE, FSUSB2N_TS_ALT_STOP);
-		if (!fsusb2n_bus_lock(device)) {
-			em2874_ts_enable(&device->em2874, false);
+		/* 後処理も失敗したときは、機器側が動いたままになる。停止の再試行 (stop_pending) に残す */
+		int cleanup = usb_set_interface(device->usb_dev, FSUSB2N_TS_INTERFACE, FSUSB2N_TS_ALT_STOP);
+		int step = fsusb2n_bus_lock(device);
+
+		if (!step) {
+			step = em2874_ts_enable(&device->em2874, false);
 			mutex_unlock(&device->bus_lock);
 		}
+		device->stop_pending = cleanup || step;
 		return ret;
 	}
 	device->streaming = true;
 	device->stop_pending = false;
+	WRITE_ONCE(device->publish_enabled, true);
 	return 0;
 }
 
@@ -488,8 +505,12 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 		goto out;
 	}
 	device->tune_touched = true;
-	if (device->streaming)
-		fsusb2n_stop_stream(device);
+	/* 前の停止が機器側で完了していないとき (stop_pending) も、止め直してから選局を書く。止められなければ、選局へ進まない */
+	if (device->streaming || device->stop_pending) {
+		ret = fsusb2n_stop_stream(device);
+		if (ret)
+			goto out;
+	}
 	/*
 	 * 受信を止めた後に、リングバッファへ残った前のチャンネルの TS を、次の read() で捨てる。
 	 * 残さないと、選局の成功の後に、前のチャンネルの TS が先に読み出される。

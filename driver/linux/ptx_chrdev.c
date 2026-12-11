@@ -149,6 +149,7 @@ static ssize_t ptx_chrdev_read(struct file *file,
 	struct ptx_chrdev_group *group = chrdev->parent;
 	u8 __user *p = buf;
 	size_t remain = count;
+	size_t snapshot;
 
 	if (unlikely(!atomic_read_acquire(&group->available)))
 		return -EIO;
@@ -169,6 +170,12 @@ static ssize_t ptx_chrdev_read(struct file *file,
 		}
 
 		/*
+		 * 再選局の境界の確認より先に、読める量を確定する。確認の後に境界が公開され、新チャンネルの TS が書かれても、
+		 * この量には入らない (境界を確認した時点で、これより前の書き込みはすべて境界の前の TS)。
+		 */
+		snapshot = ringbuffer_readable_size(chrdev->ringbuf);
+		smp_mb();
+		/*
 		 * この read() がすでに旧チャンネルの TS をコピーしている間に、再選局の境界が公開された場合は、コピーした分だけで返す。
 		 * 続けると、同じ read() の戻りへ、旧チャンネルの TS の後に新チャンネルの TS が連なる。境界は残し、次の read() が、
 		 * 未読の旧 TS を捨てる。
@@ -180,11 +187,15 @@ static ssize_t ptx_chrdev_read(struct file *file,
 			/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */
 			if (!ringbuffer_discard_until(chrdev->ringbuf, (unsigned long)atomic_long_read(&chrdev->stale_end)))
 				atomic_set(&chrdev->stale_pending, 1);
-			if (!ringbuffer_is_readable(chrdev->ringbuf))
-				continue;
+			/* 捨てた後は、読める量が変わっている。確定し直す */
+			cond_resched();
+			continue;
 		}
 
-		len = remain;
+		/* 読めるデータがない (受信の停止や切断で起こされた) ときは、従来どおり、ここまでの分で返す */
+		if (!snapshot)
+			break;
+		len = min(remain, snapshot);
 		ret = ringbuffer_read_user(chrdev->ringbuf, p, &len);
 		if (unlikely(ret || !len))
 			break;
@@ -959,8 +970,9 @@ int ptx_chrdev_context_create(const char *name, const char *devname,
 	if (IS_ERR(ctx->class)) {
 		pr_err("ptx_chrdev_context_create: class_create(\"%s\") failed.\n",
 		       name);
+		ret = PTR_ERR(ctx->class);
 		kfree(ctx);
-		return PTR_ERR(ctx->class);
+		return ret;
 	}
 
 	ret = alloc_chrdev_region(&ctx->dev_base, 0, total_num, name);

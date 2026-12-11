@@ -164,7 +164,7 @@ int fsusb2n_rx_tune(struct em2874 *dev, unsigned int channel)
 		const struct fsusb2n_tuner_step *s = &step;
 
 		rx_patch_step(i, &step, &params);
-		/* 待ちは、USB と制御ロックを保持せずに行う (呼び出し側の責任。em2874.h の ops->msleep) */
+		/* 待ちは、転送単位のロックと TS の配信のロックを保持せずに行う。選局全体を直列化するロックは、呼び出し側が保持する (em2874.h の ops->msleep) */
 		if (s->wait_ms)
 			dev->ops->msleep(dev->priv, s->wait_ms);
 		ret = rx_tuner_write(dev, s->data, s->len);
@@ -201,6 +201,8 @@ int fsusb2n_rx_read_state(struct em2874 *dev, u8 *state)
 int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 {
 	u64 deadline;
+	const u64 outer_deadline = dev ? dev->deadline_ms : ~(u64)0;
+	int ret = 0;
 
 	if (!dev || !dev->ops || !dev->ops->now_ms || !dev->ops->msleep)
 		return -EINVAL;
@@ -208,25 +210,36 @@ int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 		*state = 0;
 	deadline = dev->ops->now_ms(dev->priv) + timeout_ms;
 	for (;;) {
+		u64 now = dev->ops->now_ms(dev->priv);
+		u32 wait = FSUSB2N_LOCK_POLL_MS;
 		u8 v;
-		int ret;
 
 		/* 次の確認 (待ちと読み出し) を始める前に期限を過ぎていれば、待たない */
-		if (dev->ops->now_ms(dev->priv) >= deadline)
-			return -ETIMEDOUT;
-		/* 観測では、最初の確認も、復調器の初期化の約 100 ms 後だった。 */
-		dev->ops->msleep(dev->priv, FSUSB2N_LOCK_POLL_MS);
+		if (now >= deadline) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		/* 観測では、最初の確認も、復調器の初期化の約 100 ms 後だった。残りがその間隔より短いときは、残りで切る。 */
+		if (deadline - now < wait)
+			wait = (u32)(deadline - now);
+		dev->ops->msleep(dev->priv, wait);
+		/* 読み出しの転送にも、この期限と呼び出し側の期限の早い方を適用する */
+		em2874_set_deadline(dev, deadline < outer_deadline ? deadline : outer_deadline);
 		ret = fsusb2n_rx_read_state(dev, &v);
+		em2874_set_deadline(dev, outer_deadline);
 		if (ret)
-			return ret;
+			break;
 		if (state)
 			*state = v;
 		/* 読み出した状態は返すが、期限の後に得たロックは、期限内のロックとして返さない */
-		if (dev->ops->now_ms(dev->priv) > deadline)
-			return -ETIMEDOUT;
+		if (dev->ops->now_ms(dev->priv) > deadline) {
+			ret = -ETIMEDOUT;
+			break;
+		}
 		if (v >= FSUSB2N_DEMOD_STATE_LOCKED)
 			return 0;
 	}
+	return ret;
 }
 
 int fsusb2n_rx_standby(struct em2874 *dev)

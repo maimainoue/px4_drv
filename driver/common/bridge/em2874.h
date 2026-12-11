@@ -129,7 +129,11 @@ struct em2874_ops {
 		       void *buf, u16 len, u32 timeout_ms);
 	/* 単調増加の時刻 (ミリ秒)。必須 */
 	u64 (*now_ms)(void *priv);
-	/* 待ち。必須。USB の制御ロックや TS の配信のロックを保持したまま呼ばない (呼び出し側の責任) */
+	/*
+	 * 待ち。必須。1 回の転送だけを守るロックや、TS の配信のロックを保持したまま呼ばない (呼び出し側の責任)。
+	 * 選局の列は、観測した待ちを含めて約 1.4 秒。Linux (bus_lock) とホスト (bus_mutex_) は、この列全体を直列化する
+	 * ロックを保持したまま呼ぶため、その間のカードの操作は待たされる。観測した待ちは短縮しない。
+	 */
 	void (*msleep)(void *priv, u32 ms);
 	void (*log)(void *priv, int level, const char *fmt, ...);
 };
