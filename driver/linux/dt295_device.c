@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * PIX-DT295 (06b8:103b、06b8:105c) の Linux バックエンド (地上波)。
+ * PIX-DT295 (06b8:103b、06b8:105c) と PIX-DT195 (06b8:103a) の Linux バックエンド (地上波)。
  *
  * 設計: dt295_kernel_design.md。USB の制御転送は共通層 (driver/common/dt295/) へ ops で渡す。
  * TS は、機材内の自作プログラムが SDRAM のリングから bulk IN (0x81) へ送り、ホスト側のスレッドが
@@ -842,7 +842,8 @@ int dt295_device_init(struct dt295_device *device, struct device *dev, struct us
 
 		dev_info(dev, "DT295 %s (%04x:%04x) receiver registered (bulk IN 0x81)\n",
 			 product == DT295_USB_PRODUCT_REV01 ? "Rev.01" :
-			 product == DT295_USB_PRODUCT_REV02 ? "Rev.02" : "unknown revision",
+			 product == DT295_USB_PRODUCT_REV02 ? "Rev.02" :
+			 product == DT295_USB_PRODUCT_DT195 ? "(PIX-DT195)" : "unknown revision",
 			 le16_to_cpu(usb_dev->descriptor.idVendor), product);
 	}
 	return 0;
