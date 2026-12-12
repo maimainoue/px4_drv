@@ -18,6 +18,7 @@
 | PIXELA PIX-DT195 (`06b8:103a`) | ISDB-T | △ | △ | — | — | Linux の `px4_drv` だけ。DT295 と同じ経路で ISDB-T 1基と内蔵カードを扱う (実験的)。B-CAS カード 1 枚で、ATR と T=1 の往復を、単独と 27ch の同時受信で各 60 秒 (失敗 0) 確認した。`pcscd` 経由の APDU (B-CAS の初期設定条件コマンド) は、2 台の同時でも失敗 0。`pcscd` 経由で、27ch の 60 秒の録画のスクランブル (632,918 パケット) を、カードの ECM の復号で 0 にできた。B-CAS 以外のカード、長時間、視聴は未確認。実機確認は Linux のホスト直結、QEMU パススルー、USB/IP (WSL2) の 3 経路の 1 台まで。ホスト直結では UHF 23、26、27ch で連続性エラー 0 (27ch は 10 分)、チャンネル切り替え 450 周期で異常 0 (カード往復との同時の 300 周期を含む)、USB/IP では連続性エラーが出た。詳細は [DT295 の別紙](devices/dt295.md#pix-dt195-linux実験的) |
 | Sony CECH-ZD1 J (`054c:04b2`) | ISDB-T | ○ | △ | △ | △ | ISDB-T 1基。macOS で30分受信、カード、復号を確認済み。Linux (6.1、6.8、6.12) で、受信 (10 分の同時受信)、カード (B-CAS の往復と、`pcscd` 経由の APDU)、unbind と `rmmod` の反復を確認済み。Windows の実機は未確認。Linux は `/dev/tornevideo*`。詳細は [torne の別紙](devices/torne.md) |
 | PIXELA PIX-DT295 (`06b8:103b` / `06b8:105c`) | ISDB-T | ○ | △ | △ | △ | ISDB-T 1基と内蔵カード (実験的)。実機確認は Linux 6.12、Windows 11 (2 台の同時受信とカード)、macOS 11 の Intel Mac (2 台の同時受信と B-CAS の復号) まで。macOS では、スリープからの復帰後に選局に失敗し、`DriverHost_PX4` の再起動が必要になる。BS/CS (ISDB-S) は未実装。詳細は [DT295 の別紙](devices/dt295.md) |
+| BUFFALO DT-H11/U2 (`0411:01da`) <br> BUFFALO DT-H71/U2 (`0411:01ff`、ISDB-T 側だけ) | ISDB-T | — | — | △ | △ | 実験的。ISDB-T 1基。device モードは、純正の `CoBDACom.dll` を利用者が用意する (内蔵カードは未対応)。DT-H71/U2 は raw モード (`Dth11StreamMode="raw"`) も選べるが、実機は Linux のユーザー空間のホストの 1 台だけで、Windows と macOS、長時間、失敗時の動作は未確認。詳細は [DT-H11/U2 の別紙](devices/dth11.md) と [DT-H71/U2 の別紙](devices/dth71.md) |
 | I-O DATA GV-MVP/XZ (`04bb:0530`。実機確認は XZ2 の 1 台) | ISDB-T | ○ | △ | △ | △ | ISDB-T 1基と内蔵カード (実験的)。実機確認は Linux 6.12、Windows 11 (10 分の受信とカード)、macOS 11 の Intel Mac (11 分の受信と B-CAS の復号、抜去) まで。BS/CS (ISDB-S) は未実装。XZ と XZ3 の機材は未確認。詳細は [XZ の別紙](devices/xz.md) |
 | TurboSight TBS 5530 (`734c:5530`) | ISDB-T / ISDB-C (実験的) | — | △ | △ | △ | ISDB-T 1基 (実験的)。ISDB-C (CATV。J.83 Annex C、64QAM) も受信でき、Linux と macOS の実機で確認済み。Windows は実装のみで未確認 (Windows と macOS は `ExperimentalISDBC` で有効にする)。BS/CS (ISDB-S) は衛星側の M88RS6060 が DVB-S/S2 専用のため受信できない。ファームウェア `dvb-usb-id5530.fw` は利用者が用意する (毎回の接続で送る)。実機確認は Linux 6.12 (仮想マシンへのパススルーと実機のホスト)、macOS 11 の Intel Mac (DriverHost_PX4 で 60 秒の受信)、Windows 11 (BonDriver 経由の受信、10 分) まで。連続性エラーが出る (仮想マシンのパススルー経由は 10 秒あたり数十回。実機のホストでは、この環境で 5 秒に 1,700 回ほどの飛び) が、原因は未確認。カードリーダーを持たないため B-CAS は対象外。詳細は [TBS 5530 の別紙](devices/tbs5530.md) |
 | I-O DATA GV-MVP/HZ2W (`04bb:0526`、起動前は `1738:5211`) | ISDB-T 2 系統 | ○ | △ | △ | △ | **ISDB-T 2 系統と内蔵 B-CAS カード** (実験的)。地上波の受信は、ユーザー空間のホスト (Windows の WinUSB、libusb でビルドした DriverHost_PX4) と、Linux のカーネルモジュールの両方が対象。Linux のカーネルモジュールは、`/dev/hz2wvideo0` と `/dev/hz2wvideo1` (ISDB-T) と `/dev/px4card/*` を公開する。カーネルモジュールは firmware 送信後の機器だけを扱う。カーネルモジュールの受信の実機確認は、[HZ2W の別紙](devices/hz2w.md)の「Linux のカーネルモジュールでの受信」を参照。カードだけの時点 (過去の記録) では、usbip 経由で、10 分のカード往復 (1198 回、失敗 0)、取り外し、再接続、`rmmod` まで。B-CAS 初期化命令を、Linux (libusb) 版のホストで 1000 回、Windows 版 (cold からの起動を含む) で 8 回、Windows の WinSCard 経由で 71 回、すべて成功。録画した TS の復号も確認 (先頭 40 MB)。macOS は、ビルドと自動試験だけで、実機は未確認。firmware は利用者が [fwtool](../fwtool/) で取り出して置く。詳細は [HZ2W の別紙](devices/hz2w.md) |
@@ -46,6 +47,11 @@ PIX-DT295 と GV-MVP/XZ は、Linux、Windows、macOS (Intel Mac、macOS 11) の
 
 	- T230C 系 (USB `0572:c68a` の個体は T230C2、ISDB-C / J.83B・実験的)
 	- T230A (USB `0572:689a`、ISDB-C / J.83B・実験的。J.83B は実機未確認)
+
+- BUFFALO
+
+	- DT-H11/U2 (`0411:01da`。ISDB-T のみ・実験的。詳細は [dth11.md](devices/dth11.md))
+	- DT-H71/U2 (`0411:01ff`。ISDB-T のみ・実験的。詳細は [dth71.md](devices/dth71.md))
 
 - Sony
 
@@ -104,6 +110,8 @@ PX-S1UD V2.0 / PX-Q1UD は Siano RIO 系の別プロトコルです。Windows/ma
 - [Siano RIO と対応チューナー](siano_tuners.md)
 - [Sony CECH-ZD1 J (torne)](devices/torne.md)
 - [PIXELA PIX-DT295](devices/dt295.md)
+- [BUFFALO DT-H11/U2](devices/dth11.md)
+- [BUFFALO DT-H71/U2](devices/dth71.md)
 - [I-O DATA GV-MVP/XZ](devices/xz.md)
 - [TurboSight TBS 5530](devices/tbs5530.md)
 - [I-O DATA GV-MVP/HZ2W (ISDB-T 2 系統と内蔵カード)](devices/hz2w.md)
