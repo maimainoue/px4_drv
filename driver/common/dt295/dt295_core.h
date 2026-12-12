@@ -37,6 +37,8 @@ typedef uint64_t u64;
 #define DT295_USB_VENDOR 0x06b8
 #define DT295_USB_PRODUCT_REV01 0x103b
 #define DT295_USB_PRODUCT_REV02 0x105c
+/* PIX-DT195 (TVB7600PX)。boot0 の hook と状態、I2C と復調器、取り込みブロック、機材内プログラムは DT295 と同じ手順で動くことを Linux の実機で確認した。 */
+#define DT295_USB_PRODUCT_DT195 0x103a
 
 #define DT295_TS_PACKET_SIZE 188
 #define DT295_UNIT_SIZE 192	/* 4 バイトのタイムスタンプ + 188 バイトの TS */

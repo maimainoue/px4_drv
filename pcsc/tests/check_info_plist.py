@@ -34,6 +34,12 @@ for model, (vendor_name, product_name) in required.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'
 
+# DT195 は Linux の px4_drv だけが対応する (DriverHost_PX4 は未対応のため、Info-macos.plist には載せない)
+linux_only = {'PIX-DT195': ('USB_VID_PIXELA', 'USB_PID_PIX_DT195')}
+for model, (vendor_name, product_name) in linux_only.items():
+    pair = (define[vendor_name], define[product_name])
+    assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'
+
 # macOS 用の Info-macos.plist も、同じ機種を登録していること (DriverHost_PX4 の内蔵カードリーダーを持つ機種)
 mac_text = (root / 'pcsc/Info-macos.plist').read_text(encoding='utf-8')
 for number, line in enumerate(mac_text.splitlines(), 1):
