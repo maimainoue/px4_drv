@@ -15,6 +15,7 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
+#include <linux/sched/signal.h>
 #include <linux/math64.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -149,27 +150,24 @@ static int fsusb2n_card_power_off(void *context)
 
 	mutex_lock(&device->bus_lock);
 	memset(&device->em2874.card, 0, sizeof(device->em2874.card));
-	device->card_deadline_ms = 0;
+	atomic64_set(&device->card_deadline_ms, 0);
 	mutex_unlock(&device->bus_lock);
 	return 0;
 }
 
+/*
+ * 期限は bus_lock を取らずに保存する。選局は bus_lock を約 1.4 秒保持するため、取ってから保存すると、
+ * 選局の最中の SET_TIMEOUT (PC/SC の検出は 1 秒) が期限で戻れず、続く操作も失敗する。
+ * 期限を使う操作が、ロックの待ちと取得後の確認で、この絶対期限を守る。
+ */
 static int fsusb2n_backend_card_set_timeout(void *context, u32 timeout_ms)
 {
 	struct fsusb2n_device *device = context;
-	/* 選局が bus_lock を保持している間の待ちも、操作の期限に含める。取得後に数え直すと、待った分だけ期限が延びる。 */
-	const u64 deadline_ms = fsusb2n_now_ms() + timeout_ms;
-	int ret = fsusb2n_bus_lock(device);
 
-	if (ret)
-		return ret;
-	/* 期限切れで断る設定は保存しない。保存すると、未給電の FD を閉じても消えず、次の FD の RESET が前の期限で失敗する。 */
-	if (fsusb2n_now_ms() >= deadline_ms)
-		ret = -ETIMEDOUT;
-	else
-		device->card_deadline_ms = deadline_ms;
-	mutex_unlock(&device->bus_lock);
-	return ret;
+	if (!atomic_read(&device->available))
+		return -ENODEV;
+	atomic64_set(&device->card_deadline_ms, fsusb2n_now_ms() + timeout_ms);
+	return 0;
 }
 
 /* カードの有無を知るレジスターは未確認。内蔵のカードがあるものとして扱い、不在は、リセットの失敗 (-EIO) で現れる。 */
@@ -186,16 +184,21 @@ static int fsusb2n_backend_card_detect(void *context, bool *present)
 }
 
 /*
- * カードの I/O のための bus_lock。終了処理 (stopping) の後は、開いたままのカード FD からの要求でも、機器へ触れない。
- * stopping は bus_lock を取った後に確かめる (取る前に確かめると、待っている間に始まった終了処理を見逃す)。
+ * 期限つきの bus_lock。選局が長く保持している間も、期限で -ETIMEDOUT を返す (mutex には時間切れ付きの取得がないため、
+ * 短い間隔で取り直す。カードの I/O は 10 ms 以上かかる操作で、この待ちは問題にならない)。
  */
-static int fsusb2n_card_bus_lock(struct fsusb2n_device *device)
+static int fsusb2n_bus_lock_until(struct fsusb2n_device *device, u64 deadline_ms)
 {
-	int ret = fsusb2n_bus_lock(device);
-
-	if (ret)
-		return ret;
-	if (READ_ONCE(device->stopping)) {
+	if (!deadline_ms)
+		return fsusb2n_bus_lock(device);
+	while (!mutex_trylock(&device->bus_lock)) {
+		if (fsusb2n_now_ms() >= deadline_ms)
+			return -ETIMEDOUT;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+		usleep_range(500, 1000);
+	}
+	if (!atomic_read(&device->available) || !device->bridge_open) {
 		mutex_unlock(&device->bus_lock);
 		return -ENODEV;
 	}
@@ -203,40 +206,60 @@ static int fsusb2n_card_bus_lock(struct fsusb2n_device *device)
 }
 
 /*
+ * カードの I/O のための bus_lock。保存済みの期限までだけ待つ。
+ * consume が真 (RESET と WRITE) のときは、PX4_CARD_SET_TIMEOUT を次の 1 回分として取り出して消す。
+ * 終了処理 (stopping) の後は、開いたままのカード FD からの要求でも、機器へ触れない (stop_check)。
+ * stopping は bus_lock を取った後に確かめる (取る前に確かめると、待っている間に始まった終了処理を見逃す)。
+ */
+static int fsusb2n_card_lock(struct fsusb2n_device *device, bool consume, bool stop_check, u64 *deadline_ms)
+{
+	const u64 deadline = consume ? (u64)atomic64_xchg(&device->card_deadline_ms, 0) :
+					(u64)atomic64_read(&device->card_deadline_ms);
+	int ret = fsusb2n_bus_lock_until(device, deadline);
+
+	if (ret == -ETIMEDOUT && !consume)
+		atomic64_cmpxchg(&device->card_deadline_ms, deadline, 0);
+	if (ret)
+		return ret;
+	if (stop_check && READ_ONCE(device->stopping)) {
+		mutex_unlock(&device->bus_lock);
+		return -ENODEV;
+	}
+	*deadline_ms = deadline;
+	return 0;
+}
+
+/*
  * 呼び出し側は bus_lock を持つ。保存済みの絶対期限が過ぎていれば、機器にも受信バッファにも触れず -ETIMEDOUT を返す。
- * 期限は使った後に消す (PX4_CARD_SET_TIMEOUT は次のカード I/O 1 回分)。
+ * 期限切れのときだけ消す (RX_READY と READ は、期限内なら使った後も残し、同じ操作の繰り返しへ期限を適用する)。
  */
 static int fsusb2n_card_check_deadline(struct fsusb2n_device *device)
 {
-	const u64 deadline_ms = device->card_deadline_ms;
+	const u64 deadline_ms = atomic64_read(&device->card_deadline_ms);
 
 	if (!deadline_ms)
 		return 0;
 	if (fsusb2n_now_ms() < deadline_ms)
 		return 0;
-	device->card_deadline_ms = 0;
+	atomic64_cmpxchg(&device->card_deadline_ms, deadline_ms, 0);
 	return -ETIMEDOUT;
 }
 
-/* 呼び出し側は bus_lock を持つ。操作の絶対期限を、共通層へ渡す。 */
-static void fsusb2n_set_card_deadline(struct fsusb2n_device *device)
+/* 呼び出し側は bus_lock を持つ。操作の絶対期限 (0 は期限なし) を、共通層へ渡す。 */
+static void fsusb2n_set_card_deadline(struct fsusb2n_device *device, u64 deadline_ms)
 {
-	em2874_set_deadline(&device->em2874, device->card_deadline_ms ? device->card_deadline_ms : ~(u64)0);
-	/*
-	 * PX4_CARD_SET_TIMEOUT は次のカード I/O (RESET か WRITE) の 1 回分。使った後も残すと、期限が過ぎた後に
-	 * 期限を設定し直さない呼び出しが、前回の期限で -ETIMEDOUT になる。
-	 */
-	device->card_deadline_ms = 0;
+	em2874_set_deadline(&device->em2874, deadline_ms ? deadline_ms : ~(u64)0);
 }
 
 static int fsusb2n_backend_card_reset(void *context)
 {
 	struct fsusb2n_device *device = context;
-	int ret = fsusb2n_card_bus_lock(device);
+	u64 deadline_ms;
+	int ret = fsusb2n_card_lock(device, true, true, &deadline_ms);
 
 	if (ret)
 		return ret;
-	fsusb2n_set_card_deadline(device);
+	fsusb2n_set_card_deadline(device, deadline_ms);
 	ret = em2874_card_reset(&device->em2874);
 	em2874_set_deadline(&device->em2874, ~(u64)0);
 	mutex_unlock(&device->bus_lock);
@@ -256,7 +279,8 @@ static int fsusb2n_backend_card_set_baudrate(void *context, u32 baudrate)
 static int fsusb2n_backend_card_rx_ready(void *context, bool *ready)
 {
 	struct fsusb2n_device *device = context;
-	int ret = fsusb2n_bus_lock(device);
+	u64 deadline_ms;
+	int ret = fsusb2n_card_lock(device, false, false, &deadline_ms);
 
 	if (ret)
 		return ret;
@@ -272,7 +296,8 @@ static int fsusb2n_backend_card_read(void *context, struct px4_card_frame *frame
 {
 	struct fsusb2n_device *device = context;
 	u8 length = frame->length;
-	int ret = fsusb2n_bus_lock(device);
+	u64 deadline_ms;
+	int ret = fsusb2n_card_lock(device, false, false, &deadline_ms);
 
 	if (ret)
 		return ret;
@@ -289,11 +314,12 @@ static int fsusb2n_backend_card_read(void *context, struct px4_card_frame *frame
 static int fsusb2n_backend_card_write(void *context, const struct px4_card_frame *frame)
 {
 	struct fsusb2n_device *device = context;
-	int ret = fsusb2n_card_bus_lock(device);
+	u64 deadline_ms;
+	int ret = fsusb2n_card_lock(device, true, true, &deadline_ms);
 
 	if (ret)
 		return ret;
-	fsusb2n_set_card_deadline(device);
+	fsusb2n_set_card_deadline(device, deadline_ms);
 	ret = em2874_card_write(&device->em2874, frame->data, frame->length);
 	em2874_set_deadline(&device->em2874, ~(u64)0);
 	mutex_unlock(&device->bus_lock);

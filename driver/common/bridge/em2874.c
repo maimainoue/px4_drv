@@ -105,7 +105,7 @@ int em2874_transfer(struct em2874 *dev, u64 deadline, u8 request_type, u8 reques
 	 * 転送を始めたときは期限内でも、完了が期限の後に返ることがある。期限後の完了を成功にすると、
 	 * 呼び出し側 (カードの応答の読み出し) が、期限を過ぎた結果を確定する。
 	 */
-	if (deadline != ~(u64)0 && dev->ops->now_ms(dev->priv) > deadline)
+	if (deadline != ~(u64)0 && dev->ops->now_ms(dev->priv) >= deadline)
 		return -ETIMEDOUT;
 	return 0;
 }

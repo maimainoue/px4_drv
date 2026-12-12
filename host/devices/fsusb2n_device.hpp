@@ -57,6 +57,7 @@ private:
 		u16 value, u16 index, void *buffer, u16 length, u32 timeout_ms);
 	static void SleepCallback(void *context, u32 milliseconds);
 	static u64 NowCallback(void *context);
+	std::unique_lock<std::mutex> LockBusUntil(std::uint64_t deadline_ms);
 	static void LogCallback(void *context, int level, const char *format, ...);
 	static int StreamHandler(void *context, void *data, u32 size);
 	static void EmitPacket(void *context, const t230c_ts_u8 *packet);

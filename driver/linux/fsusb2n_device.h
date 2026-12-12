@@ -85,7 +85,7 @@ struct fsusb2n_device {
 	bool lock_seen;
 	u64 lock_time_ms;
 	/* SetCardIoTimeout で渡された絶対期限 (fsusb2n_now_ms と同じ時計)。0 は、期限なし。 */
-	u64 card_deadline_ms;
+	atomic64_t card_deadline_ms;
 	/* 切断または unbind の処理に入った。止める最中の転送の失敗は想定内なので、エラーとして記録しない。 */
 	bool stopping;
 };

@@ -53,7 +53,7 @@
 | [20261129_t2hybrid_isdbc_investigation.md](20261129_t2hybrid_isdbc_investigation.md) | Astrometa T2hybrid (`15f4:0135`) の ISDB-C 受信の調査記録。標準の Linux ドライバーでの受信結果、公式 Windows ドライバーとの USB 通信の比較、GPIO と電源の再現、未確認の事項 |
 | [20261129_t2hybrid_design.md](20261129_t2hybrid_design.md) | T2hybrid を受信機として取り込むための設計メモ。検証すべき仮説、`cx231xx` との共存、試験、段階ごとの中止条件。現行の仕様 (選局手順、TS の転送、層構成) は [devices/t2hybrid.md](devices/t2hybrid.md) へ移しました |
 | [20261201_hz2w_receiver_design.md](20261201_hz2w_receiver_design.md) | GV-MVP/HZ2W の地上波受信を共通層へ取り込むための設計メモ。層構成、先に確かめるべき危険 (同時受信、カード通信との競合)、試験、段階ごとの中止条件 |
-| [20261206_fsusb2n_receiver_design.md](20261206_fsusb2n_receiver_design.md) | 慶安 KTV-FSUSB2N / KTV-FSPCIE (`0511:0029`、Empia EM2874、Fujitsu MB86A20S、NXP TDA18211HD/C2) の追加を検討するための設計メモ (下書き)。基板の目視、USB の観測 (起動、カード、TS の開始と停止)、カード APDU と TS の同時負荷の結果、recfsusb2n の扱い (手順の資料としてだけ参照)、先に確かめるべき危険、段階ごとの中止条件 |
+| [20261206_fsusb2n_receiver_design.md](20261206_fsusb2n_receiver_design.md) | 慶安 KTV-FSUSB2N / KTV-FSPCIE (`0511:0029`、Empia EM2874、Fujitsu MB86A20S、NXP TDA18211HD/C2) の追加を検討するための設計メモ (下書き)。基板の目視、USB の観測 (起動、カード、TS の開始と停止)、カード APDU と TS の同時負荷の結果、recfsusb2n の扱い (通信手順の資料として読むことと、観測用にビルドして実行し、選局の計算の検証に使ったことを分けて記録)、先に確かめるべき危険、段階ごとの中止条件 |
 
 ## 内蔵カードリーダーの記録 (2026年7月)
 

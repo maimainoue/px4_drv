@@ -160,6 +160,11 @@ int em2874_card_reset(struct em2874 *dev)
 	ret = em2874_card_fetch(dev, deadline);
 	if (ret)
 		goto fail;
+	/* ATR は少なくとも TS と T0 の 2 バイトを持つ。1 バイトの応答を成功にすると、上位層が残りを期限まで待ち続ける。 */
+	if (dev->card.rx_len < 2) {
+		ret = -EPROTO;
+		goto fail;
+	}
 	dev->card.ready = true;
 	return 0;
 

@@ -26,6 +26,7 @@
  * 終了コード: 0 = すべての周期で、失敗、TS の乱れが 0。1 = いずれかが検出された。2 = 機器を開けない。
  */
 #include <errno.h>
+#include <inttypes.h>
 #include <getopt.h>
 #include <libusb.h>
 #include <stdarg.h>
@@ -131,7 +132,9 @@ static const struct em2874_ops ops = {
 /* ---- TS の検査 ---- */
 
 struct ts_stat {
-	unsigned long packets, bytes;
+	unsigned long packets;
+	/* 長時間の試験 (--seconds は最大 24 時間) で、32 ビットの unsigned long は約 36 分で周回する */
+	uint64_t bytes;
 	unsigned long sync_loss, sync_skipped;
 	unsigned long tei, cc_err, bad_af, transfers;
 	double start_ms, end_ms, first_ms, last_ms, max_gap_ms, tail_gap_ms;
@@ -164,9 +167,11 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->tei++;
 		return;
 	}
-	/* adaptation_field_control が 0 (予約) のパケットは破棄対象 (H.222.0)。CC の比較にも更新にも使わない (tools/ts_check.py と同じ) */
-	if (!adapt && !payload)
+	/* adaptation_field_control が 0 (予約) のパケットは破棄対象 (H.222.0)。CC の履歴は変えず、形式の誤りとして数える */
+	if (!adapt && !payload) {
+		s->bad_af++;
 		return;
+	}
 	/* adaptation field の長さがパケット内へ収まることを確かめてから読む (tools/ts_check.py の bad_af と同じ条件)。NULL PID も検査する */
 	if (adapt && ((!payload && p[4] != 183) || (payload && p[4] > 182))) {
 		s->bad_af++;
@@ -185,9 +190,14 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		/*
 		 * 不連続のパケット自身は直前と比べず、その CC と内容を、次のパケットの基準にする (ペイロードの有無によらない)。
 		 * 内容を更新しないと、同じ PID と CC の次のパケットが、不連続より前のパケットと比べられる。
+		 * 同じ CC と内容の不連続パケットが続くときも、重複は 1 回だけ許す (3 つ目からは誤り)。
 		 */
+		const bool same = payload && s->last_cc[pid] == cc && s->last_payload[pid] && !memcmp(cmp, s->last_pkt[pid], PKT);
+
+		if (same && s->last_dup[pid])
+			s->cc_err++;
+		s->last_dup[pid] = same && !s->last_dup[pid];
 		s->last_cc[pid] = cc;
-		s->last_dup[pid] = false;
 		s->last_payload[pid] = payload;
 		if (payload)
 			memcpy(s->last_pkt[pid], cmp, PKT);
@@ -287,7 +297,7 @@ static void LIBUSB_CALL on_ts(struct libusb_transfer *x)
 			}
 			s->last_ms = now;
 			s->transfers++;
-			s->bytes += (unsigned long)x->actual_length;
+			s->bytes += (uint64_t)x->actual_length;
 			/* 解析と保存の前に、前のチャンネルの FIFO の TS を捨てる (ドライバーと同じ。周期をまたいで旧チャンネルの TS を混ぜない) */
 			if (s->discard_remaining) {
 				const size_t discard = s->discard_remaining < length ? s->discard_remaining : length;
@@ -449,7 +459,9 @@ static int exchange(struct em2874 *dev, const u8 *tx, u8 txlen, u8 *rx, u8 *rxle
 /* IFS 要求 (S ブロック) の往復 */
 static int t1_ifs(struct em2874 *dev)
 {
-	u8 req[5] = { 0x00, 0xc1, 0x01, 0xfe, 0 };
+	/* 通知する IFSD は、ブリッジが 1 ブロックで受けられる INF の長さ (ブロックの上限からヘッダー 3 バイトと LRC 1 バイトを除く) に合わせる */
+	const u8 ifsd = EM2874_CARD_BLOCK_MAX - 4;
+	u8 req[5] = { 0x00, 0xc1, 0x01, ifsd, 0 };
 	u8 rx[EM2874_CARD_BLOCK_MAX], n = sizeof(rx);
 	int ret;
 
@@ -458,7 +470,7 @@ static int t1_ifs(struct em2874 *dev)
 	if (ret)
 		return ret;
 	/* NAD (rx[0]) は 0x00 (host/core/smart_card.cpp と同じ)。LRC が一致しても、別の NAD の応答は成功にしない */
-	if (n != 5 || rx[0] != 0x00 || rx[1] != 0xe1 || rx[2] != 0x01 || rx[3] != 0xfe || lrc(rx, n - 1) != rx[n - 1])
+	if (n != 5 || rx[0] != 0x00 || rx[1] != 0xe1 || rx[2] != 0x01 || rx[3] != ifsd || lrc(rx, n - 1) != rx[n - 1])
 		return -EBADMSG;
 	return 0;
 }
@@ -646,7 +658,8 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 	}
 out:
 	/* 停止は、受信の成否にかかわらず、観測した順序で行う */
-	if (ts_started || dev->bridge_ready) {
+	/* 取り消しが済んでいない転送が残るときは、同じ libusb コンテキストで同期転送を始めると、完了通知が届かず戻れなくなる */
+	if ((ts_started || dev->bridge_ready) && !rx_leaked) {
 		/* 観測した順序 (設計文書 D5): 0x5f を 00、ブリッジの終了列の後に SET_INTERFACE の alt 0 */
 		int r1 = em2874_ts_enable(dev, false);
 		int r3 = tune_attempted ? fsusb2n_rx_standby(dev) : 0;
@@ -676,12 +689,14 @@ out:
 			fprintf(stderr, "cycle %d: ftruncate failed\n", index);
 		fclose(s->save);
 	}
-	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%lu transfers=%lu sync_loss=%lu "
+	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%" PRIu64 " transfers=%lu sync_loss=%lu "
 	       "skipped=%lu tei=%lu cc=%lu bad_af=%lu save_failed=%d max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
 	       index, res->channel, ret, res->lock_ms, res->lock_state, s->packets, s->bytes, s->transfers, s->sync_loss,
 	       s->sync_skipped, s->tei, s->cc_err, s->bad_af, s->save_failed, s->max_gap_ms, rx_errors, now_msf() - t0);
 	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 (途中で回復した受信停止も、max_gap が RX_STALL_MS 以上なら失敗) */
 	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err && !s->bad_af && !s->save_failed &&
+		  /* 開始の FIFO の破棄で生じる先頭の部分パケットは最大 187 バイト。それ以上を同期の前に捨てた受信は失敗 */
+		  s->sync_skipped < PKT &&
 		  (o->seconds <= 0 || (s->packets > 0 && s->max_gap_ms < RX_STALL_MS)) &&
 		  /* 保存した TS を tools/ts_check.py が同期させるには、3 パケット (同期バイトが 188 バイト間隔で 3 つ) が要る */
 		  (!o->save || o->seconds <= 0 || s->packets >= 3);

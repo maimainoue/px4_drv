@@ -355,6 +355,13 @@ static void test_init_failure_stops_and_leaves_not_ready(void)
 		 * 書き込みの失敗は、機器が受理した書き込みを残さないよう、終了の列 (6 件) を試して、元のエラーを返す。
 		 */
 		CHECK(m.calls == (i < 3 ? i + 1 : i + 1 + 6));
+		/* 失敗した転送の次から、観測した終了列と、宛先、値、順序が一致する (件数だけでは、誤ったレジスターへの書き込みを見逃す) */
+		if (i >= 3) {
+			unsigned int k;
+
+			for (k = 0; k < COUNT(observed_stop); k++)
+				CHECK(same_xfer(&m.log[i + 1 + k], &observed_stop[k]));
+		}
 		CHECK(!dev.bridge_ready);
 		CHECK(em2874_card_reset(&dev) == -EINVAL);
 	}
@@ -534,6 +541,11 @@ static void test_deadline_bounds_transfers(void)
 	m.now_step = 10;
 	em2874_set_deadline(&dev, m.now + 5);
 	CHECK(em2874_reg_read(&dev, 0x10, &v) == -ETIMEDOUT);
+	/* 期限と同じ時刻に完了した転送も、期限切れにする (転送を始める前の判定が >= のため、完了の判定も同じにする) */
+	em2874_set_deadline(&dev, m.now + 10);
+	CHECK(em2874_reg_read(&dev, 0x10, &v) == -ETIMEDOUT);
+	em2874_set_deadline(&dev, m.now + 11);
+	CHECK(em2874_reg_read(&dev, 0x10, &v) == 0);
 	em2874_set_deadline(&dev, m.now + 50);
 	CHECK(em2874_reg_read(&dev, 0x10, &v) == 0);
 	m.now_step = 0;
@@ -963,6 +975,21 @@ static void test_card_write_short_deadline_leaves_no_busy(void)
 			m.log[i].index == EM2874_REG_CARD_STATUS));
 }
 
+/* 1 バイトの ATR は、TS と T0 がそろわないため、リセットの成功にしない。 */
+static void test_card_reset_short_atr_fails(void)
+{
+	struct mock m;
+	struct em2874 dev;
+
+	mock_reset(&m);
+	em2874_init(&dev, &mock_ops, &m, 0);
+	m.card_rx[0] = 0x3b;
+	m.card_len = 1;
+	CHECK(em2874_init_bridge(&dev) == 0);
+	CHECK(em2874_card_reset(&dev) == -EPROTO);
+	CHECK(!dev.card.ready && dev.card.rx_len == 0);
+}
+
 int main(void)
 {
 	test_replay_boot_and_atr();
@@ -998,6 +1025,7 @@ int main(void)
 	test_card_write_respects_caller_deadline();
 	test_card_write_invalid_length_clears_unread_response();
 	test_card_write_short_deadline_leaves_no_busy();
+	test_card_reset_short_atr_fails();
 	printf("em2874_test: %d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }

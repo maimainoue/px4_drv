@@ -249,9 +249,13 @@ static void test_tune_sequence_shape(void)
 		CHECK(b->request_type == EM2874_REQ_OUT && b->request == EM2874_REQ_I2C_STOP);
 		CHECK(c->request_type == EM2874_REQ_IN && c->index == EM2874_REG_I2C_STATUS);
 		w06++;
-		if (b->index == FSUSB2N_I2C_TUNER)
+		if (b->index == FSUSB2N_I2C_TUNER) {
 			tuner_writes++;
-		else if (b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x00)
+			continue;
+		}
+		/* 復調器の初期化の途中で、1 件だけ別の宛先 (EEPROM など) へ変わった書き込みを、復調器の書き込みに数えない */
+		CHECK(b->index == FSUSB2N_I2C_DEMOD);
+		if (b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x00)
 			gates_open++;
 		else if (b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x01)
 			gates_close++;

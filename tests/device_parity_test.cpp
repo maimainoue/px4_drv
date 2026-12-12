@@ -328,7 +328,7 @@ int main()
 				continue;
 			found_fsusb2n = true;
 			fsusb2n_guid[fsusb2n_os] = d.interface_guid;
-			if (d.systems != std::set<std::string>{"ISDB-T"}) {
+			if (d.receiver_count != 1 || d.systems != std::set<std::string>{"ISDB-T"}) {
 				std::fprintf(stderr, "%s FSUSB2N must expose one ISDB-T receiver\n", os_name);
 				ok = false;
 			}
