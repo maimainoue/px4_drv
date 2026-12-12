@@ -823,11 +823,7 @@ int dt295_device_init(struct dt295_device *device, struct device *dev, struct us
 	}
 	device->chrdev_group = chrdev_group;
 	device->chrdev = &chrdev_group->chrdev[0];
-	/*
-	 * PIX-DT195 は、内蔵カードスロットの有無とカード UART の動作を実機で確認していない。確認するまでカードを公開せず、
-	 * 存在しない読み取り器を /dev/px4card に見せない。
-	 */
-	if (le16_to_cpu(usb_dev->descriptor.idProduct) != DT295_USB_PRODUCT_DT195) {
+	{
 		struct px4_card_backend card_backend = {
 			.it930x = NULL,
 			.operations = &dt295_card_operations,
