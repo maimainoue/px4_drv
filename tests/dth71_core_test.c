@@ -536,6 +536,103 @@ static void test_failures_propagate(void)
 	}
 }
 
+/* ストリーム制御 (wValue 0xCBDA、wIndex 2) の 16 バイトの内容と、一致の判定 */
+static bool is_stream_ctrl(const struct ev *e, u8 byte0, bool enable)
+{
+	static const u8 on_tail[] = { 0x01, 0x01, 0xbc };
+	static const u8 off_tail[] = { 0x00, 0x00, 0xbc };
+	u16 k;
+
+	if (e->type != 0x40 || e->req != 0x02 || e->value != 0xcbda || e->index != 2 || e->len != 16)
+		return false;
+	if (e->data[0] != byte0 || memcmp(e->data + 1, enable ? on_tail : off_tail, 3))
+		return false;
+	for (k = 4; k < 16; k++)
+		if (e->data[k])
+			return false;
+	return true;
+}
+
+static void test_raw_start_sequence(void)
+{
+	struct mock m;
+	struct dth11_bridge br;
+	struct dth11_info info = info_ok();
+
+	/* 有効化 (byte0 = 0) → 無効化 → raw の有効化 (byte0 = 1) の 3 件が、この順で出る */
+	mock_init(&m);
+	dth11_bridge_init(&br, &ops, &m);
+	CHECK(dth11_kit_supports_raw(info.kit));
+	CHECK(dth11_stream_enable_raw(&br, &info) == 0);
+	CHECK(m.n == 3);
+	CHECK(is_stream_ctrl(&m.ev[0], 0, true));
+	CHECK(is_stream_ctrl(&m.ev[1], 0, false));
+	CHECK(is_stream_ctrl(&m.ev[2], 1, true));
+	mock_free(&m);
+
+	/* 続けて開始し直しても、毎回同じ 3 件 (現在の状態を読めないため、無条件に挟む) */
+	mock_init(&m);
+	dth11_bridge_init(&br, &ops, &m);
+	CHECK(dth11_stream_enable_raw(&br, &info) == 0);
+	CHECK(dth11_stream_enable_raw(&br, &info) == 0);
+	CHECK(m.n == 6);
+	CHECK(is_stream_ctrl(&m.ev[3], 0, true) && is_stream_ctrl(&m.ev[4], 0, false) && is_stream_ctrl(&m.ev[5], 1, true));
+	mock_free(&m);
+
+	/* 既存の device モードの有効化は、byte0 = 0 の 1 件だけ */
+	mock_init(&m);
+	dth11_bridge_init(&br, &ops, &m);
+	CHECK(dth11_stream_enable(&br, &info, DTH11_STREAM_DEVICE) == 0);
+	CHECK(m.n == 1 && is_stream_ctrl(&m.ev[0], 0, true));
+	mock_free(&m);
+}
+
+static void test_raw_start_rejections(void)
+{
+	struct mock m;
+	struct dth11_bridge br;
+	struct dth11_info info = info_ok();
+	struct dth11_info pn2031 = info_ok();
+
+	/* raw は、無効化を挟む手順を通らない経路では送れない */
+	mock_init(&m);
+	dth11_bridge_init(&br, &ops, &m);
+	CHECK(dth11_stream_enable(&br, &info, DTH11_STREAM_RAW) == -EINVAL);
+	CHECK(m.n == 0);
+	mock_free(&m);
+
+	/* raw を拒否する DT-H11/U2 (PN2031) では、転送を 1 件も送らずに失敗する */
+	pn2031.kit = DTH11_KIT_PN2031;
+	CHECK(!dth11_kit_supports_raw(DTH11_KIT_PN2031));
+	mock_init(&m);
+	dth11_bridge_init(&br, &ops, &m);
+	CHECK(dth11_stream_enable_raw(&br, &pn2031) == -ENOTSUP);
+	CHECK(m.n == 0);
+	mock_free(&m);
+}
+
+static void test_raw_start_failures(void)
+{
+	static const int errnos[] = { EIO, ETIMEDOUT, ENODEV };
+	struct mock m;
+	struct dth11_bridge br;
+	struct dth11_info info = info_ok();
+	int i, k;
+
+	/* i 番目の転送が失敗したら、そのエラーを返し、後続の転送を送らない (無応答の機器へ続けない) */
+	for (k = 0; k < (int)(sizeof(errnos) / sizeof(errnos[0])); k++)
+		for (i = 0; i < 3; i++) {
+			mock_init(&m);
+			dth11_bridge_init(&br, &ops, &m);
+			m.fail_at = i;
+			m.fail_n = 1;
+			m.fail_errno = errnos[k];
+			CHECK(dth11_stream_enable_raw(&br, &info) == -errnos[k]);
+			CHECK(m.n == i + 1);
+			mock_free(&m);
+		}
+}
+
 int main(void)
 {
 	test_parse_info();
@@ -548,6 +645,9 @@ int main(void)
 	test_cnr();
 	test_signal_cnr_from_registers();
 	test_failures_propagate();
+	test_raw_start_sequence();
+	test_raw_start_rejections();
+	test_raw_start_failures();
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }
