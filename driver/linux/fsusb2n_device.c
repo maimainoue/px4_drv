@@ -151,6 +151,7 @@ static int fsusb2n_card_power_off(void *context)
 	mutex_lock(&device->bus_lock);
 	memset(&device->em2874.card, 0, sizeof(device->em2874.card));
 	atomic64_set(&device->card_deadline_ms, 0);
+	atomic_set(&device->card_rx_stale, 0);
 	mutex_unlock(&device->bus_lock);
 	return 0;
 }
@@ -198,6 +199,11 @@ static int fsusb2n_bus_lock_until(struct fsusb2n_device *device, u64 deadline_ms
 			return -ERESTARTSYS;
 		usleep_range(500, 1000);
 	}
+	/* 期限の直前の取得が失敗し、期限の後の取得が成功することがある。期限の後は、状態を変える前に断る */
+	if (fsusb2n_now_ms() >= deadline_ms) {
+		mutex_unlock(&device->bus_lock);
+		return -ETIMEDOUT;
+	}
 	if (!atomic_read(&device->available) || !device->bridge_open) {
 		mutex_unlock(&device->bus_lock);
 		return -ENODEV;
@@ -219,8 +225,16 @@ static int fsusb2n_card_lock(struct fsusb2n_device *device, bool consume, bool s
 
 	if (ret == -ETIMEDOUT && !consume)
 		atomic64_cmpxchg(&device->card_deadline_ms, deadline, 0);
-	if (ret)
+	if (ret) {
+		/* RESET と WRITE の失敗は、共通層が前の応答を捨てる前に戻る。次の操作が捨てる */
+		if (consume)
+			atomic_set(&device->card_rx_stale, 1);
 		return ret;
+	}
+	if (atomic_xchg(&device->card_rx_stale, 0)) {
+		device->em2874.card.rx_len = 0;
+		device->em2874.card.rx_pos = 0;
+	}
 	if (stop_check && READ_ONCE(device->stopping)) {
 		mutex_unlock(&device->bus_lock);
 		return -ENODEV;

@@ -269,6 +269,11 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 	ret = em2874_card_fetch(dev, deadline);
 	if (ret)
 		goto fail;
+	/* 応答は、少なくとも NAD、PCB、LEN、LRC の 4 バイトを持つ。短い応答を成功にすると、上位層が残りを期限まで待ち続ける。 */
+	if (dev->card.rx_len < EM2874_CARD_BLOCK_MIN) {
+		ret = -EPROTO;
+		goto fail;
+	}
 	return 0;
 
 fail:

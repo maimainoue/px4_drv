@@ -38,13 +38,19 @@ struct fsusb2n_device {
 	struct completion *quit_completion;
 	struct ptx_chrdev_group *chrdev_group;
 	struct ptx_chrdev *chrdev;
-	/* ptx_chrdev の open / release / tune / set_capture と、カードの操作を直列化する */
+	/* ptx_chrdev の open / release / tune / set_capture (受信の状態の変更) を直列化する。カードの操作はこのロックを取らない */
 	struct mutex operation_lock;
 	/*
-	 * 共通層 (em2874) への呼び出しを 1 つずつ通す。em2874 は、スレッド間で共有できない。選局 (約 1.4 秒の待ちを含む) の間、
-	 * カードの操作もこのロックを待つ。operation_lock より内側で取る (取る順は operation_lock、bus_lock)。
+	 * 共通層 (em2874) への呼び出しを 1 つずつ通す。em2874 は、スレッド間で共有できない。カード I/O と選局 (約 1.4 秒の待ちを含む) が
+	 * 共有する排他は、このロックだけ。カードの操作は、保存済みの期限までだけ待つ。選局側は operation_lock より内側で取る
+	 * (取る順は operation_lock、bus_lock)。
 	 */
 	struct mutex bus_lock;
+	/*
+	 * RESET か WRITE がロック待ちで失敗した。共通層の応答の破棄に届かなかったため、次にロックを取った操作が、
+	 * 前の応答を捨てる (捨てないと、失敗した要求の後の READ が、前の要求の応答を返す)。
+	 */
+	atomic_t card_rx_stale;
 	struct em2874 em2874;
 	struct px4_card *card_dev;
 

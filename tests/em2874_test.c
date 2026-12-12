@@ -75,6 +75,8 @@ struct mock {
 	/* 転送のたびに now へ加える値 (ミリ秒) */
 	u64 now_step;
 	u32 sleeps[SLEEP_MAX];
+	/* 各待機を始めた時点の転送件数 (待機が、どの書き込みの間に入るかを調べる) */
+	unsigned int sleep_at[SLEEP_MAX];
 	unsigned int sleep_n;
 };
 
@@ -164,8 +166,10 @@ static void mock_msleep(void *priv, u32 ms)
 {
 	struct mock *m = priv;
 
-	if (m->sleep_n < SLEEP_MAX)
+	if (m->sleep_n < SLEEP_MAX) {
 		m->sleeps[m->sleep_n] = ms;
+		m->sleep_at[m->sleep_n] = m->calls;
+	}
 	m->sleep_n++;
 	m->now += ms;
 }
@@ -990,6 +994,42 @@ static void test_card_reset_short_atr_fails(void)
 	CHECK(!dev.card.ready && dev.card.rx_len == 0);
 }
 
+/* 開始の待ち (30 ms) は、BUSY の書き込みの後で、LEN の書き込みの前に入る。順序が入れ替わると、応答が入る前に完了と見える。 */
+static void test_card_write_start_wait_is_between_busy_and_len(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	static const u8 req[] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
+	unsigned int i, busy = LOG_MAX, len = LOG_MAX, waits = 0;
+
+	setup_ready(&m, &dev);
+	mock_clear_log(&m);
+	m.card_len = 5;
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
+	CHECK(m.calls <= LOG_MAX);
+	for (i = 0; i < m.calls && i < LOG_MAX; i++) {
+		if (m.log[i].request_type == EM2874_REQ_OUT && m.log[i].request == EM2874_REQ_REG &&
+		    m.log[i].index == EM2874_REG_CARD_STATUS && m.log[i].data[0] == EM2874_CARD_STATUS_BUSY)
+			busy = i;
+		if (m.log[i].request_type == EM2874_REQ_OUT && m.log[i].request == EM2874_REQ_REG &&
+		    m.log[i].index == EM2874_REG_CARD_LEN)
+			len = i;
+	}
+	CHECK(busy < LOG_MAX && len < LOG_MAX && busy < len);
+	for (i = 0; i < m.sleep_n && i < SLEEP_MAX; i++)
+		if (m.sleeps[i] == EM2874_CARD_START_WAIT_MS) {
+			waits++;
+			/* 待機を始めた時点で、BUSY は書き込み済みで、LEN はまだ */
+			CHECK(m.sleep_at[i] == busy + 1 && m.sleep_at[i] <= len);
+		}
+	CHECK(waits == 1);
+
+	/* 4 バイト (NAD、PCB、LEN、LRC) に満たない応答は成功にせず、受信バッファを空にする */
+	m.card_len = EM2874_CARD_BLOCK_MIN - 1;
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == -EPROTO);
+	CHECK(dev.card.rx_len == 0 && dev.card.rx_pos == 0);
+}
+
 int main(void)
 {
 	test_replay_boot_and_atr();
@@ -1026,6 +1066,7 @@ int main(void)
 	test_card_write_invalid_length_clears_unread_response();
 	test_card_write_short_deadline_leaves_no_busy();
 	test_card_reset_short_atr_fails();
+	test_card_write_start_wait_is_between_busy_and_len();
 	printf("em2874_test: %d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }

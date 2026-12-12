@@ -58,6 +58,8 @@ private:
 	static void SleepCallback(void *context, u32 milliseconds);
 	static u64 NowCallback(void *context);
 	std::unique_lock<std::mutex> LockBusUntil(std::uint64_t deadline_ms);
+	void DropStaleCardResponse();
+	int SetAltSettingRaw(int alt);
 	static void LogCallback(void *context, int level, const char *format, ...);
 	static int StreamHandler(void *context, void *data, u32 size);
 	static void EmitPacket(void *context, const t230c_ts_u8 *packet);
@@ -101,6 +103,10 @@ private:
 	std::atomic_bool card_open_{false};
 	std::atomic_bool initialized_{false};
 	std::atomic_bool stream_failed_{false};
+	/* RESET か WRITE がロック待ちで失敗した。次にロックを取ったカード操作が、前の応答を捨てる (DropStaleCardResponse) */
+	std::atomic_bool card_rx_stale_{false};
+	/* USB の開始が確定した後だけ真。真になるまで、StreamHandler は TS を配信側へ渡さない */
+	std::atomic_bool publish_enabled_{false};
 	bool bus_initialized_ = false;
 	bool streaming_ = false;
 	/* USB 転送の停止は済んだが、機器側の停止 (TS の無効化、alt 0) が失敗した。停止の再試行で、機器側だけをやり直す。 */

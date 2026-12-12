@@ -177,6 +177,11 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->bad_af++;
 		return;
 	}
+	/* PCR のフラグが立つのに、PCR (6 バイト) とフラグの 1 バイトが入らない長さは、形式の誤り。CC の履歴を更新しない */
+	if (adapt && p[4] >= 1 && p[4] < 7 && (p[5] & 0x10)) {
+		s->bad_af++;
+		return;
+	}
 	/* 正常な NULL パケットは、CC の検査から除く */
 	if (pid == 0x1fff)
 		return;
@@ -668,11 +673,15 @@ out:
 		int r4 = em2874_shutdown(dev);
 		int r2 = c->claimed ? libusb_set_interface_alt_setting(c->h, TS_IFACE, TS_ALT_STOP) : 0;
 
+		/* 切断を示す結果は、次の周期へ進まないよう、利用不可として記録する */
+		if (r2 == LIBUSB_ERROR_NO_DEVICE)
+			em2874_set_available(dev, false);
+
 		if (r1 || r2 || r3 || r4)
 			fprintf(stderr, "cycle %d: stop errors ts_disable=%d alt0=%d standby=%d shutdown=%d\n",
 				index, r1, r2, r3, r4);
 		if (!ret)
-			ret = r1 ? r1 : r2 ? -EIO : r3 ? r3 : r4;
+			ret = r1 ? r1 : r2 ? (r2 == LIBUSB_ERROR_NO_DEVICE ? -ENODEV : -EIO) : r3 ? r3 : r4;
 	}
 	res->fatal = rx_leaked;
 	if (rx_leaked) {
@@ -832,8 +841,11 @@ int main(int argc, char **argv)
 	 * 未完了の転送が残るときは、解放処理 (SET_INTERFACE を送る libusb_release_interface を含む) へ進まない。
 	 * 完了通知が届かないまま同じコンテキストで同期転送を始めると、戻れなくなる。プロセスの終了に任せる。
 	 */
-	if (rx_leaked)
+	if (rx_leaked) {
+		/* _exit() は stdio のバッファを書き出さない。標準出力がリダイレクトされていても、サマリーを残す */
+		fflush(stdout);
 		_exit(1);
+	}
 	if (o.seconds > 0)
 		libusb_release_interface(c.h, TS_IFACE);
 	libusb_close(c.h);

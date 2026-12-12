@@ -187,6 +187,7 @@ void em2874_set_deadline(struct em2874 *dev, u64 deadline_ms);
 
 /*
  * レジスター。0x80 (GPIO) への直接の書き込みは、この API では -EINVAL で断る (冒頭の理由による)。
+ * 引数の検査 (GPIO の拒否) は接続状態の確認より先に行うため、切断の後でも GPIO への書き込みは -ENODEV ではなく -EINVAL を返す。
  * GPIO を書いて値を記録するのは、内部の手順 (初期化、終了、カードのリセット) だけ。
  */
 int em2874_reg_read(struct em2874 *dev, u16 reg, u8 *value);

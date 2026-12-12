@@ -210,6 +210,12 @@ int Fsusb2nDevice::Control(u8 request_type, u8 request, u16 value, u16 index, vo
 /* TS のインターフェース (0) の代替設定を切り替える。SET_INTERFACE は、OS が持つ代替設定の記録と合わせるため、OS の API で行う。 */
 int Fsusb2nDevice::SetAltSetting(int alt)
 {
+	/* 切断を返したときは、制御転送の経路と同じく、利用可能状態とカードの状態を無効にする (NoteResult) */
+	return NoteResult(SetAltSettingRaw(alt));
+}
+
+int Fsusb2nDevice::SetAltSettingRaw(int alt)
+{
 	if (!available_)
 		return -ENODEV;
 #if defined(__APPLE__) || defined(PX4_USERLAND)
@@ -476,6 +482,7 @@ int Fsusb2nDevice::StartUsbStream()
 		ret = -EIO;
 	}
 	if (ret) {
+		publish_enabled_ = false;
 		const int alt = SetAltSetting(kTsAltStop);
 		int step;
 		{
@@ -491,6 +498,7 @@ int Fsusb2nDevice::StartUsbStream()
 	}
 	streaming_ = true;
 	stop_pending_ = false;
+	publish_enabled_ = true;
 	return 0;
 }
 
@@ -498,6 +506,7 @@ int Fsusb2nDevice::StartUsbStream()
 int Fsusb2nDevice::StopUsbStream()
 {
 	int ret = 0;
+	publish_enabled_ = false;
 	if (bus_initialized_ && streaming_)
 		ret = itedtv_bus_stop_streaming(&stream_bus_);
 	/* URB の停止が済んでいても、機器側の停止 (TS の無効化、alt 0) が失敗したままなら、機器側の手順をやり直す */
@@ -561,6 +570,9 @@ int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
 		payload += discard;
 		size -= static_cast<u32>(discard);
 	}
+	/* 開始が確定するまでは、TS を配信側へ渡さない (開始が失敗したとき、送信済みの TS を回収できないため) */
+	if (!device.publish_enabled_)
+		return 0;
 	if (size)
 		t230c_ts_sync_push(&device.sync_, payload, size, EmitPacket, &device);
 	if (device.stream_failed_)
@@ -588,7 +600,22 @@ std::unique_lock<std::mutex> Fsusb2nDevice::LockBusUntil(std::uint64_t deadline_
 			return lock;
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
+	/* 期限の直前の取得が失敗し、期限の後の取得が成功することがある。期限の後は、状態を変える前に断る */
+	if (NowCallback(nullptr) >= deadline_ms)
+		lock.unlock();
 	return lock;
+}
+
+/*
+ * RESET か WRITE がロック待ちで失敗したとき、共通層が前の応答を捨てる前に戻る。失敗を記録し、次にロックを取った操作が
+ * 前の応答を捨てる (捨てないと、失敗した要求の後の READ が、前の要求の応答を返す)。呼び出し側は bus_mutex_ を持つ。
+ */
+void Fsusb2nDevice::DropStaleCardResponse()
+{
+	if (card_rx_stale_.exchange(false)) {
+		em2874_dev_.card.rx_len = 0;
+		em2874_dev_.card.rx_pos = 0;
+	}
 }
 
 int Fsusb2nDevice::OpenCard()
@@ -598,8 +625,9 @@ int Fsusb2nDevice::OpenCard()
 	std::lock_guard<std::mutex> lock(bus_mutex_);
 	if (!available_)
 		return -ENODEV;
-	/* 前のセッションの期限を、新しいセッションへ持ち越さない */
+	/* 前のセッションの期限と、失敗の記録を、新しいセッションへ持ち越さない */
 	card_deadline_ms_ = 0;
+	card_rx_stale_ = false;
 	bool expected = false;
 	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
 }
@@ -630,8 +658,11 @@ int Fsusb2nDevice::ResetCard()
 		return -ENODEV;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
-	if (!lock.owns_lock())
+	if (!lock.owns_lock()) {
+		card_rx_stale_ = true;
 		return -ETIMEDOUT;
+	}
+	DropStaleCardResponse();
 	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_reset(&em2874_dev_));
 	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
@@ -659,6 +690,7 @@ int Fsusb2nDevice::IsCardDataReady(bool &ready)
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock())
 		return -ETIMEDOUT;
+	DropStaleCardResponse();
 	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
 		return -ETIMEDOUT;
 	return em2874_card_rx_ready(&em2874_dev_, &ready);
@@ -675,6 +707,7 @@ int Fsusb2nDevice::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock())
 		return -ETIMEDOUT;
+	DropStaleCardResponse();
 	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
 		return -ETIMEDOUT;
 	return em2874_card_read(&em2874_dev_, buf, &len);
@@ -688,8 +721,11 @@ int Fsusb2nDevice::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
 		return -EINVAL;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
-	if (!lock.owns_lock())
+	if (!lock.owns_lock()) {
+		card_rx_stale_ = true;
 		return -ETIMEDOUT;
+	}
+	DropStaleCardResponse();
 	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_write(&em2874_dev_, buf, len));
 	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
