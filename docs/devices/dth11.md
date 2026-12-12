@@ -121,6 +121,7 @@ OS に依存しない共通層は `driver/common/dth11/` にあり、機材と�
 |---|---|---|
 | `Dth11AppKeys` | `CoBDACom.dll` | 資格情報を読むファイル。相対パスは `DriverHost_PX4` の実行ファイルの場所が基準 |
 | `Dth11Program` | `first` | 復号する番組。`first`、`all` (最後に送った 1 つだけが有効)、サービス ID (`0x0400` など) |
+| `Dth11StreamMode` | `device` | TS の受信方式。`device` (リンク暗号を `Dth11AppKeys` の資格情報で復号) または `raw` (放送波のままの全 TS)。`raw` は DT-H71/U2 だけが対象で、DT-H11/U2 に指定すると起動を失敗 (`-ENOTSUP`) にします。詳しくは [dth71.md](dth71.md) |
 | `Dth11MaxUrbs` | 16 | bulk の読み出しの本数 (1〜64) |
 | `ReceiverMaxPackets` | 16384 | 受信機のバッファの大きさ (パケット数) |
 

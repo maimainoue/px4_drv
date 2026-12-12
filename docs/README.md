@@ -57,6 +57,7 @@
 | [20261129_t2hybrid_isdbc_investigation.md](20261129_t2hybrid_isdbc_investigation.md) | Astrometa T2hybrid (`15f4:0135`) の ISDB-C 受信の調査記録。標準の Linux ドライバーでの受信結果、公式 Windows ドライバーとの USB 通信の比較、GPIO と電源の再現、未確認の事項 |
 | [20261129_t2hybrid_design.md](20261129_t2hybrid_design.md) | T2hybrid を受信機として取り込むための設計メモ。検証すべき仮説、`cx231xx` との共存、試験、段階ごとの中止条件。現行の仕様 (選局手順、TS の転送、層構成) は [devices/t2hybrid.md](devices/t2hybrid.md) へ移しました |
 | [20261201_hz2w_receiver_design.md](20261201_hz2w_receiver_design.md) | GV-MVP/HZ2W の地上波受信を共通層へ取り込むための設計メモ。層構成、先に確かめるべき危険 (同時受信、カード通信との競合)、試験、段階ごとの中止条件 |
+| [20261212_dth71_raw_design.md](20261212_dth71_raw_design.md) | DT-H71/U2 の ISDB-T で raw モード (復号しない全 TS) を選べるようにするための設計メモ。連続性エラーを避ける開始手順 (`e0` → `d` → raw) の置き場所、失敗時の扱い、試験、段階ごとの中止条件 |
 
 ## 内蔵カードリーダーの記録 (2026年7月)
 

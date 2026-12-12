@@ -25,7 +25,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 | Quixun QRS-UT100B (`3275:7020`、起動前:`1738:5211`) | ISDB-T | 1 | ○ | △ | △ | △ |
 | TurboSight TBS 5530 (`734c:5530`) | ISDB-T / ISDB-C | 1 (T / C 共用) | — | △ | △ | △ |
 | Astrometa T2hybrid (USB `15f4:0135`) | ISDB-C | 1 | — | △ | △ | △ |
-| BUFFALO DT-H11/U2 (`0411:01da`) <br> BUFFALO DT-H71/U2 (`0411:01ff`、ISDB-T 側だけ) | ISDB-T (device モードのみ。純正の `CoBDACom.dll` を利用者が用意) | 1 | — | — | △ | △ |
+| BUFFALO DT-H11/U2 (`0411:01da`) <br> BUFFALO DT-H71/U2 (`0411:01ff`、ISDB-T 側だけ) | ISDB-T (device モード。純正の `CoBDACom.dll` を利用者が用意。DT-H71/U2 は raw モードも選べる実験的な機能) | 1 | — | — | △ | △ |
 
 ### Linux のデバイスファイル
 
