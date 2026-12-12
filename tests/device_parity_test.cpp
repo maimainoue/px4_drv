@@ -314,6 +314,55 @@ int main()
 		ok = false;
 	}
 	/*
+	 * Keian KTV-FSUSB2N/FSPCIE: 地上波 1 受信機と内蔵 B-CAS カード。macOS と WinUSB の機種定義が同じ VID/PID と
+	 * DeviceInterfaceGUID を持ち、WinUSB の INF が同じハードウェア ID と GUID を持つこと。
+	 */
+	std::string fsusb2n_guid[2];
+	int fsusb2n_os = 0;
+	for (const auto &[os_name, devices] : {
+		std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+		std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+		bool found_fsusb2n = false;
+		for (const auto &d : *devices) {
+			if (d.type != "FSUSB2N")
+				continue;
+			found_fsusb2n = true;
+			fsusb2n_guid[fsusb2n_os] = d.interface_guid;
+			if (d.systems != std::set<std::string>{"ISDB-T"}) {
+				std::fprintf(stderr, "%s FSUSB2N must expose one ISDB-T receiver\n", os_name);
+				ok = false;
+			}
+			if (d.vid != 0x0511 || d.pid != 0x0029) {
+				std::fprintf(stderr, "%s FSUSB2N has %04x:%04x, expected 0511:0029\n", os_name, d.vid, d.pid);
+				ok = false;
+			}
+			if (d.interface_guid.empty()) {
+				std::fprintf(stderr, "%s FSUSB2N lacks DeviceInterfaceGUID\n", os_name);
+				ok = false;
+			}
+		}
+		if (!found_fsusb2n) {
+			std::fprintf(stderr, "%s INI lacks FSUSB2N 0511:0029\n", os_name);
+			ok = false;
+		}
+		fsusb2n_os++;
+	}
+	if (fsusb2n_guid[0] != fsusb2n_guid[1]) {
+		std::fprintf(stderr, "FSUSB2N DeviceInterfaceGUID differs between macOS and WinUSB\n");
+		ok = false;
+	}
+	if (px4::ParseDeviceType(L"FSUSB2N") == px4::DeviceType::UNKNOWN) {
+		std::fprintf(stderr, "device factory does not know Type=FSUSB2N\n");
+		ok = false;
+	}
+	std::ifstream fsusb2n_inf(root + "/winusb/pkg/inf/Keian-KTV-FSUSB2N.inf", std::ios::binary);
+	const std::string fsusb2n_inf_text((std::istreambuf_iterator<char>(fsusb2n_inf)), std::istreambuf_iterator<char>());
+	if (fsusb2n_guid[1].empty() || fsusb2n_inf_text.find("USB\\VID_0511&PID_0029") == std::string::npos ||
+	    fsusb2n_inf_text.find(fsusb2n_guid[1]) == std::string::npos) {
+		std::fprintf(stderr, "Keian-KTV-FSUSB2N.inf does not match the WinUSB device definition\n");
+		ok = false;
+	}
+	/*
 	 * PIX-DT295: Rev.01 (06b8:103b) と Rev.02 (06b8:105c)。それぞれ別の DeviceInterfaceGUID を持ち、
 	 * WinUSB の INF が同じ GUID とハードウェア ID を持つこと。
 	 */

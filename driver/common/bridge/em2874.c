@@ -280,6 +280,13 @@ int em2874_init_bridge(struct em2874 *dev)
 					  em2874_init_steps[i].value);
 		if (ret) {
 			EM2874_LOG(dev, EM2874_LOG_ERR, "em2874: init step %u failed (%d)\n", i, ret);
+			/*
+			 * 機器が受理した書き込み (0x0c の 0x10 など) を残したまま戻ると、呼び出し側は bridge_ready が偽のため
+			 * 終了の列を送らない。接続が残っているときだけ、観測した終了の列を試し、元のエラーを返す。
+			 * チップ ID の確認までの失敗は、書き込み前のため、ここへ来ない。
+			 */
+			if (ret != -ENODEV && dev->available)
+				(void)em2874_shutdown(dev);
 			return ret;
 		}
 	}

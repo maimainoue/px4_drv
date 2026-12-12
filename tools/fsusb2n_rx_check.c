@@ -53,6 +53,8 @@
 #define RX_STALL_MS 1000.0
 /* 停止の取り消しの完了を待つ上限。届かなければ、機器が転送を返さないものとして報告する */
 #define RX_CANCEL_WAIT_MS 5000
+/* receive() が、取り消しの完了しない転送を残して戻った。転送の通知は、その周期の ts_stat と保存先を参照するため、解放しない。 */
+static bool rx_leaked;
 #define PKT 188
 
 static double now_msf(void)
@@ -162,21 +164,33 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->tei++;
 		return;
 	}
-	if (pid == 0x1fff)
-		return;
 	/* adaptation_field_control が 0 (予約) のパケットは破棄対象 (H.222.0)。CC の比較にも更新にも使わない (tools/ts_check.py と同じ) */
 	if (!adapt && !payload)
 		return;
-	/* adaptation field の長さがパケット内へ収まることを確かめてから読む (tools/ts_check.py の bad_af と同じ条件) */
+	/* adaptation field の長さがパケット内へ収まることを確かめてから読む (tools/ts_check.py の bad_af と同じ条件)。NULL PID も検査する */
 	if (adapt && ((!payload && p[4] != 183) || (payload && p[4] > 182))) {
 		s->bad_af++;
 		return;
 	}
+	/* 正常な NULL パケットは、CC の検査から除く */
+	if (pid == 0x1fff)
+		return;
+	u8 cmp[PKT];
+
+	memcpy(cmp, p, PKT);
+	/* 重複の比較は、PCR (adaptation field のフラグ 0x10 が立つとき 6 バイト) を除く (tools/ts_check.py の comparable と同じ) */
+	if (adapt && p[4] >= 7 && p[4] <= 183 && (p[5] & 0x10))
+		memset(cmp + 6, 0, 6);
 	if (adapt && p[4] >= 1 && (p[5] & 0x80)) { /* discontinuity_indicator */
-		/* 不連続のパケット自身は直前と比べず、その CC を次のパケットの基準にする (ペイロードの有無によらない) */
+		/*
+		 * 不連続のパケット自身は直前と比べず、その CC と内容を、次のパケットの基準にする (ペイロードの有無によらない)。
+		 * 内容を更新しないと、同じ PID と CC の次のパケットが、不連続より前のパケットと比べられる。
+		 */
 		s->last_cc[pid] = cc;
 		s->last_dup[pid] = false;
 		s->last_payload[pid] = payload;
+		if (payload)
+			memcpy(s->last_pkt[pid], cmp, PKT);
 		return;
 	}
 	if (!payload) {
@@ -188,12 +202,6 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->last_payload[pid] = false;
 		return;
 	}
-	u8 cmp[PKT];
-
-	memcpy(cmp, p, PKT);
-	/* 重複の比較は、PCR (adaptation field のフラグ 0x10 が立つとき 6 バイト) を除く (tools/ts_check.py の comparable と同じ) */
-	if (adapt && p[4] >= 7 && p[4] <= 183 && (p[5] & 0x10))
-		memset(cmp + 6, 0, 6);
 	if (s->last_cc[pid] >= 0 && cc != ((s->last_cc[pid] + 1) & 15)) {
 		/* 同じ CC は、内容が一致するパケットの重複を、1 回だけ許す (H.222.0)。内容が違う、または 2 回続く場合は誤り */
 		bool dup = cc == s->last_cc[pid] && s->last_payload[pid] && !s->last_dup[pid] && !memcmp(cmp, s->last_pkt[pid], PKT);
@@ -323,6 +331,7 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 	double end = now_msf() + seconds * 1000.0, drain_end;
 	bool leaked = false;
 
+	rx_leaked = false;
 	stop = false;
 	errors = 0;
 	s->start_ms = now_msf();
@@ -405,6 +414,7 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 			errors++;
 		}
 	}
+	rx_leaked = leaked;
 	for (i = 0; i < TS_URBS; i++) {
 		/* 完了していない転送の領域は、通知が届く可能性があるため、解放しない (試験を終えれば OS が回収する) */
 		if (leaked && u[i].xfer)
@@ -501,6 +511,8 @@ struct cycle_result {
 	bool ok;
 	double lock_ms;
 	u8 lock_state;
+	/* 取り消しの完了が届かない転送が残った。次の周期へ進まない (旧転送の通知が、新しい周期の状態を壊す)。 */
+	bool fatal;
 };
 
 static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, const struct opts *o,
@@ -647,6 +659,15 @@ out:
 		if (!ret)
 			ret = r1 ? r1 : r2 ? -EIO : r3 ? r3 : r4;
 	}
+	res->fatal = rx_leaked;
+	if (rx_leaked) {
+		/* 未完了の転送が、この周期の統計と保存先を参照する。閉じても解放してもいけないため、残して、継続不能として戻る */
+		fprintf(stderr, "cycle %d: stopping the run (pending transfers still reference this cycle)\n", index);
+		if (!ret)
+			ret = -EIO;
+		res->ok = false;
+		return ret;
+	}
 	if (s->save) {
 		/* 取り消しで切れた最後の端数を、ファイルから除く (ts_check.py が、端数を同期喪失として数えるため) */
 		if (fflush(s->save))
@@ -661,7 +682,9 @@ out:
 	       s->sync_skipped, s->tei, s->cc_err, s->bad_af, s->save_failed, s->max_gap_ms, rx_errors, now_msf() - t0);
 	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 (途中で回復した受信停止も、max_gap が RX_STALL_MS 以上なら失敗) */
 	res->ok = !ret && !apdu_fail && !rx_errors && !s->sync_loss && !s->tei && !s->cc_err && !s->bad_af && !s->save_failed &&
-		  (o->seconds <= 0 || (s->packets > 0 && s->max_gap_ms < RX_STALL_MS));
+		  (o->seconds <= 0 || (s->packets > 0 && s->max_gap_ms < RX_STALL_MS)) &&
+		  /* 保存した TS を tools/ts_check.py が同期させるには、3 パケット (同期バイトが 188 バイト間隔で 3 つ) が要る */
+		  (!o->save || o->seconds <= 0 || s->packets >= 3);
 	free(s);
 	return ret;
 }
@@ -780,6 +803,8 @@ int main(int argc, char **argv)
 		ran++;
 		if (run_cycle(&dev, &c, lc, &o, i, &r) || !r.ok)
 			failed++;
+		if (r.fatal)
+			break;
 		/* 切断の後は、続けない */
 		if (!dev.available)
 			break;

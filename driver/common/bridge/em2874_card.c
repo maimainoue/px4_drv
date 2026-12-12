@@ -203,16 +203,20 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 	u64 deadline;
 	int ret;
 
-	if (!em2874_ops_valid(dev) || !data || len < EM2874_CARD_BLOCK_MIN ||
-	    len > EM2874_CARD_BLOCK_MAX)
+	if (!em2874_ops_valid(dev))
+		return -EINVAL;
+	/*
+	 * 長さの不正で断るときも、前の応答の読み残しを消す。残すと、拒否した要求の後の READ が、
+	 * 前の要求の応答を今回の応答として返す。
+	 */
+	dev->card.rx_len = 0;
+	dev->card.rx_pos = 0;
+	if (!data || len < EM2874_CARD_BLOCK_MIN || len > EM2874_CARD_BLOCK_MAX)
 		return -EINVAL;
 	if (!dev->available)
 		return -ENODEV;
 	if (!dev->bridge_ready || !dev->card.ready)
 		return -EINVAL;
-	/* 前の応答の読み残しを、今回の応答へ混ぜない。 */
-	dev->card.rx_len = 0;
-	dev->card.rx_pos = 0;
 	ret = em2874_op_deadline(dev, EM2874_CARD_DEFAULT_DEADLINE_MS, &deadline);
 	if (ret)
 		return ret;
@@ -234,6 +238,15 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 	 * 完了の表示を消してから、長さを書いて開始する。0x80 を書かないと、前回の受信バッファが残ったまま、
 	 * 応答が入る前に完了と見えた (自作の試験ツールで確認)。
 	 */
+	/*
+	 * BUSY を書いた後に待ちが期限へ収まらないと、LEN を書けず、0x80 が残る。0x80 のままでは次の操作が
+	 * READY を待って止まるため、書く前に、開始の待ちまでが期限へ収まるかを確かめる。
+	 */
+	if (deadline != ~(u64)0 &&
+	    dev->ops->now_ms(dev->priv) + EM2874_CARD_START_WAIT_MS >= deadline) {
+		ret = -ETIMEDOUT;
+		goto fail;
+	}
 	ret = em2874_reg_write_dl(dev, deadline, EM2874_REG_CARD_STATUS, EM2874_CARD_STATUS_BUSY);
 	if (ret)
 		goto fail;

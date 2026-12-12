@@ -163,8 +163,11 @@ static int fsusb2n_backend_card_set_timeout(void *context, u32 timeout_ms)
 
 	if (ret)
 		return ret;
-	device->card_deadline_ms = deadline_ms;
-	ret = fsusb2n_now_ms() >= deadline_ms ? -ETIMEDOUT : 0;
+	/* 期限切れで断る設定は保存しない。保存すると、未給電の FD を閉じても消えず、次の FD の RESET が前の期限で失敗する。 */
+	if (fsusb2n_now_ms() >= deadline_ms)
+		ret = -ETIMEDOUT;
+	else
+		device->card_deadline_ms = deadline_ms;
 	mutex_unlock(&device->bus_lock);
 	return ret;
 }
@@ -182,6 +185,39 @@ static int fsusb2n_backend_card_detect(void *context, bool *present)
 	return 0;
 }
 
+/*
+ * カードの I/O のための bus_lock。終了処理 (stopping) の後は、開いたままのカード FD からの要求でも、機器へ触れない。
+ * stopping は bus_lock を取った後に確かめる (取る前に確かめると、待っている間に始まった終了処理を見逃す)。
+ */
+static int fsusb2n_card_bus_lock(struct fsusb2n_device *device)
+{
+	int ret = fsusb2n_bus_lock(device);
+
+	if (ret)
+		return ret;
+	if (READ_ONCE(device->stopping)) {
+		mutex_unlock(&device->bus_lock);
+		return -ENODEV;
+	}
+	return 0;
+}
+
+/*
+ * 呼び出し側は bus_lock を持つ。保存済みの絶対期限が過ぎていれば、機器にも受信バッファにも触れず -ETIMEDOUT を返す。
+ * 期限は使った後に消す (PX4_CARD_SET_TIMEOUT は次のカード I/O 1 回分)。
+ */
+static int fsusb2n_card_check_deadline(struct fsusb2n_device *device)
+{
+	const u64 deadline_ms = device->card_deadline_ms;
+
+	if (!deadline_ms)
+		return 0;
+	if (fsusb2n_now_ms() < deadline_ms)
+		return 0;
+	device->card_deadline_ms = 0;
+	return -ETIMEDOUT;
+}
+
 /* 呼び出し側は bus_lock を持つ。操作の絶対期限を、共通層へ渡す。 */
 static void fsusb2n_set_card_deadline(struct fsusb2n_device *device)
 {
@@ -196,7 +232,7 @@ static void fsusb2n_set_card_deadline(struct fsusb2n_device *device)
 static int fsusb2n_backend_card_reset(void *context)
 {
 	struct fsusb2n_device *device = context;
-	int ret = fsusb2n_bus_lock(device);
+	int ret = fsusb2n_card_bus_lock(device);
 
 	if (ret)
 		return ret;
@@ -224,7 +260,10 @@ static int fsusb2n_backend_card_rx_ready(void *context, bool *ready)
 
 	if (ret)
 		return ret;
-	ret = em2874_card_rx_ready(&device->em2874, ready);
+	/* 選局が bus_lock を長く保持した後に取れたとき、期限後の応答照会を成功として返さない。 */
+	ret = fsusb2n_card_check_deadline(device);
+	if (!ret)
+		ret = em2874_card_rx_ready(&device->em2874, ready);
 	mutex_unlock(&device->bus_lock);
 	return ret;
 }
@@ -237,7 +276,10 @@ static int fsusb2n_backend_card_read(void *context, struct px4_card_frame *frame
 
 	if (ret)
 		return ret;
-	ret = em2874_card_read(&device->em2874, frame->data, &length);
+	/* 期限後は、受信バッファの位置を進めずに断る (応答は残り、次の期限つきの読み出しで取れる)。 */
+	ret = fsusb2n_card_check_deadline(device);
+	if (!ret)
+		ret = em2874_card_read(&device->em2874, frame->data, &length);
 	mutex_unlock(&device->bus_lock);
 	if (!ret)
 		frame->length = length;
@@ -247,7 +289,7 @@ static int fsusb2n_backend_card_read(void *context, struct px4_card_frame *frame
 static int fsusb2n_backend_card_write(void *context, const struct px4_card_frame *frame)
 {
 	struct fsusb2n_device *device = context;
-	int ret = fsusb2n_bus_lock(device);
+	int ret = fsusb2n_card_bus_lock(device);
 
 	if (ret)
 		return ret;
@@ -411,8 +453,11 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	em2874_set_deadline(&device->em2874, ~(u64)0);
 	ret = em2874_ts_enable(&device->em2874, true);
 	mutex_unlock(&device->bus_lock);
-	if (ret)
+	if (ret) {
+		/* 書き込みが失敗を返しても、機器側では TS が有効になっていることがある。停止の再試行 (stop_pending) へ残す。 */
+		device->stop_pending = true;
 		return ret;
+	}
 	ret = usb_set_interface(device->usb_dev, FSUSB2N_TS_INTERFACE, FSUSB2N_TS_ALT_START);
 	if (!ret)
 		ret = itedtv_bus_start_streaming(&device->stream_bus, fsusb2n_stream_handler, device);

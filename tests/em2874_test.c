@@ -35,7 +35,8 @@ static int checks, fails;
 struct xfer {
 	u8 request_type, request;
 	u16 value, index, len;
-	u8 data[16];
+	/* カードのバッファの 1 チャンク (64 バイト) まで、全バイトを記録する。 */
+	u8 data[64];
 };
 
 #include "em2874_observed.inc"
@@ -349,11 +350,22 @@ static void test_init_failure_stops_and_leaves_not_ready(void)
 		m.fail_at = (int)i;
 		m.fail_ret = -EPIPE;
 		CHECK(em2874_init_bridge(&dev) == -EPIPE);
-		/* 失敗した転送の次へ進まない。 */
-		CHECK(m.calls == i + 1);
+		/*
+		 * 読み出し (先頭 3 件) の失敗は、書き込み前のため、そこで止まる。
+		 * 書き込みの失敗は、機器が受理した書き込みを残さないよう、終了の列 (6 件) を試して、元のエラーを返す。
+		 */
+		CHECK(m.calls == (i < 3 ? i + 1 : i + 1 + 6));
 		CHECK(!dev.bridge_ready);
 		CHECK(em2874_card_reset(&dev) == -EINVAL);
 	}
+	/* 切断 (-ENODEV) のときは、終了の列を送らない。 */
+	mock_reset(&m);
+	em2874_init(&dev, &mock_ops, &m, 0);
+	m.fail_at = 5;
+	m.fail_ret = -ENODEV;
+	CHECK(em2874_init_bridge(&dev) == -ENODEV);
+	CHECK(m.calls == 6);
+	CHECK(!dev.bridge_ready);
 }
 
 static void test_init_clears_previous_card_state(void)
@@ -782,14 +794,18 @@ static void test_card_exchange_splits_buffer_by_64(void)
 		m.card_rx[i] = (u8)(0x80 + i);
 	m.card_len = 65;
 	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
+	/* ログは LOG_MAX 件までしか記録しない。超えたときは、記録外を読まずに戻る (転送が増える回帰も、ここで失敗にする) */
+	CHECK(m.calls <= LOG_MAX);
+	if (m.calls > LOG_MAX)
+		return;
 	for (i = 0; i < m.calls; i++) {
 		if (m.log[i].request != EM2874_REQ_CARD_BUF)
 			continue;
 		if (m.log[i].request_type == EM2874_REQ_OUT) {
 			CHECK(m.log[i].index == (writes ? 0x0240 : 0x0200));
 			CHECK(m.log[i].len == (writes ? 6 : 64));
-			/* 各チャンクの中身も、要求の該当位置と一致する (記録は先頭の 16 バイトまで) */
-			CHECK(!memcmp(m.log[i].data, req + (writes ? 64 : 0), writes ? 6 : 16));
+			/* 各チャンクの中身も、要求の該当位置と、全バイト一致する */
+			CHECK(!memcmp(m.log[i].data, req + (writes ? 64 : 0), writes ? 6 : 64));
 			writes++;
 		} else {
 			CHECK(m.log[i].index == (reads ? 64 : 0));
@@ -799,7 +815,9 @@ static void test_card_exchange_splits_buffer_by_64(void)
 	}
 	CHECK(writes == 2 && reads == 2);
 	CHECK(em2874_card_read(&dev, out, &len) == 0);
-	CHECK(len == 65 && out[0] == 0x80 && out[64] == 0xc0);
+	CHECK(len == 65);
+	for (i = 0; i < 65; i++)
+		CHECK(out[i] == (u8)(0x80 + i));
 }
 
 static void test_card_exchange_failures_clear_response(void)
@@ -909,6 +927,42 @@ static void test_card_write_respects_caller_deadline(void)
 	CHECK(m.calls == 0);
 }
 
+static void test_card_write_invalid_length_clears_unread_response(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	static const u8 req[] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
+	u8 out[4];
+	u8 len = sizeof(out);
+
+	setup_ready(&m, &dev);
+	m.card_len = 5;
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
+	CHECK(dev.card.rx_len == 5);
+	/* 長さ不正で断るときも、前の応答の読み残しを消す。残すと、次の READ が前の応答を返す。 */
+	CHECK(em2874_card_write(&dev, req, EM2874_CARD_BLOCK_MIN - 1) == -EINVAL);
+	CHECK(dev.card.rx_len == 0 && dev.card.rx_pos == 0);
+	CHECK(em2874_card_read(&dev, out, &len) == 0 && len == 0);
+}
+
+static void test_card_write_short_deadline_leaves_no_busy(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	static const u8 req[] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
+	unsigned int i;
+
+	setup_ready(&m, &dev);
+	mock_clear_log(&m);
+	/* 開始の待ち (30 ms) が収まらない期限では、BUSY (0x80) を書く前に断る。書くと 0x80 が残り、次の操作が止まる。 */
+	em2874_set_deadline(&dev, m.now + EM2874_CARD_START_WAIT_MS - 10);
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == -ETIMEDOUT);
+	CHECK(m.calls <= LOG_MAX);
+	for (i = 0; i < m.calls && i < LOG_MAX; i++)
+		CHECK(!(m.log[i].request_type == EM2874_REQ_OUT && m.log[i].request == EM2874_REQ_REG &&
+			m.log[i].index == EM2874_REG_CARD_STATUS));
+}
+
 int main(void)
 {
 	test_replay_boot_and_atr();
@@ -942,6 +996,8 @@ int main(void)
 	test_card_exchange_transfer_failure_at_each_step();
 	test_card_old_response_is_not_mixed();
 	test_card_write_respects_caller_deadline();
+	test_card_write_invalid_length_clears_unread_response();
+	test_card_write_short_deadline_leaves_no_busy();
 	printf("em2874_test: %d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }

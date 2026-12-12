@@ -93,7 +93,8 @@ private:
 	bool lock_seen_ = false;
 	std::chrono::steady_clock::time_point lock_time_ = {};
 	/* SetCardIoTimeout で渡された絶対期限 (NowCallback と同じ時計)。0 は、期限なし。 */
-	std::uint64_t card_deadline_ms_ = 0;
+	/* SetCardIoTimeout() が、bus_mutex_ を待たずに保存する (選局が長く保持する間も、設定は期限で戻る)。次のカード I/O 1 回分で、使った操作が消す。 */
+	std::atomic<std::uint64_t> card_deadline_ms_{0};
 	bool bridge_open_ = false;
 	std::atomic_bool available_{true};
 	std::atomic_bool card_open_{false};

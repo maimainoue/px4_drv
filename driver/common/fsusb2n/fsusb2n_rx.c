@@ -209,6 +209,9 @@ int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 	if (state)
 		*state = 0;
 	deadline = dev->ops->now_ms(dev->priv) + timeout_ms;
+	/* 呼び出し側の期限があれば、最初に早い方を選び、待ち、転送、最後の判定へ同じ期限を使う */
+	if (outer_deadline < deadline)
+		deadline = outer_deadline;
 	for (;;) {
 		u64 now = dev->ops->now_ms(dev->priv);
 		u32 wait = FSUSB2N_LOCK_POLL_MS;
@@ -223,8 +226,8 @@ int fsusb2n_rx_wait_lock(struct em2874 *dev, u32 timeout_ms, u8 *state)
 		if (deadline - now < wait)
 			wait = (u32)(deadline - now);
 		dev->ops->msleep(dev->priv, wait);
-		/* 読み出しの転送にも、この期限と呼び出し側の期限の早い方を適用する */
-		em2874_set_deadline(dev, deadline < outer_deadline ? deadline : outer_deadline);
+		/* 読み出しの転送にも、同じ期限を適用する */
+		em2874_set_deadline(dev, deadline);
 		ret = fsusb2n_rx_read_state(dev, &v);
 		em2874_set_deadline(dev, outer_deadline);
 		if (ret)

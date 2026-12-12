@@ -566,6 +566,8 @@ int Fsusb2nDevice::OpenCard()
 	std::lock_guard<std::mutex> lock(bus_mutex_);
 	if (!available_)
 		return -ENODEV;
+	/* 前のセッションの期限を、新しいセッションへ持ち越さない */
+	card_deadline_ms_ = 0;
 	bool expected = false;
 	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
 }
@@ -595,7 +597,8 @@ int Fsusb2nDevice::ResetCard()
 	if (!card_open_)
 		return -ENODEV;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
-	em2874_set_deadline(&em2874_dev_, card_deadline_ms_ ? card_deadline_ms_ : ~static_cast<u64>(0));
+	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
+	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_reset(&em2874_dev_));
 	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
 	if (ret)
@@ -618,6 +621,10 @@ int Fsusb2nDevice::IsCardDataReady(bool &ready)
 	if (!card_open_)
 		return -ENODEV;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
+	/* 選局が bus_mutex_ を長く保持した後に取れたとき、期限後の応答照会を成功として返さない */
+	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
+	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
+		return -ETIMEDOUT;
 	return em2874_card_rx_ready(&em2874_dev_, &ready);
 }
 
@@ -628,6 +635,10 @@ int Fsusb2nDevice::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
 	if (!buf)
 		return -EINVAL;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
+	/* 期限後は、受信バッファの位置を進めずに断る (応答は残り、次の期限つきの読み出しで取れる) */
+	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
+	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
+		return -ETIMEDOUT;
 	return em2874_card_read(&em2874_dev_, buf, &len);
 }
 
@@ -638,7 +649,8 @@ int Fsusb2nDevice::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
 	if (!buf)
 		return -EINVAL;
 	std::lock_guard<std::mutex> lock(bus_mutex_);
-	em2874_set_deadline(&em2874_dev_, card_deadline_ms_ ? card_deadline_ms_ : ~static_cast<u64>(0));
+	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
+	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_write(&em2874_dev_, buf, len));
 	em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
 	if (ret)
@@ -650,14 +662,21 @@ int Fsusb2nDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 {
 	if (!card_open_)
 		return -ENODEV;
-	/* 選局が bus_mutex_ を保持している間の待ちも、操作の期限に含める (取得後に数え直すと、待った分だけ期限が延びる) */
+	/*
+	 * 選局は約 1.4 秒、bus_mutex_ を保持する。保存だけのためにこのロックを待つと、1 秒の期限の状態照会が、
+	 * 期限で戻れない。期限は bus_mutex_ とは別に保存し、使う操作がロックを得た後に確かめる。
+	 */
 	const std::uint64_t deadline_ms = NowCallback(nullptr) + timeout_ms;
-	std::lock_guard<std::mutex> lock(bus_mutex_);
-	/* 待っている間に抜去でカードが無効になったときは、期限を保存して成功を返さない */
-	if (!available_ || !card_open_)
-		return -ENODEV;
+	/* 期限切れの設定は保存しない (次の操作が、前の期限で失敗する) */
+	if (NowCallback(nullptr) >= deadline_ms)
+		return -ETIMEDOUT;
 	card_deadline_ms_ = deadline_ms;
-	return NowCallback(nullptr) >= deadline_ms ? -ETIMEDOUT : 0;
+	/* 保存の間に抜去やカードの終了があったときは、期限を残して成功を返さない (OpenCard が、新しいセッションの前に消す) */
+	if (!available_ || !card_open_) {
+		card_deadline_ms_ = 0;
+		return -ENODEV;
+	}
+	return 0;
 }
 
 /* ---- 受信機 ---- */
@@ -797,6 +816,9 @@ int Fsusb2nDevice::Receiver::SetCapture(bool capture)
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
 	if (capture == parent_.buffer_started_) {
+		/* USB の異常 (ワーカーの転送エラー) が記録されたまま、稼働中として成功を返さない */
+		if (capture && parent_.streaming_ && parent_.stream_failed_)
+			return -EIO;
 		/* 受信中の選局で USB の受信の再開に失敗すると、buffer_started_ は真のまま、streaming_ は偽になる。 */
 		if (capture && !parent_.streaming_ && parent_.tuned_ && !parent_.tune_unconfirmed_)
 			return parent_.StartUsbStream();

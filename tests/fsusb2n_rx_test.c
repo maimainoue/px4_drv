@@ -35,7 +35,8 @@ static int checks, fails;
 struct xfer {
 	u8 request_type, request;
 	u16 value, index, len;
-	u8 data[16];
+	/* 観測した書き込みの最長は 39 バイト (チューナーの初期レジスター)。全バイトを記録する。 */
+	u8 data[40];
 };
 
 #include "em2874_observed.inc"
@@ -50,6 +51,9 @@ struct mock {
 	unsigned int calls;
 	int fail_at;
 	int fail_ret;
+	/* calls がこの値に達した転送の途中で、時刻を jump_ms 進める (転送が期限をまたいで完了する場合)。-1 は進めない。 */
+	int jump_at;
+	u32 jump_ms;
 	/* 識別 */
 	u8 eeprom[2];
 	u8 tuner_id;
@@ -78,6 +82,8 @@ static int mock_control(void *priv, u8 rt, u8 rq, u16 value, u16 index, void *bu
 	(void)value;
 	(void)timeout_ms;
 	m->now += 1;
+	if (m->jump_at >= 0 && n == (unsigned int)m->jump_at)
+		m->now += m->jump_ms;
 	if (n < LOG_MAX) {
 		struct xfer *x = &m->log[n];
 
@@ -138,6 +144,7 @@ static void setup(struct mock *m, struct em2874 *dev)
 {
 	memset(m, 0, sizeof(*m));
 	m->fail_at = -1;
+	m->jump_at = -1;
 	m->now = 1000;
 	m->eeprom[0] = 0x29;
 	m->eeprom[1] = 0x00;
@@ -583,6 +590,29 @@ static void test_wait_lock_timeout_and_errors(void)
 	/* 期限をまたぐ読み出しは、転送の層が期限後の完了として -ETIMEDOUT にする (状態は返らなくてよい) */
 	CHECK(fsusb2n_rx_wait_lock(&dev, 150, &st) == -ETIMEDOUT);
 	CHECK(st != 9);
+	/*
+	 * 期限の前に始めた状態の読み出し (1 回目の確認の 4 番目の転送) が、期限の後に完了したとき、
+	 * その転送は実行され、-ETIMEDOUT を返す。ロックの状態 (9) は、期限内のロックとして返さない。
+	 */
+	setup(&m, &dev);
+	m.states[0] = 9;
+	m.state_n = 1;
+	m.jump_at = 3;
+	m.jump_ms = 200;
+	st = 0;
+	CHECK(fsusb2n_rx_wait_lock(&dev, 150, &st) == -ETIMEDOUT);
+	CHECK(m.calls >= 4);
+	CHECK(st != 9);
+	/* 呼び出し側の期限が先に来るときは、待ちも、その期限で切る (100 ms 待ってから期限を見ない) */
+	setup(&m, &dev);
+	m.states[0] = 8;
+	m.state_n = 1;
+	start = m.now;
+	em2874_set_deadline(&dev, m.now + 10);
+	CHECK(fsusb2n_rx_wait_lock(&dev, 5000, &st) == -ETIMEDOUT);
+	CHECK(m.sleep_n >= 1 && m.sleeps[0] <= 10);
+	CHECK(m.now - start <= 10 + 5);
+	CHECK(dev.deadline_ms == start + 10);
 	/* 待ちは残り時間で切る。残りが 45 ms のときに、100 ms 待たない */
 	setup(&m, &dev);
 	m.states[0] = 8;
