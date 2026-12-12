@@ -429,7 +429,8 @@ static int px4_usb_probe(struct usb_interface *intf,
 
 	case USB_VID_PIXELA:
 		if (id->idProduct != USB_PID_PIX_DT295_REV01 &&
-		    id->idProduct != USB_PID_PIX_DT295_REV02) {
+		    id->idProduct != USB_PID_PIX_DT295_REV02 &&
+		    id->idProduct != USB_PID_PIX_DT195) {
 			ret = -EINVAL;
 			break;
 		}
@@ -639,6 +640,7 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_SONY, USB_PID_TORNE) },
 	{ USB_DEVICE(USB_VID_PIXELA, USB_PID_PIX_DT295_REV01) },
 	{ USB_DEVICE(USB_VID_PIXELA, USB_PID_PIX_DT295_REV02) },
+	{ USB_DEVICE(USB_VID_PIXELA, USB_PID_PIX_DT195) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_XZ) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_HZ2W) },
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
