@@ -18,7 +18,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 | PLEX PX-S1UD V2.0 / PX-Q1UD | ISDB-T | 1 | — | △ | △ | △ |
 | MyGica T230A (`0572:689a`) <br> MyGica T230C (`0572:c68a` T230C2) | ISDB-C / J.83B | 1 (C / J.83B 共用) | — | △ | △ | △ |
 | Sony CECH-ZD1 J (`054c:04b2`) | ISDB-T | 1 | ○ | △ | △ | △ |
-| PIXELA PIX-DT195 (`06b8:103a`。Linux のみ・実験的) | ISDB-T | 1 | — | △ | — | — |
+| PIXELA PIX-DT195 (`06b8:103a`。Linux のみ・実験的) | ISDB-T | 1 | △ | △ | — | — |
 | PIXELA PIX-DT295 (Rev.01`06b8:103b` / Rev.02`06b8:105c`) | ISDB-T (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/XZ / XZ2 / XZ3 (`04bb:0530`) | ISDB-T (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/HZ2W (`04bb:0526`、起動前:`1738:5211`) | ISDB-T | 2 | ○ | △ | △ | △ |
