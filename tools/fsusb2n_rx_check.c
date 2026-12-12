@@ -196,7 +196,8 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 
 		if (same && s->last_dup[pid])
 			s->cc_err++;
-		s->last_dup[pid] = same && !s->last_dup[pid];
+		/* 同じ内容が続く間は、重複済みの状態を保つ。戻すと、4 つ目が再び許される。 */
+		s->last_dup[pid] = same;
 		s->last_cc[pid] = cc;
 		s->last_payload[pid] = payload;
 		if (payload)
@@ -214,11 +215,12 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 	}
 	if (s->last_cc[pid] >= 0 && cc != ((s->last_cc[pid] + 1) & 15)) {
 		/* 同じ CC は、内容が一致するパケットの重複を、1 回だけ許す (H.222.0)。内容が違う、または 2 回続く場合は誤り */
-		bool dup = cc == s->last_cc[pid] && s->last_payload[pid] && !s->last_dup[pid] && !memcmp(cmp, s->last_pkt[pid], PKT);
+		bool same_pkt = cc == s->last_cc[pid] && s->last_payload[pid] && !memcmp(cmp, s->last_pkt[pid], PKT);
 
-		if (!dup)
+		if (!same_pkt || s->last_dup[pid])
 			s->cc_err++;
-		s->last_dup[pid] = dup;
+		/* 同じ内容が続く間は、重複済みの状態を保つ (3 つ目以降は、それぞれ誤り) */
+		s->last_dup[pid] = same_pkt;
 	} else {
 		s->last_dup[pid] = false;
 	}
@@ -826,6 +828,12 @@ int main(int argc, char **argv)
 	}
 	printf("summary: cycles=%d failed=%d controls=%lu control_fails=%lu\n", ran, failed, c.controls,
 	       c.control_fails);
+	/*
+	 * 未完了の転送が残るときは、解放処理 (SET_INTERFACE を送る libusb_release_interface を含む) へ進まない。
+	 * 完了通知が届かないまま同じコンテキストで同期転送を始めると、戻れなくなる。プロセスの終了に任せる。
+	 */
+	if (rx_leaked)
+		_exit(1);
 	if (o.seconds > 0)
 		libusb_release_interface(c.h, TS_IFACE);
 	libusb_close(c.h);
