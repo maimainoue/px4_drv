@@ -23,8 +23,9 @@ namespace px4 {
 /*
  * BUFFALO DT-H11/U2 (USB 0411:01da) と DT-H71/U2 (USB 0411:01ff、地上波側の 1 受信機だけ) のホスト側の実装。
  * キットの違い (復調器、チューナーへの経路) は共通層 (dth11_core) が機器情報のキット名で吸収する。
- * 以下は DT-H11/U2 の記述で、DT-H71/U2 は raw モードを受け付けるが、この実装は device モードだけを使う
- * (docs/devices/dth71.md)。
+ * 以下は device モード (既定) の記述。DT-H71/U2 は INI の Dth11StreamMode=raw で、復号しない全 TS を
+ * 受信できる (設計は docs/20261212_dth71_raw_design.md)。raw では相互認証、番組表の学習、PID リスト、
+ * 資格情報のファイルを使わない。
  * 公式のファームウェアは要らない (機器に内蔵)。受信は device モードだけで、デバイス内蔵のカードで
  * 復号された番組の TS が、ホストとの間でだけ暗号化 (CEPM) されて届く。この暗号の相互認証に使う
  * アプリケーションの資格情報は、利用者が用意した純正の CoBDACom.dll から実行時に読み出す
@@ -67,6 +68,8 @@ private:
 	int StopStream();
 	int LearnProgram(u32 &program, std::vector<u16> &pids);
 	int StartUsbStream();
+	/* raw モードで TS の受信を始める。開始の手順は共通層 (dth11_stream_enable_raw) が持つ */
+	int StartRawStream();
 	int EnableStreamWithPids();
 	void RehandshakeWorker();
 	void FailStream();
@@ -114,6 +117,13 @@ private:
 		std::int64_t max_handler_us = 0;
 	} stream_timing_;
 	std::vector<u16> program_pids_;
+	/*
+	 * Dth11StreamMode=raw のとき真。Init() で決まり、以後は変わらない (受信のスレッドも読む)。
+	 * raw の開始手順が失敗した後は、機器が制御転送へ応答しなくなっている可能性があり、再試行で回復した例がないため、
+	 * この接続では以後の開始を断る (抜き差しで SetAvailability(false) になり、機材ごと作り直される)。
+	 */
+	bool raw_mode_ = false;
+	bool raw_start_failed_ = false;
 
 	unsigned int receiver_packets_ = 16384;
 	unsigned int max_urbs_ = 16;
