@@ -29,6 +29,8 @@ struct px4_card_operations {
 	int (*rx_ready)(void *context, bool *ready);
 	int (*read)(void *context, struct px4_card_frame *frame);
 	int (*write)(void *context, const struct px4_card_frame *frame);
+	/* 任意。1 回で受け取れる T=1 ブロックの最大長 (byte)。省略すると PX4_CARD_GET_MAX_BLOCK は ENOTTY を返す */
+	int (*max_block)(void *context, u32 *size);
 };
 
 struct px4_card_backend {

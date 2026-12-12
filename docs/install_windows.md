@@ -49,10 +49,11 @@ certutil.exe -addstore TrustedPublisher ".\px4_drv_winusb.cer"
 - I-O DATA GV-MVP/XZ: `BonDriver_XZ` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
 - I-O DATA GV-MVP/HZ2W: `BonDriver_HZ2W` (実験的、ISDB-T 2 系統。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く。Windows の実機で確認した)
 - Quixun QRS-UT100B: `BonDriver_UT100B` (実験的、ISDB-T のみ。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く)
+- Keian KTV-FSUSB2N / KTV-FSPCIE: `BonDriver_FSUSB2N` (実験的、ISDB-T 1 系統 (UHF 13〜62ch) と内蔵 B-CAS カード。ファームウェアは不要。`Keian-KTV-FSUSB2N.inf` を導入する。実機の確認範囲は [設計と実機確認](20261206_fsusb2n_receiver_design.md) を参照)
 - TurboSight TBS 5530: `BonDriver_TBS5530` (実験的、ISDB-T。ISDB-C は `BonDriver_TBS5530.ini` と `DriverHost_PX4.ini` の設定を変えると受信できる (Windows は実機未確認)。ファームウェア `dvb-usb-id5530.fw` を `DriverHost_PX4.exe` と同じフォルダへ置く)
 
 お使いの PC に合うビット数のフォルダの中のファイルを**すべて**選択し、TVTest や EDCB などのソフトウェアが指定する BonDriver の配置フォルダにコピーします。  
-BonDriver と同じフォルダに DriverHost_PX4.exe / DriverHost_PX4.ini / it930x-firmware.bin があることを確認してください。Siano RIO のパッケージには `isdbt_rio.inp` と `LICENCE.siano` も含まれます。T230C の Si2168 / Si2141 のファームウェアは再配布できないため、[T230C の説明](t230c.md)に従って配置してください。
+BonDriver と同じフォルダに DriverHost_PX4.exe / DriverHost_PX4.ini / it930x-firmware.bin があることを確認してください。Keian KTV-FSUSB2N / KTV-FSPCIE (`BonDriver_FSUSB2N`) はファームウェアを使わないため、`it930x-firmware.bin` の確認は不要です。Siano RIO のパッケージには `isdbt_rio.inp` と `LICENCE.siano` も含まれます。T230C の Si2168 / Si2141 のファームウェアは再配布できないため、[T230C の説明](t230c.md)に従って配置してください。
 
 使用にあたり、特段 ini ファイルの設定変更などは必要ありません。ソフトウェアごとにチャンネルスキャンを行えばそのまま視聴できます。  
 なお、BonDriver の ini ファイル内の `DisplayErrorMessage` を 1 に設定すると、オリジナル同様にエラー発生時にメッセージボックスを表示します。
