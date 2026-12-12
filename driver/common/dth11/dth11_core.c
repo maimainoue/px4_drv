@@ -1284,7 +1284,7 @@ int dth11_read_signal(struct dth11_bridge *br, const struct dth11_info *info, st
 
 /* ---- ストリーム ---- */
 
-int dth11_stream_enable(struct dth11_bridge *br, const struct dth11_info *info, enum dth11_stream_mode mode)
+static int dth11_stream_enable_mode(struct dth11_bridge *br, const struct dth11_info *info, enum dth11_stream_mode mode)
 {
 	u8 p[16] = { 0 };
 
@@ -1298,6 +1298,42 @@ int dth11_stream_enable(struct dth11_bridge *br, const struct dth11_info *info, 
 	p[7] = (u8)(info->stream_param >> 24);
 	p[10] = info->id ? 2 : 0;
 	return dth11_out(br, VAL_CBDA, IDX_STREAM_CTRL, p, sizeof(p));
+}
+
+int dth11_stream_enable(struct dth11_bridge *br, const struct dth11_info *info, enum dth11_stream_mode mode)
+{
+	/* raw は、直前に device モードの有効化と無効化を挟む手順が必要なため、dth11_stream_enable_raw() だけが送る */
+	if (mode != DTH11_STREAM_DEVICE)
+		return -EINVAL;
+	return dth11_stream_enable_mode(br, info, mode);
+}
+
+bool dth11_kit_supports_raw(enum dth11_kit kit)
+{
+	/* PN2031 (DT-H11/U2) のファームウェアは raw の有効化を STALL で拒否する */
+	return kit == DTH11_KIT_LJ101;
+}
+
+int dth11_stream_enable_raw(struct dth11_bridge *br, const struct dth11_info *info)
+{
+	int r;
+
+	if (!dth11_kit_supports_raw(info->kit))
+		return -ENOTSUP;
+	/*
+	 * 電源投入または抜き差しの後の 2 回目以降の raw は、直前に device モードの有効化を挟まない限り、
+	 * 連続性エラーが大量に出る (Issue #33)。device モードの有効化は、続けて無効化しなければならない:
+	 * byte0 = 0 のストリームが有効なまま raw を有効にすると、機器が制御転送に応答しなくなり、
+	 * 抜き差しまで戻らない。有効化 → 無効化 → raw の有効化の 3 つを、1 つの手順として扱う。
+	 * 途中で失敗したら、無応答の機器へ後続の転送を送らず、その場で返す。
+	 */
+	r = dth11_stream_enable_mode(br, info, DTH11_STREAM_DEVICE);
+	if (r)
+		return r;
+	r = dth11_stream_disable(br);
+	if (r)
+		return r;
+	return dth11_stream_enable_mode(br, info, DTH11_STREAM_RAW);
 }
 
 int dth11_stream_disable(struct dth11_bridge *br)

@@ -36,6 +36,7 @@ PKT = 188
 SYNC = 0x47
 NULL_PID = 0x1FFF
 TSMF_PID = 0x002F
+EVENT_LIMIT = 16
 
 
 class Stats:
@@ -56,6 +57,12 @@ class Stats:
         self.truncated_bytes = 0
         self.max_gap_ms = 0.0
         self.gaps_over = 0
+        # 異常の発生位置 (開始直後だけか、途中でも出るかの判別用)。
+        # now は、いま処理中のチャンクを読んだ時刻 [開始からの秒]
+        self.now = 0.0
+        self.tei_events = []  # (パケット番号, 秒) の先頭 EVENT_LIMIT 件
+        self.tei_last = None  # 最後の TEI の (パケット番号, 秒)
+        self.cc_events = []   # (パケット番号, 秒, PID) の先頭 EVENT_LIMIT 件
 
 
 def comparable(p):
@@ -71,6 +78,9 @@ def check_packet(p, st):
     pid = ((p[1] & 0x1F) << 8) | p[2]
     if p[1] & 0x80:
         st.tei += 1
+        st.tei_last = (st.packets, st.now)
+        if len(st.tei_events) < EVENT_LIMIT:
+            st.tei_events.append((st.packets, st.now))
         return  # PID も CC も信用できない
     if pid == TSMF_PID:
         st.tsmf_seen = True
@@ -100,6 +110,8 @@ def check_packet(p, st):
             if not dup:
                 st.cc_errors += 1
                 st.cc_by_pid[pid] = st.cc_by_pid.get(pid, 0) + 1
+                if len(st.cc_events) < EVENT_LIMIT:
+                    st.cc_events.append((st.packets, st.now, pid))
             st.last_was_dup[pid] = dup
         else:
             st.last_was_dup[pid] = False
@@ -210,6 +222,7 @@ def run(stream, args):
                 st.gaps_over += 1
         last_read = now
         report_bytes += len(chunk)
+        st.now = now - start
         for p in fr.feed(chunk):
             check_packet(p, st)
         if args.interval and now - last_report >= args.interval:
@@ -233,6 +246,14 @@ def report(st, elapsed):
     print(f"CC errors      : {st.cc_errors}")
     for pid, n in sorted(st.cc_by_pid.items(), key=lambda kv: -kv[1])[:8]:
         print(f"    PID 0x{pid:04X}: {n}")
+    if st.tei_events:
+        # パケット番号は 1 始まり。秒はそのパケットを含むチャンクを読んだ時刻
+        print("  TEI (packet#, s): " + ", ".join(f"{n}@{t:.2f}" for n, t in st.tei_events)
+              + (" ..." if st.tei > len(st.tei_events) else ""))
+        print(f"  TEI last        : packet {st.tei_last[0]} @ {st.tei_last[1]:.2f} s")
+    if st.cc_events:
+        print("  CC  (packet#, s, PID): " + ", ".join(f"{n}@{t:.2f}/0x{pid:04X}" for n, t, pid in st.cc_events)
+              + (" ..." if st.cc_errors > len(st.cc_events) else ""))
     print(f"bad AF length  : {st.bad_af}")
     print(f"truncated tail : {st.truncated_bytes} bytes")
     print(f"max read gap   : {st.max_gap_ms:.0f} ms  (count over limit: {st.gaps_over})")
@@ -280,6 +301,9 @@ def selftest():
     tei = ok[:5] + [make_packet(0x100, 99, tei=True)] + ok[5:]
     st = go(tei)
     assert st.tei == 1 and st.cc_errors == 0
+    assert st.tei_events[0][0] == 6 and st.tei_last[0] == 6, vars(st)
+    st = go(lost)
+    assert st.cc_events and st.cc_events[0][0] == 11 and st.cc_events[0][2] == 0x100, vars(st)
 
     # adaptation のみのパケットは CC が増えない
     af = [make_packet(0x200, 0), make_packet(0x200, 0, afc=2), make_packet(0x200, 1)]

@@ -9,9 +9,9 @@
  * crates/dth10-core の実装と、実機 (ファームウェア 1.0.18、ハードウェア 0x102) の確認による。
  * 機種の資料は docs/devices/dth11.md を参照。
  *
- * 扱う範囲は地上波 (ISDB-T) の受信まで。ストリームは device モード (byte0 = 0) だけを使う。
- * DT-H11/U2 のファームウェアは raw モード (byte0 = 1) の有効化を拒否する。DT-H71/U2 は raw を
- * 受け付けるが、連続性エラーが出る状態があり (Issue #33)、この層は raw を扱わない。
+ * 扱う範囲は地上波 (ISDB-T) の受信まで。ストリームは device モード (byte0 = 0) が基本で、
+ * DT-H71/U2 だけ raw モード (byte0 = 1) を dth11_stream_enable_raw() で開始できる
+ * (設計は docs/20261212_dth71_raw_design.md)。DT-H11/U2 のファームウェアは raw の有効化を拒否する。
  * DT-H71/U2 の ISDB-S 側 (チューナー #1、hw 0x402) は対象外。
  * device モードのストリームのリンク暗号 (CEPM) は dth11_cepm.h が扱う。
  */
@@ -146,6 +146,8 @@ struct dth11_signal {
 enum dth11_stream_mode {
 	/* PSI と 1seg だけでなく、番組の PID リストに従ってデバイス内蔵カードで復号したストリーム */
 	DTH11_STREAM_DEVICE = 0,
+	/* 復号しない全 TS。開始は dth11_stream_enable_raw() だけが行う (dth11_stream_enable() は受け付けない) */
+	DTH11_STREAM_RAW = 1,
 };
 
 #ifdef __cplusplus
@@ -182,7 +184,17 @@ int dth11_read_sync_state(struct dth11_bridge *br, const struct dth11_info *info
 /* ロック待ちの周期処理用。キットごとの判定でロックしているかを返す */
 int dth11_read_locked(struct dth11_bridge *br, const struct dth11_info *info, bool *locked);
 
+/* device モードの有効化。mode が DTH11_STREAM_DEVICE 以外のときは、転送を送らず -EINVAL */
 int dth11_stream_enable(struct dth11_bridge *br, const struct dth11_info *info, enum dth11_stream_mode mode);
+/* このキットが raw モードを受け付けるか (SMT_LJ101 だけ) */
+bool dth11_kit_supports_raw(enum dth11_kit kit);
+/*
+ * raw モードで受信を開始する。選局とロックの待ちを済ませ、bulk の読み出しを始めた後に呼ぶ。
+ * device モードの有効化と無効化を挟んでから、raw を有効にする (理由は実装のコメント)。
+ * キットが raw を受け付けないときは、転送を送らず -ENOTSUP。途中の転送が失敗したら、後続を送らずに
+ * そのエラーを返す。無応答 (タイムアウト) の機器は、抜き差しまで戻らないため、呼び出し側は再試行しない。
+ */
+int dth11_stream_enable_raw(struct dth11_bridge *br, const struct dth11_info *info);
 int dth11_stream_disable(struct dth11_bridge *br);
 /*
  * 番組の PID リストをデバイスへ送る (wIndex 0x1000)。デバイスは 1 番組分だけ保持し、

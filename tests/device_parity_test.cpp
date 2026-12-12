@@ -37,6 +37,7 @@ struct Device {
 	bool no_raw_io = true;
 	std::set<std::string> systems;
 	unsigned receiver_count = 0;
+	std::string dth11_stream_mode;
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -89,6 +90,8 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.vid = std::stoul(value, nullptr, 0);
 		else if (section == def + ".Config" && key == "ProductId")
 			d.pid = std::stoul(value, nullptr, 0);
+		else if (section == def + ".Config" && key == "Dth11StreamMode")
+			d.dth11_stream_mode = value;
 		else if (section == def + ".Config" && key == "XferPackets")
 			d.xfer_packets = std::stoul(value, nullptr, 0);
 		else if (section == def + ".Config" && key == "NoRawIo")
@@ -442,6 +445,16 @@ int main()
 				}
 				if (d.interface_guid.empty()) {
 					std::fprintf(stderr, "%s DTH11 %04x lacks DeviceInterfaceGUID\n", os_name, d.pid);
+					ok = false;
+				}
+				/* 受信のモードは device (既定) か raw。raw を拒否する DT-H11/U2 (0x01da) の同梱の定義は raw にしない */
+				if (!d.dth11_stream_mode.empty() && d.dth11_stream_mode != "device" && d.dth11_stream_mode != "raw") {
+					std::fprintf(stderr, "%s DTH11 %04x has an invalid Dth11StreamMode '%s'\n", os_name, d.pid,
+						     d.dth11_stream_mode.c_str());
+					ok = false;
+				}
+				if (d.pid == 0x01da && d.dth11_stream_mode == "raw") {
+					std::fprintf(stderr, "%s DTH11 01da must not use Dth11StreamMode=raw (the firmware rejects it)\n", os_name);
 					ok = false;
 				}
 				if (std::string(os_name) == "WinUSB" && dth_inf_text[model->pid].find(d.interface_guid) == std::string::npos) {

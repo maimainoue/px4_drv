@@ -186,9 +186,29 @@ int Dth11Device::Init()
 	if (!dth11_fw_version(&bridge_, &fw_major, &fw_minor, &fw_build))
 		msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "DTH11 firmware %u.%u.%u\n",
 			   fw_major, fw_minor, fw_build);
-	ret = LoadAppKeys();
-	if (ret)
-		return ret;
+	/*
+	 * 受信のモード。device は機器内蔵のカードで復号した 1 番組、raw は復号しない全 TS。raw を受け付けない機種
+	 * (DT-H11/U2) や不正な値は、device モードへ黙って切り替えず、この機材を使えない状態にする
+	 * (利用者が全 TS を受信しているつもりで、1 番組だけを録画し続けるため)。
+	 */
+	const std::wstring stream_mode = config.Get(L"Dth11StreamMode", L"device");
+	if (stream_mode == L"raw") {
+		if (!dth11_kit_supports_raw(info_.kit)) {
+			msg_err("DTH11: Dth11StreamMode=raw is not supported by this device (%s rejects the raw stream)\n",
+				info_.kit_name);
+			return -ENOTSUP;
+		}
+		raw_mode_ = true;
+	} else if (stream_mode != L"device") {
+		msg_err("DTH11: invalid Dth11StreamMode (expected device or raw)\n");
+		return -EINVAL;
+	}
+	/* raw は復号しないため、資格情報 (純正の CoBDACom.dll) を要しない */
+	if (!raw_mode_) {
+		ret = LoadAppKeys();
+		if (ret)
+			return ret;
+	}
 	try {
 		psi_.reset(new struct dth11_psi());
 	} catch (const std::bad_alloc &) {
@@ -234,8 +254,8 @@ int Dth11Device::Init()
 		return -EEXIST;
 	initialized_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-		   "DTH11 ready: host_index=%s usb_serial=%ls\n",
-		   dev_.device_name, usb_serial_number_.c_str());
+		   "DTH11 ready: host_index=%s usb_serial=%ls mode=%s\n",
+		   dev_.device_name, usb_serial_number_.c_str(), raw_mode_ ? "raw" : "device");
 	return 0;
 }
 
@@ -540,12 +560,15 @@ int Dth11Device::StreamHandler(void *context, void *data, u32 size)
 	if (size < kStreamBufferSize)
 		timing.short_urbs++;
 	std::array<std::uint8_t, kMaxTsPerUrb * DTH11_TS_PACKET_SIZE> ts{};
-	const std::size_t count = dth11_extract_ts(static_cast<const u8 *>(data), size, ts.data(), true);
+	const std::size_t count = dth11_extract_ts(static_cast<const u8 *>(data), size, ts.data(), !device.raw_mode_);
 	if (!count)
 		return 0;
 	std::size_t kept = 0;
 	bool learning = false;
-	{
+	if (device.raw_mode_) {
+		/* 復号も番組表の学習もなく、切り出した TS をそのまま渡す */
+		kept = count;
+	} else {
 		std::lock_guard<std::mutex> lock(device.dec_mutex_);
 		const u64 now = msg_now_ms();
 		learning = device.learning_;
@@ -799,6 +822,31 @@ int Dth11Device::StartUsbStream()
 	return 0;
 }
 
+int Dth11Device::StartRawStream()
+{
+	if (raw_start_failed_)
+		return -EIO;
+	{
+		std::lock_guard<std::mutex> lock(dec_mutex_);
+		learning_ = false;
+		rehandshake_requested_ = false;
+	}
+	/* 読み出しを先に始めてから、ストリームを有効にする (device モードと同じ順序) */
+	int ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
+	if (ret)
+		return ret;
+	ret = dth11_stream_enable_raw(&bridge_, &info_);
+	if (ret) {
+		/* 無応答の機器へ、無効化などの転送を続けない (制御転送ごとに待たされる) */
+		raw_start_failed_ = true;
+		msg_err("DTH11: raw stream start failed: %d (this connection will not retry; replug the device)\n", ret);
+		itedtv_bus_stop_streaming(&stream_bus_);
+		return ret;
+	}
+	streaming_ = true;
+	return 0;
+}
+
 /*
  * 受信中に、機器が自分のものでないセッションを通知し続けたとき (電源の入れ直し、カードの抜き差し) の
  * 相互認証のやり直し。数秒かかるので、受信のスレッドとは別のスレッドで行う。
@@ -846,6 +894,8 @@ int Dth11Device::StartStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	if (raw_mode_)
+		return StartRawStream();
 	int ret = EnsureHandshake();
 	if (ret)
 		return ret;
