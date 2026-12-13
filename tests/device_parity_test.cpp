@@ -37,6 +37,8 @@ struct Device {
 	bool no_raw_io = true;
 	std::set<std::string> systems;
 	unsigned receiver_count = 0;
+	/* [DeviceDefinition.N.Receiver0] セクションに System がある (ローダーは Receiver の Index を、セクション名の末尾の番号から決める) */
+	bool has_receiver0 = false;
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -98,6 +100,8 @@ std::vector<Device> LoadIni(const std::string &path)
 		}
 		else if (section.find(".Receiver") != std::string::npos && key == "System") {
 			++d.receiver_count;
+			if (section == def + ".Receiver0")
+				d.has_receiver0 = true;
 			std::stringstream ss(value);
 			std::string sys;
 			while (std::getline(ss, sys, ','))
@@ -328,7 +332,7 @@ int main()
 				continue;
 			found_fsusb2n = true;
 			fsusb2n_guid[fsusb2n_os] = d.interface_guid;
-			if (d.receiver_count != 1 || d.systems != std::set<std::string>{"ISDB-T"}) {
+			if (d.receiver_count != 1 || !d.has_receiver0 || d.systems != std::set<std::string>{"ISDB-T"}) {
 				std::fprintf(stderr, "%s FSUSB2N must expose one ISDB-T receiver\n", os_name);
 				ok = false;
 			}
@@ -350,6 +354,16 @@ int main()
 	if (fsusb2n_guid[0] != fsusb2n_guid[1]) {
 		std::fprintf(stderr, "FSUSB2N DeviceInterfaceGUID differs between macOS and WinUSB\n");
 		ok = false;
+	}
+	/* Linux は、複合デバイスのうち TS のインターフェース (0) だけを受け持つ。別のインターフェースへの変更を見逃さない。 */
+	{
+		std::ifstream usb_c(root + "/driver/linux/px4_usb.c");
+		const std::string usb_c_text((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>());
+		if (!std::regex_search(usb_c_text,
+				       std::regex(R"(USB_DEVICE_INTERFACE_NUMBER\(\s*0x0511\s*,\s*USB_PID_KEIAN_KTV_FSUSB2N\s*,\s*0\s*\))"))) {
+			std::fprintf(stderr, "px4_usb.c must bind FSUSB2N (0511:0029) to interface 0 only\n");
+			ok = false;
+		}
 	}
 	if (px4::ParseDeviceType(L"FSUSB2N") == px4::DeviceType::UNKNOWN) {
 		std::fprintf(stderr, "device factory does not know Type=FSUSB2N\n");

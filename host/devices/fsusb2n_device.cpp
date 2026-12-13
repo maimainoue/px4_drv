@@ -95,6 +95,13 @@ Fsusb2nDevice::Fsusb2nDevice(const std::wstring &path, const DeviceDefinition &d
 		std::wcstoul(definition.configs.Get(L"ProductId", L"0").c_str(), nullptr, 0));
 	if (vendor != kUsbVendor || product != kUsbProduct)
 		throw DeviceError("FSUSB2N: unexpected USB ID in the device definition.");
+	/*
+	 * 機器名と受信機名は、ReceiverInfo の固定長の配列 (96 文字、終端を含む) へコピーする。収まらない名前を wcscpy_s へ渡すと、
+	 * 無効パラメーターハンドラーが DriverHost_PX4 ごと終了させ、同じプロセスで受信中の他の機器も止まる。
+	 */
+	constexpr std::size_t kNameCapacity = sizeof(command::ReceiverInfo::device_name) / sizeof(wchar_t);
+	if (definition.name.size() >= kNameCapacity || definition.receivers[0].name.size() >= kNameCapacity)
+		throw DeviceError("FSUSB2N: the device or receiver name in the device definition is too long.");
 }
 
 Fsusb2nDevice::~Fsusb2nDevice()
@@ -616,6 +623,12 @@ void Fsusb2nDevice::DropStaleCardResponse()
 		em2874_dev_.card.rx_len = 0;
 		em2874_dev_.card.rx_pos = 0;
 	}
+	/* RESET がロック待ちで失敗した。前のセッションの ready が残らないよう、無効にする (成功した RESET で復旧する) */
+	if (card_session_stale_.exchange(false)) {
+		em2874_dev_.card.rx_len = 0;
+		em2874_dev_.card.rx_pos = 0;
+		em2874_dev_.card.ready = false;
+	}
 }
 
 int Fsusb2nDevice::OpenCard()
@@ -628,6 +641,7 @@ int Fsusb2nDevice::OpenCard()
 	/* 前のセッションの期限と、失敗の記録を、新しいセッションへ持ち越さない */
 	card_deadline_ms_ = 0;
 	card_rx_stale_ = false;
+	card_session_stale_ = false;
 	bool expected = false;
 	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
 }
@@ -660,6 +674,7 @@ int Fsusb2nDevice::ResetCard()
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock()) {
 		card_rx_stale_ = true;
+		card_session_stale_ = true;
 		return -ETIMEDOUT;
 	}
 	DropStaleCardResponse();

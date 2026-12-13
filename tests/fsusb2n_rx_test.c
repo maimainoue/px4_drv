@@ -255,9 +255,9 @@ static void test_tune_sequence_shape(void)
 		}
 		/* 復調器の初期化の途中で、1 件だけ別の宛先 (EEPROM など) へ変わった書き込みを、復調器の書き込みに数えない */
 		CHECK(b->index == FSUSB2N_I2C_DEMOD);
-		if (b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x00)
+		if (b->len == 2 && b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x00)
 			gates_open++;
-		else if (b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x01)
+		else if (b->len == 2 && b->data[0] == FSUSB2N_DEMOD_REG_GATE && b->data[1] == 0x01)
 			gates_close++;
 		else
 			demod_writes++;

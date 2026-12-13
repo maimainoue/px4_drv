@@ -51,6 +51,8 @@ struct fsusb2n_device {
 	 * 前の応答を捨てる (捨てないと、失敗した要求の後の READ が、前の要求の応答を返す)。
 	 */
 	atomic_t card_rx_stale;
+	/* RESET がロック待ちで失敗した。次にロックを取った操作が、カードの準備完了 (ready) も無効にする。成功した RESET で復旧する。 */
+	atomic_t card_session_stale;
 	struct em2874 em2874;
 	struct px4_card *card_dev;
 

@@ -152,6 +152,7 @@ static int fsusb2n_card_power_off(void *context)
 	memset(&device->em2874.card, 0, sizeof(device->em2874.card));
 	atomic64_set(&device->card_deadline_ms, 0);
 	atomic_set(&device->card_rx_stale, 0);
+	atomic_set(&device->card_session_stale, 0);
 	mutex_unlock(&device->bus_lock);
 	return 0;
 }
@@ -235,6 +236,11 @@ static int fsusb2n_card_lock(struct fsusb2n_device *device, bool consume, bool s
 		device->em2874.card.rx_len = 0;
 		device->em2874.card.rx_pos = 0;
 	}
+	if (atomic_xchg(&device->card_session_stale, 0)) {
+		device->em2874.card.rx_len = 0;
+		device->em2874.card.rx_pos = 0;
+		device->em2874.card.ready = false;
+	}
 	if (stop_check && READ_ONCE(device->stopping)) {
 		mutex_unlock(&device->bus_lock);
 		return -ENODEV;
@@ -271,8 +277,11 @@ static int fsusb2n_backend_card_reset(void *context)
 	u64 deadline_ms;
 	int ret = fsusb2n_card_lock(device, true, true, &deadline_ms);
 
-	if (ret)
+	if (ret) {
+		/* RESET が失敗すると、前のセッションの ready が残る。次の操作が、前のセッションへ送らないよう、無効にする */
+		atomic_set(&device->card_session_stale, 1);
 		return ret;
+	}
 	fsusb2n_set_card_deadline(device, deadline_ms);
 	ret = em2874_card_reset(&device->em2874);
 	em2874_set_deadline(&device->em2874, ~(u64)0);
@@ -406,6 +415,12 @@ static int fsusb2n_stream_handler(void *context, void *buffer, u32 length)
 			ptx_chrdev_put_stream(device->chrdev, device->ts_output, device->ts_output_size);
 			device->ts_output_size = 0;
 		}
+	} else if (READ_ONCE(device->capture_enabled) && device->start_discard_remaining) {
+		/*
+		 * 公開の前に完了した転送も、機器の FIFO に残っていた前の TS として、破棄する量へ数える。数えないと、
+		 * 公開の後に、新しいチャンネルの TS を、その分だけ余計に捨てる。リングと同期器へは書かない。
+		 */
+		device->start_discard_remaining -= min(device->start_discard_remaining, length);
 	}
 	spin_unlock_irqrestore(&device->stream_lock, flags);
 	return ret;
@@ -473,6 +488,12 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 		return -ENODEV;
 	if (!device->tuned)
 		return -EINVAL;
+	/* 前の停止が機器側で完了していないときは、TS を有効にする前に、機器側の停止をやり直す。やり直せなければ開始しない */
+	if (device->stop_pending) {
+		ret = fsusb2n_stop_stream(device);
+		if (ret)
+			return ret;
+	}
 	if (device->lock_seen) {
 		const u64 until = device->lock_time_ms + FSUSB2N_LOCK_SETTLE_MS;
 		const u64 now = fsusb2n_now_ms();
@@ -605,6 +626,11 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	device->tune_failed = false;
 	device->lock_seen = false;
 	ret = fsusb2n_bus_lock(device);
+	/* bus_lock の待ちの間に終了処理が始まっていたら、選局の書き込みを始めない */
+	if (!ret && READ_ONCE(device->stopping)) {
+		mutex_unlock(&device->bus_lock);
+		ret = -ENODEV;
+	}
 	if (!ret) {
 		em2874_set_deadline(&device->em2874, ~(u64)0);
 		/* 書き込みの途中で失敗しても、チューナーは動き出していることがあるため、閉じるときに待機を送る */
@@ -641,6 +667,10 @@ static int fsusb2n_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 		return 0;
 	}
 	ret = fsusb2n_bus_lock(device);
+	if (!ret && READ_ONCE(device->stopping)) {
+		mutex_unlock(&device->bus_lock);
+		ret = -ENODEV;
+	}
 	if (!ret) {
 		em2874_set_deadline(&device->em2874, ~(u64)0);
 		ret = fsusb2n_rx_read_state(&device->em2874, &state);
@@ -866,11 +896,19 @@ int fsusb2n_device_init(struct fsusb2n_device *device, struct device *dev, struc
 	group_config.minor_base = 0;
 	group_config.chrdev_num = FSUSB2N_CHRDEV_NUM;
 	group_config.chrdev_config = chrdev_config;
+	/*
+	 * add_group でノードが公開された直後に、open と選局と開始が完了すると、stream_handler が device->chrdev (NULL) を読む。
+	 * open、tune、set_capture は operation_lock を取るため、device->chrdev の設定が済むまでこのロックを保持して待たせる。
+	 */
+	mutex_lock(&device->operation_lock);
 	ret = ptx_chrdev_context_add_group(chrdev_ctx, dev, &group_config, &chrdev_group);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&device->operation_lock);
 		goto fail_bridge;
+	}
 	device->chrdev_group = chrdev_group;
 	device->chrdev = &chrdev_group->chrdev[0];
+	mutex_unlock(&device->operation_lock);
 
 	card_backend = (struct px4_card_backend){
 		.it930x = NULL,

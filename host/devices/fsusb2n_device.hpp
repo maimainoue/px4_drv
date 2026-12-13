@@ -105,6 +105,8 @@ private:
 	std::atomic_bool stream_failed_{false};
 	/* RESET か WRITE がロック待ちで失敗した。次にロックを取ったカード操作が、前の応答を捨てる (DropStaleCardResponse) */
 	std::atomic_bool card_rx_stale_{false};
+	/* RESET がロック待ちで失敗した。次にロックを取ったカード操作が、ready も無効にする */
+	std::atomic_bool card_session_stale_{false};
 	/* USB の開始が確定した後だけ真。真になるまで、StreamHandler は TS を配信側へ渡さない */
 	std::atomic_bool publish_enabled_{false};
 	bool bus_initialized_ = false;
