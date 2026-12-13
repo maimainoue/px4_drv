@@ -137,7 +137,8 @@ static int fsusb2n_card_power_on(void *context)
 {
 	struct fsusb2n_device *device = context;
 
-	return atomic_read(&device->available) && device->bridge_open ? 0 : -ENODEV;
+	/* 終了処理の開始後は、開いたままのカード FD からの電源投入も受け付けない (カード層が powered を記録して残す)。 */
+	return atomic_read(&device->available) && device->bridge_open && !READ_ONCE(device->stopping) ? 0 : -ENODEV;
 }
 
 /*
@@ -678,6 +679,9 @@ static int fsusb2n_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 	}
 	if (!ret) {
 		*locked = state >= FSUSB2N_DEMOD_STATE_LOCKED;
+		/* 未ロックを確認したら安定待ちの起点を捨てる。古い時刻のまま受信を再開すると、待たずに TS を有効にする。 */
+		if (!*locked)
+			device->lock_seen = false;
 		if (*locked && !device->lock_seen) {
 			device->lock_seen = true;
 			device->lock_time_ms = fsusb2n_now_ms();

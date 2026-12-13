@@ -135,7 +135,9 @@ struct ts_stat {
 	unsigned long packets;
 	/* 長時間の試験 (--seconds は最大 24 時間) で、32 ビットの unsigned long は約 36 分で周回する */
 	uint64_t bytes;
-	unsigned long sync_loss, sync_skipped;
+	unsigned long sync_loss;
+	/* 同期の前に捨てたバイト数。長時間の試験でも周回しないよう、bytes と同じ 64 ビットで数える */
+	uint64_t sync_skipped;
 	unsigned long tei, cc_err, bad_af, transfers;
 	double start_ms, end_ms, first_ms, last_ms, max_gap_ms, tail_gap_ms;
 	bool save_failed;
@@ -255,14 +257,19 @@ static void ts_feed(struct ts_stat *s, const u8 *data, size_t len)
 			pos++;
 			continue;
 		}
-		/* 次のパケットの先頭も 0x47 のときだけ、同期したとみなす (偶然の 0x47 を避ける) */
-		if (!s->synced && n - pos >= 2 * PKT && buf[pos + PKT] != 0x47) {
-			s->sync_skipped++;
-			pos++;
-			continue;
+		/*
+		 * 同期の前は、188 バイト間隔の 3 つ目の 0x47 まで確かめてから確定する (tools/ts_check.py と同じ)。ペイロードの偶然の
+		 * 0x47 が 1 つ続くだけで、正常な入力を同期喪失と誤判定しないため。確認に足りない端数は、次の入力へ持ち越す。
+		 */
+		if (!s->synced) {
+			if (n - pos < 2 * PKT + 1)
+				break;
+			if (buf[pos + PKT] != 0x47 || buf[pos + 2 * PKT] != 0x47) {
+				s->sync_skipped++;
+				pos++;
+				continue;
+			}
 		}
-		if (!s->synced && n - pos < 2 * PKT)
-			break;
 		s->synced = true;
 		ts_packet(s, buf + pos);
 		pos += PKT;
@@ -504,6 +511,12 @@ static int bcas_init_cond(struct em2874 *dev, unsigned int seq, unsigned int *re
 		return -EPROTO;
 	if (rx[n - 3] != 0x90 || rx[n - 2] != 0x00)
 		return -EIO;
+	/*
+	 * 初期化条件設定の応答データは、SW を含めて 57 バイト以上で、データの先頭から 4 バイト目の 2 バイト (戻りコード) が
+	 * 0x2100 (macos/src/tools/b25/b_cas_card.c と同じ)。カードが設定を拒否した応答を、90 00 だけで成功にしない。
+	 */
+	if (n < 3 + 57 + 1 || rx[3 + 4] != 0x21 || rx[3 + 5] != 0x00)
+		return -EBADMSG;
 	*resp_len = n;
 	return 0;
 }
@@ -539,7 +552,8 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 {
 	struct ts_stat *s = calloc(1, sizeof(*s));
 	double t0 = now_msf();
-	int ret, rx_errors = 0, apdu_fail = 0;
+	int ret, rx_errors = 0, apdu_fail = 0, apdu_tried = 0;
+	bool alt0_failed = false;
 	char path[256];
 	bool ts_started = false, tune_attempted = false;
 
@@ -579,6 +593,7 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 			for (int i = 0; i < o->apdu; i++) {
 				double a = now_msf(), d;
 
+				apdu_tried++;
 				ret = bcas_init_cond(dev, seq, &resp);
 				d = now_msf() - a;
 				if (ret) {
@@ -609,8 +624,8 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 				if (o->apdu_interval_ms)
 					usleep((useconds_t)o->apdu_interval_ms * 1000);
 			}
-			printf("cycle %d: APDU x%d fail=%d resp_len=%u min=%.1f avg=%.1f max=%.1f ms\n", index,
-			       o->apdu, apdu_fail, resp, apdu_ok ? mn : 0,
+			printf("cycle %d: APDU requested=%d attempted=%d fail=%d resp_len=%u min=%.1f avg=%.1f max=%.1f ms\n", index,
+			       o->apdu, apdu_tried, apdu_fail, resp, apdu_ok ? mn : 0,
 			       apdu_ok ? sum / apdu_ok : 0, mx);
 		}
 	}
@@ -676,6 +691,9 @@ out:
 		/* 切断を示す結果は、次の周期へ進まないよう、利用不可として記録する */
 		if (r2 == LIBUSB_ERROR_NO_DEVICE)
 			em2874_set_available(dev, false);
+		/* alt 0 へ戻せたことを確認できないまま次の周期を始めると、停止済みの状態から測定できない */
+		if (r2)
+			alt0_failed = true;
 
 		if (r1 || r2 || r3 || r4)
 			fprintf(stderr, "cycle %d: stop errors ts_disable=%d alt0=%d standby=%d shutdown=%d\n",
@@ -683,7 +701,7 @@ out:
 		if (!ret)
 			ret = r1 ? r1 : r2 ? (r2 == LIBUSB_ERROR_NO_DEVICE ? -ENODEV : -EIO) : r3 ? r3 : r4;
 	}
-	res->fatal = rx_leaked;
+	res->fatal = rx_leaked || alt0_failed;
 	if (rx_leaked) {
 		/* 未完了の転送が、この周期の統計と保存先を参照する。閉じても解放してもいけないため、残して、継続不能として戻る */
 		fprintf(stderr, "cycle %d: stopping the run (pending transfers still reference this cycle)\n", index);
@@ -701,7 +719,7 @@ out:
 		fclose(s->save);
 	}
 	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%" PRIu64 " transfers=%lu sync_loss=%lu "
-	       "skipped=%lu tei=%lu cc=%lu bad_af=%lu save_failed=%d max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
+	       "skipped=%" PRIu64 " tei=%lu cc=%lu bad_af=%lu save_failed=%d max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
 	       index, res->channel, ret, res->lock_ms, res->lock_state, s->packets, s->bytes, s->transfers, s->sync_loss,
 	       s->sync_skipped, s->tei, s->cc_err, s->bad_af, s->save_failed, s->max_gap_ms, rx_errors, now_msf() - t0);
 	/* 受信した場合は、パケットがあり、乱れが 0 のときだけ成功 (途中で回復した受信停止も、max_gap が RX_STALL_MS 以上なら失敗) */

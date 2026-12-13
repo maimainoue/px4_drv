@@ -20,6 +20,7 @@
 #include <windows.h>
 #endif
 
+#include "card_command.hpp"
 #include "msg.h"
 #include "util.hpp"
 
@@ -102,6 +103,12 @@ Fsusb2nDevice::Fsusb2nDevice(const std::wstring &path, const DeviceDefinition &d
 	constexpr std::size_t kNameCapacity = sizeof(command::ReceiverInfo::device_name) / sizeof(wchar_t);
 	if (definition.name.size() >= kNameCapacity || definition.receivers[0].name.size() >= kNameCapacity)
 		throw DeviceError("FSUSB2N: the device or receiver name in the device definition is too long.");
+	/*
+	 * カードリーダー名は DeviceBase が機器名へ接尾辞 (ID を含む) を付けて作る。LIST_READERS の IPC は 1 件を
+	 * MAX_READER_NAME (終端を含む) へ収めるため、超えると他機器を含む一覧全体が -ENAMETOOLONG で失敗する。
+	 */
+	if (GetCardReaderName().size() >= card_command::MAX_READER_NAME)
+		throw DeviceError("FSUSB2N: the card reader name derived from the device name is too long.");
 }
 
 Fsusb2nDevice::~Fsusb2nDevice()
@@ -894,6 +901,9 @@ int Fsusb2nDevice::Receiver::CheckLock(bool &locked)
 	const int ret = parent_.NoteResult(fsusb2n_rx_read_state(&parent_.em2874_dev_, &state));
 	if (!ret)
 		locked = state >= FSUSB2N_DEMOD_STATE_LOCKED;
+	/* 未ロックを確認したら安定待ちの起点を捨てる。古い時刻のまま受信を再開すると、待たずに TS を有効にする。 */
+	if (!ret && !locked)
+		parent_.lock_seen_ = false;
 	if (!ret && locked && !parent_.lock_seen_) {
 		parent_.lock_seen_ = true;
 		parent_.lock_time_ = std::chrono::steady_clock::now();

@@ -37,8 +37,19 @@ struct Device {
 	bool no_raw_io = true;
 	std::set<std::string> systems;
 	unsigned receiver_count = 0;
-	/* [DeviceDefinition.N.Receiver0] セクションに System がある (ローダーは Receiver の Index を、セクション名の末尾の番号から決める) */
-	bool has_receiver0 = false;
+	/*
+	 * 本番のローダー (DeviceDefinitionSet) と同じ規則: ReceiverN のセクションを N=0 から連続して読み、最初に無い番号で止める。
+	 * Index は各セクションの Index キー (無ければ -1)、System はそのセクションの System キー。
+	 */
+	std::map<int, long> receiver_index;
+	std::set<int> receiver_with_system;
+	unsigned LoadedReceivers() const
+	{
+		unsigned n = 0;
+		while (receiver_index.count(static_cast<int>(n)))
+			++n;
+		return n;
+	}
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -82,6 +93,12 @@ std::vector<Device> LoadIni(const std::string &path)
 			continue;
 		const std::string key = Trim(line.substr(0, eq)), value = Trim(line.substr(eq + 1));
 		const std::string def = section.substr(0, section.find('.'));
+		int receiver_no = -1;
+		if (section.rfind(def + ".Receiver", 0) == 0) {
+			const std::string tail = section.substr(def.size() + 9);
+			if (!tail.empty() && tail.find_first_not_of("0123456789") == std::string::npos)
+				receiver_no = std::stoi(tail);
+		}
 		Device &d = by_def[def];
 		if (section == def && key == "Type")
 			d.type = value;
@@ -98,10 +115,15 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.has_no_raw_io = true;
 			d.no_raw_io = Upper(value) == "TRUE" || value == "1";
 		}
-		else if (section.find(".Receiver") != std::string::npos && key == "System") {
+		if (receiver_no >= 0) {
+			auto &idx = d.receiver_index.try_emplace(receiver_no, -1).first->second;
+			if (key == "Index")
+				idx = std::stol(value, nullptr, 0);
+		}
+		if (section.find(".Receiver") != std::string::npos && key == "System") {
 			++d.receiver_count;
-			if (section == def + ".Receiver0")
-				d.has_receiver0 = true;
+			if (receiver_no >= 0)
+				d.receiver_with_system.insert(receiver_no);
 			std::stringstream ss(value);
 			std::string sys;
 			while (std::getline(ss, sys, ','))
@@ -112,6 +134,37 @@ std::vector<Device> LoadIni(const std::string &path)
 	for (auto &kv : by_def)
 		if (!kv.second.type.empty())
 			out.push_back(kv.second);
+	return out;
+}
+
+/* C のコメントを空白へ置き換える。コメントアウトされた ID を、登録済みとして数えないため。 */
+std::string StripCComments(const std::string &s)
+{
+	std::string out;
+	for (size_t i = 0; i < s.size();) {
+		if (s.compare(i, 2, "/*") == 0) {
+			const size_t e = s.find("*/", i + 2);
+			out += ' ';
+			i = e == std::string::npos ? s.size() : e + 2;
+		} else if (s.compare(i, 2, "//") == 0) {
+			while (i < s.size() && s[i] != '\n')
+				++i;
+		} else {
+			out += s[i++];
+		}
+	}
+	return out;
+}
+
+/* INF の ';' 以降 (コメント) を除く。 */
+std::string StripInfComments(const std::string &s)
+{
+	std::stringstream in(s);
+	std::string line, out;
+	while (std::getline(in, line)) {
+		const size_t p = line.find(';');
+		out += (p == std::string::npos ? line : line.substr(0, p)) + "\n";
+	}
 	return out;
 }
 
@@ -127,7 +180,7 @@ std::set<std::pair<unsigned, unsigned>> LoadLinuxIds(const std::string &root)
 	std::set<std::pair<unsigned, unsigned>> ids;
 	for (const char *f : { "/driver/linux/px4_usb.h", "/driver/linux/px4_usb.c" }) {
 		std::ifstream in(root + f);
-		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		std::string text = StripCComments(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
 		std::regex def_re(R"(#define\s+(USB_(?:PID|VID)_\w+)\s+(0x[0-9a-fA-F]+))");
 		for (std::sregex_iterator it(text.begin(), text.end(), def_re), end; it != end; ++it)
 			defs[(*it)[1]] = std::stoul((*it)[2], nullptr, 16);
@@ -332,7 +385,9 @@ int main()
 				continue;
 			found_fsusb2n = true;
 			fsusb2n_guid[fsusb2n_os] = d.interface_guid;
-			if (d.receiver_count != 1 || !d.has_receiver0 || d.systems != std::set<std::string>{"ISDB-T"}) {
+			/* 本番のローダーが読む受信機が 1 件で、Index が 0、System を持つこと (Receiver1 の追加や Index の変更を見逃さない) */
+			if (d.LoadedReceivers() != 1 || d.receiver_index.at(0) != 0 || !d.receiver_with_system.count(0) ||
+			    d.receiver_count != 1 || d.systems != std::set<std::string>{"ISDB-T"}) {
 				std::fprintf(stderr, "%s FSUSB2N must expose one ISDB-T receiver\n", os_name);
 				ok = false;
 			}
@@ -358,7 +413,7 @@ int main()
 	/* Linux は、複合デバイスのうち TS のインターフェース (0) だけを受け持つ。別のインターフェースへの変更を見逃さない。 */
 	{
 		std::ifstream usb_c(root + "/driver/linux/px4_usb.c");
-		const std::string usb_c_text((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>());
+		const std::string usb_c_text = StripCComments(std::string((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>()));
 		if (!std::regex_search(usb_c_text,
 				       std::regex(R"(USB_DEVICE_INTERFACE_NUMBER\(\s*0x0511\s*,\s*USB_PID_KEIAN_KTV_FSUSB2N\s*,\s*0\s*\))"))) {
 			std::fprintf(stderr, "px4_usb.c must bind FSUSB2N (0511:0029) to interface 0 only\n");
@@ -370,9 +425,19 @@ int main()
 		ok = false;
 	}
 	std::ifstream fsusb2n_inf(root + "/winusb/pkg/inf/Keian-KTV-FSUSB2N.inf", std::ios::binary);
-	const std::string fsusb2n_inf_text((std::istreambuf_iterator<char>(fsusb2n_inf)), std::istreambuf_iterator<char>());
+	const std::string fsusb2n_inf_text = StripInfComments(std::string((std::istreambuf_iterator<char>(fsusb2n_inf)), std::istreambuf_iterator<char>()));
+	/* コメントを除いたうえで、GUID は DeviceInterfaceGUIDs の行にあること */
+	bool fsusb2n_guid_registered = false;
+	{
+		std::stringstream lines(fsusb2n_inf_text);
+		std::string l;
+		while (std::getline(lines, l))
+			if (l.find("DeviceInterfaceGUIDs") != std::string::npos && !fsusb2n_guid[1].empty() &&
+			    Upper(l).find(fsusb2n_guid[1]) != std::string::npos)
+				fsusb2n_guid_registered = true;
+	}
 	if (fsusb2n_guid[1].empty() || fsusb2n_inf_text.find("USB\\VID_0511&PID_0029") == std::string::npos ||
-	    fsusb2n_inf_text.find(fsusb2n_guid[1]) == std::string::npos) {
+	    !fsusb2n_guid_registered) {
 		std::fprintf(stderr, "Keian-KTV-FSUSB2N.inf does not match the WinUSB device definition\n");
 		ok = false;
 	}
