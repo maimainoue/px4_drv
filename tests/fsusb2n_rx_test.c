@@ -79,7 +79,6 @@ static int mock_control(void *priv, u8 rt, u8 rq, u16 value, u16 index, void *bu
 	bool in = (rt & 0x80) != 0;
 	u8 *p = buf;
 
-	(void)value;
 	(void)timeout_ms;
 	m->now += 1;
 	if (m->jump_at >= 0 && n == (unsigned int)m->jump_at)
@@ -90,6 +89,7 @@ static int mock_control(void *priv, u8 rt, u8 rq, u16 value, u16 index, void *bu
 		memset(x, 0, sizeof(*x));
 		x->request_type = rt;
 		x->request = rq;
+		x->value = value;
 		x->index = index;
 		x->len = len;
 		if (!in)
@@ -162,7 +162,7 @@ static void setup(struct mock *m, struct em2874 *dev)
 static bool same(const struct xfer *a, const struct xfer *b)
 {
 	/* IN 転送の応答は、模擬機材が決めるため、記録しない (向きと長さだけを比べる)。 */
-	if (a->request_type != b->request_type || a->request != b->request ||
+	if (a->request_type != b->request_type || a->request != b->request || a->value != b->value ||
 	    a->index != b->index || a->len != b->len)
 		return false;
 	return (a->request_type & 0x80) ||
@@ -273,8 +273,10 @@ static void test_tune_sequence_shape(void)
 	/* ゲートの対: チューナーの書き込みの直前が fe 00、直後が fe 01 */
 	for (i = 0; i + 8 < m.calls; i += 3) {
 		if (m.log[i + 4].index == FSUSB2N_I2C_TUNER) {
-			CHECK(m.log[i + 1].index == FSUSB2N_I2C_DEMOD && m.log[i + 1].data[1] == 0x00);
-			CHECK(m.log[i + 7].index == FSUSB2N_I2C_DEMOD && m.log[i + 7].data[1] == 0x01);
+			CHECK(m.log[i + 1].index == FSUSB2N_I2C_DEMOD && m.log[i + 1].len == 2 &&
+			      m.log[i + 1].data[0] == FSUSB2N_DEMOD_REG_GATE && m.log[i + 1].data[1] == 0x00);
+			CHECK(m.log[i + 7].index == FSUSB2N_I2C_DEMOD && m.log[i + 7].len == 2 &&
+			      m.log[i + 7].data[0] == FSUSB2N_DEMOD_REG_GATE && m.log[i + 7].data[1] == 0x01);
 		}
 	}
 	/* 先頭は、チューナーの 39 バイトの初期レジスターの書き込み (観測) */

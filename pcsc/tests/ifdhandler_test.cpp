@@ -43,6 +43,8 @@ struct Device {
 	unsigned int detects = 0;
 	/* 種類を問わない ioctl の呼び出し回数 (切断のときに検出し直さないことの確認に使う) */
 	unsigned int ioctls = 0;
+	/* PX4_CARD_GET_MAX_BLOCK の問い合わせ回数 (終端のエラーを再試行していないことの確認に使う) */
+	unsigned int max_block_queries = 0;
 	/* PX4_CARD_GET_MAX_BLOCK の応答。0 は、この ioctl を知らないモジュール (ENOTTY)。max_block_error は、失敗させる errno */
 	unsigned int max_block = 0;
 	int max_block_error = 0;
@@ -200,6 +202,8 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 	device->ioctls++;
 	if (command == PX4_CARD_DETECT)
 		device->detects++;
+	if (command == PX4_CARD_GET_MAX_BLOCK)
+		device->max_block_queries++;
 	if (!device->opened || !device->available)
 		return Failure(ENODEV);
 	/* カードのコマンドを知らないカーネルモジュールは ENOTTY を返す */
@@ -504,8 +508,10 @@ int main(int argc, char *argv[])
 	/* PX4_CARD_GET_MAX_BLOCK: ENOTTY は従来の IFSD、それ以外の失敗は OpenCard() の失敗、値は IFSD の上限になる */
 	devices[0].max_block_error = EIO;
 	all_logs.clear();
+	devices[0].max_block_queries = 0;
 	const auto started = std::chrono::steady_clock::now();
 	assert(IFDHCreateChannelByName(0, path0) == IFD_COMMUNICATION_ERROR && !devices[0].opened);
+	assert(devices[0].max_block_queries == 1);
 	/* 問い合わせの失敗は、電源投入の失敗とは別の操作として伝え、再試行しない (電源投入の再試行は約 3 秒かかる) */
 	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
 		last_log.find("PX4_CARD_POWER_ON") == std::string::npos);
@@ -514,8 +520,10 @@ int main(int argc, char *argv[])
 	devices[0].max_block_error = ENODEV;
 	all_logs.clear();
 	char fake_name[] = "usb:fake";
+	devices[0].max_block_queries = 0;
 	const auto started_usb = std::chrono::steady_clock::now();
 	assert(IFDHCreateChannelByName(0, fake_name) == IFD_NO_SUCH_DEVICE && !devices[0].opened);
+	assert(devices[0].max_block_queries == 1);
 	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
 		last_log.find("errno=" + std::to_string(ENODEV)) != std::string::npos);
 	assert(std::chrono::steady_clock::now() - started_usb < std::chrono::seconds(1));

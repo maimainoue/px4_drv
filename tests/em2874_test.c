@@ -147,6 +147,9 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 		} else if (request == EM2874_REQ_I2C_STOP) {
 			memcpy(p, m->i2c_data, len);
 		} else if (request == EM2874_REQ_CARD_BUF) {
+			/* 範囲外の読み出しは、模擬の配列を超えて読まず、失敗として扱う (応答は 0 のまま) */
+			if ((unsigned int)index + len > sizeof(m->card_rx))
+				return -EINVAL;
 			memcpy(p, m->card_rx + index, len);
 		}
 	} else if (request == EM2874_REQ_REG) {

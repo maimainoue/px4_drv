@@ -688,6 +688,25 @@ Linux のモジュール (VM 経由、内蔵カード): 受信の停止と再開
 Windows 10 の仮想マシン (USB パススルー): `channel_switch_stress` は 8 周期を 2 回で、選局の失敗 0、同期エラー 0、空受信 0、TEI は 1 件と 0 件 (CC の不連続は 210 件と 269 件)。変更前 (`353bd51`) の同じ試験は CC 352 件と 257 件で、同程度。選局の繰り返しと同時のカードは、成功 125、失敗 0、最大 1161 ms (同期エラー 1 件、TEI 1 件、CC 366 件)。
 次は、実機でも模擬 I/O の試験でも確かめていない: ホストの `SetAltSetting` のロックが保留中の制御転送との競合を消すこと、セッションの照合、重複 `OpenCard` の保全、開始の確定の競合、保存の切り詰めの失敗、非ブロックの標準出力の出力落ち。
 
+### レビューの指摘への対応 (2026-12-14、第 13 回)
+
+CodeRabbit CLI (`review --agent --base origin/refactor/restructure-clean`、`a442b0f` までの差分) の指摘 8 件と、検証できなかった指摘 7 件を、ソースの読み取りで確かめた結果は次のとおり。実機の試験は行っていない。
+
+| 指摘 | 対応 |
+| --- | --- |
+| `fsusb2n_rx_check` の adaptation field の長さ検査が `splice_countdown` (フラグ 0x04、1 バイト) を数えない | **直した。** PCR、OPCR に加えて足す |
+| ゲートの前後の検査が、ゲートのレジスターへの 2 バイトの書き込みであることを見ない (`fsusb2n_rx_test`) | **直した。** 前後とも `len == 2` と `data[0] == FSUSB2N_DEMOD_REG_GATE` を求める |
+| 模擬の制御転送が `wValue` を捨て、観測した転送との比較で見ない (`fsusb2n_rx_test`) | **直した。** 記録して `same()` で比べる。観測値との比較は、そのまま通った |
+| 模擬のカード受信バッファの読み出しが、256 バイトを超える範囲を弾かない (`em2874_test`) | **直した。** 範囲外は `-EINVAL` |
+| `PX4_CARD_GET_MAX_BLOCK` の呼び出し回数を、終端のエラーの試験が数えない (`ifdhandler_test`) | **直した。** 問い合わせが 1 回だけであることを確かめる |
+| `StartUsbStream()` が `stop_pending_` を見ない (ホスト、Major) | **見送った。** 到達するのは、開始に失敗した後の再試行だけで、開始の列 (TS の有効化、代替設定 1、転送の投入) は、停止が済んでいない状態を包含する。失敗すれば `stop_pending_` は再計算される。重複した設定が機器で無害かは、実機では確かめていない |
+| 時間切れ後の制御転送の `INFINITE` 待ち (ホスト、Major) | **見送った。** 過去の回の「`Control()` の INFINITE 待ち」と同じ論点。`OVERLAPPED` がスタック上にあり、取り消しの完了前に戻ると解放済みの領域へ書かれる |
+| 取り消しが終わらないときの `O_NONBLOCK` が、継承したパイプのフラグを変える (`fsusb2n_rx_check`) | **見送った。** 異常の直後で、プロセスの終了直前の 1 回に限る。ファイル記述の属性で、分離も復元もできない |
+
+検証できなかった指摘 7 件のうち 6 件は、ソースの上で成立しなかった。`ptx_chrdev` の同調ループは `-ECANCELED` で抜けて `tune_failed` へ進む。`em2874_init_bridge` は、書き込みの失敗の後に終了の列を試す。Linux の `itedtv_usb_stop_streaming` は排出の後に常に 0 を返す。`ptx_chrdev_discard_pending` は書き込みの累積量を記録し、読み出せる量は使わない。ChSet の ID 63 と 112 は 473143 kHz と 767143 kHz で、UHF 13ch と 62ch。`pcsc/Makefile` は `ResolveCardDevice` を `--wrap` する。残る 1 件 (受信開始前の完了エラーで `NotifyStreamFailure()` がデータ接続を閉じる) は、実際の障害の通知で、`StreamBuffer::Start()` が次の受信へ持ち越さないため、設計どおりと判断した。注入試験はしていない。
+
+確認: `fsusb2n_rx_test` 5621 項目、`em2874_test` 515 項目、`pcsc` の `make check` (`smart_card_state_test`、`ifdhandler_test`、GUID と plist の検査) が成功。`splice_countdown` の追加検査と、範囲外の読み出しの拒否は、合成した入力では確かめていない。
+
 ### 確認していないこと
 
 - 27ch の受信量の変動が放送側の転送速度であることの、別の受信機による突き合わせ。13ch の乱れが信号の弱さかどうかの切り分けと、13ch のパケット数が毎回同じ理由。27ch で 1 周期だけ出た TEI の原因。信号の強さ (`PTX_GET_CNR`) は未対応で、ENOTSUP を返す。
