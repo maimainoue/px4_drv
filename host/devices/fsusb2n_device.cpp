@@ -224,6 +224,11 @@ int Fsusb2nDevice::Control(u8 request_type, u8 request, u16 value, u16 index, vo
 /* TS のインターフェース (0) の代替設定を切り替える。SET_INTERFACE は、OS が持つ代替設定の記録と合わせるため、OS の API で行う。 */
 int Fsusb2nDevice::SetAltSetting(int alt)
 {
+	/*
+	 * 代替設定の変更は、制御転送 (カード) と同じ bus_mutex_ で直列化する。WinUSB は、保留中の制御転送があるときの
+	 * 代替設定の変更を失敗させ、正常な選局が失敗する。呼び出し側は bus_mutex_ を持たない。
+	 */
+	std::lock_guard<std::mutex> bus_lock(bus_mutex_);
 	/* 切断を返したときは、制御転送の経路と同じく、利用可能状態とカードの状態を無効にする (NoteResult) */
 	return NoteResult(SetAltSettingRaw(alt));
 }
@@ -462,6 +467,22 @@ int Fsusb2nDevice::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 止めている間に信号が落ちて戻ったとき、古いロックの時刻では安定待ちが足りない。再開は、ロックを確かめ直す */
+	if (lock_stale_) {
+		u8 state = 0;
+		int ret;
+		{
+			std::lock_guard<std::mutex> bus_lock(bus_mutex_);
+			em2874_set_deadline(&em2874_dev_, ~static_cast<u64>(0));
+			ret = NoteResult(fsusb2n_rx_read_state(&em2874_dev_, &state));
+		}
+		if (ret)
+			return ret;
+		lock_seen_ = state >= FSUSB2N_DEMOD_STATE_LOCKED;
+		if (lock_seen_)
+			lock_time_ = std::chrono::steady_clock::now();
+		lock_stale_ = false;
+	}
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
 		const auto until = lock_time_ + std::chrono::milliseconds(lock_settle_ms_);
@@ -491,9 +512,22 @@ int Fsusb2nDevice::StartUsbStream()
 	 * 初回の転送を投入した後、戻る前に、最初の完了エラーをワーカーが処理していることがある。その失敗は配信側へ通知済みで、
 	 * 選局を成功として確定すると、データ接続が空のバッファーから失敗を受けて閉じる。確定の前に判定し、止めて失敗を返す。
 	 */
-	if (!ret && stream_failed_) {
-		(void)itedtv_bus_stop_streaming(&stream_bus_);
-		ret = -EIO;
+	if (!ret) {
+		/*
+		 * 失敗の記録と、公開の開始を同じロックで判定する。分けると、確認の後、公開の前に起きたワーカーの失敗を見ないまま、
+		 * 選局が成功を返す。
+		 */
+		bool failed;
+		{
+			std::lock_guard<std::mutex> commit_lock(stream_commit_mutex_);
+			failed = stream_failed_;
+			if (!failed)
+				publish_enabled_ = true;
+		}
+		if (failed) {
+			(void)itedtv_bus_stop_streaming(&stream_bus_);
+			ret = -EIO;
+		}
 	}
 	if (ret) {
 		publish_enabled_ = false;
@@ -512,7 +546,6 @@ int Fsusb2nDevice::StartUsbStream()
 	}
 	streaming_ = true;
 	stop_pending_ = false;
-	publish_enabled_ = true;
 	return 0;
 }
 
@@ -525,6 +558,8 @@ int Fsusb2nDevice::StopUsbStream()
 		ret = itedtv_bus_stop_streaming(&stream_bus_);
 	/* URB の停止が済んでいても、機器側の停止 (TS の無効化、alt 0) が失敗したままなら、機器側の手順をやり直す */
 	const bool device_stop = streaming_ || stop_pending_;
+	if (streaming_)
+		lock_stale_ = true;
 	streaming_ = false;
 	stop_pending_ = false;
 	if (device_stop && available_) {
@@ -546,12 +581,19 @@ int Fsusb2nDevice::StopUsbStream()
 	return ret;
 }
 
+/* 失敗の記録は、開始の確定 (StartUsbStream) と同じロックで行う。 */
+void Fsusb2nDevice::MarkStreamFailed()
+{
+	std::lock_guard<std::mutex> lock(stream_commit_mutex_);
+	stream_failed_ = true;
+}
+
 void Fsusb2nDevice::EmitPacket(void *context, const t230c_ts_u8 *packet)
 {
 	auto &device = *static_cast<Fsusb2nDevice *>(context);
 	std::size_t length = T230C_TS_PACKET_SIZE;
 	if (!device.buffer_->Write(packet, length)) {
-		device.stream_failed_ = true;
+		device.MarkStreamFailed();
 		device.buffer_->NotifyStreamFailure();
 	}
 }
@@ -560,7 +602,7 @@ int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
 {
 	auto &device = *static_cast<Fsusb2nDevice *>(context);
 	if (!data) {
-		device.stream_failed_ = true;
+		device.MarkStreamFailed();
 		if (device.buffer_)
 			device.buffer_->NotifyStreamFailure();
 		return -EIO;
@@ -569,7 +611,7 @@ int Fsusb2nDevice::StreamHandler(void *context, void *data, u32 size)
 	if (!size)
 		return 0;
 	if (size > kStreamBufferSize) {
-		device.stream_failed_ = true;
+		device.MarkStreamFailed();
 		if (device.buffer_)
 			device.buffer_->NotifyStreamFailure();
 		return -EOVERFLOW;
@@ -645,12 +687,16 @@ int Fsusb2nDevice::OpenCard()
 	std::lock_guard<std::mutex> lock(bus_mutex_);
 	if (!available_)
 		return -ENODEV;
-	/* 前のセッションの期限と、失敗の記録を、新しいセッションへ持ち越さない */
+	/* 重複した open は、有効なセッションの期限と失敗の記録へ触れずに断る */
+	if (card_open_)
+		return -EALREADY;
+	/* 前のセッションの期限と、失敗の記録を、新しいセッションへ持ち越さない。公開 (card_open_) より前に消す */
 	card_deadline_ms_ = 0;
 	card_rx_stale_ = false;
 	card_session_stale_ = false;
-	bool expected = false;
-	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
+	card_session_++;
+	card_open_ = true;
+	return 0;
 }
 
 void Fsusb2nDevice::CloseCard()
@@ -661,6 +707,7 @@ void Fsusb2nDevice::CloseCard()
 	/* 共通層には、カードだけの電源断がない (終了の手順がチューナーと共有する GPIO を使う)。受信バッファだけを捨てる。 */
 	em2874_dev_.card = {};
 	card_deadline_ms_ = 0;
+	card_session_++;
 	card_open_ = false;
 }
 
@@ -677,13 +724,19 @@ int Fsusb2nDevice::ResetCard()
 {
 	if (!card_open_)
 		return -ENODEV;
+	const std::uint64_t session = card_session_;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock()) {
-		card_rx_stale_ = true;
-		card_session_stale_ = true;
+		if (card_session_ == session) {
+			card_rx_stale_ = true;
+			card_session_stale_ = true;
+		}
 		return -ETIMEDOUT;
 	}
+	/* ロックを待つ間にセッションが終わり、次のセッションが始まっていることがある。古い要求を新しいセッションへ送らない */
+	if (!card_open_ || card_session_ != session)
+		return -ENODEV;
 	DropStaleCardResponse();
 	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_reset(&em2874_dev_));
@@ -708,10 +761,13 @@ int Fsusb2nDevice::IsCardDataReady(bool &ready)
 	if (!card_open_)
 		return -ENODEV;
 	/* 選局が bus_mutex_ を長く保持している間は、期限で諦める。取れた後も、期限後の応答照会を成功として返さない */
+	const std::uint64_t session = card_session_;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock())
 		return -ETIMEDOUT;
+	if (!card_open_ || card_session_ != session)
+		return -ENODEV;
 	DropStaleCardResponse();
 	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
 		return -ETIMEDOUT;
@@ -725,10 +781,13 @@ int Fsusb2nDevice::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
 	if (!buf)
 		return -EINVAL;
 	/* 期限後は、受信バッファの位置を進めずに断る (応答は残り、次の期限つきの読み出しで取れる) */
+	const std::uint64_t session = card_session_;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock())
 		return -ETIMEDOUT;
+	if (!card_open_ || card_session_ != session)
+		return -ENODEV;
 	DropStaleCardResponse();
 	if (deadline_ms && NowCallback(nullptr) >= deadline_ms)
 		return -ETIMEDOUT;
@@ -741,12 +800,17 @@ int Fsusb2nDevice::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
 		return -ENODEV;
 	if (!buf)
 		return -EINVAL;
+	const std::uint64_t session = card_session_;
 	const std::uint64_t deadline_ms = card_deadline_ms_.exchange(0);
 	auto lock = LockBusUntil(deadline_ms);
 	if (!lock.owns_lock()) {
-		card_rx_stale_ = true;
+		if (card_session_ == session)
+			card_rx_stale_ = true;
 		return -ETIMEDOUT;
 	}
+	/* ロックを待つ間にセッションが終わり、次のセッションが始まっていることがある。古い要求を新しいセッションへ送らない */
+	if (!card_open_ || card_session_ != session)
+		return -ENODEV;
 	DropStaleCardResponse();
 	em2874_set_deadline(&em2874_dev_, deadline_ms ? deadline_ms : ~static_cast<u64>(0));
 	const int ret = NoteResult(em2874_card_write(&em2874_dev_, buf, len));
@@ -812,6 +876,7 @@ void Fsusb2nDevice::Receiver::Close()
 	parent_.tuned_ = false;
 	parent_.tune_unconfirmed_ = false;
 	parent_.lock_seen_ = false;
+	parent_.lock_stale_ = false;
 	/*
 	 * 読み書きが止まらず捨てられなかったときも、閉じる処理は進める。次のセッションの最初の選局が、周波数を書く前に期限つきの Purge() を
 	 * 行い、捨てられなければ選局を失敗させるため、古い TS は選局後の配信へ混ざらない。
@@ -855,6 +920,7 @@ int Fsusb2nDevice::Receiver::SetFrequency()
 		parent_.tuned_ = false;
 		parent_.tune_unconfirmed_ = false;
 		parent_.lock_seen_ = false;
+		parent_.lock_stale_ = false;
 		/* 選局の列は、待ちを含めて約 1.4 秒。この間、カードの操作は bus_mutex_ を待つ。 */
 		std::lock_guard<std::mutex> bus_lock(parent_.bus_mutex_);
 		em2874_set_deadline(&parent_.em2874_dev_, ~static_cast<u64>(0));

@@ -495,6 +495,31 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 		if (ret)
 			return ret;
 	}
+	/*
+	 * 受信を止めている間に、信号が落ちて戻ったとき、古いロックの時刻では安定待ちが足りない。止めた後の再開は、
+	 * ロックを確かめ直し、ロックしていれば、その時刻から安定を待つ。ロックしていなければ、時刻を捨てる
+	 * (選局の直後の、ロックしていない搬送波を待たない扱いと同じ)。
+	 */
+	if (device->lock_stale) {
+		u8 state = 0;
+
+		ret = fsusb2n_bus_lock(device);
+		if (ret)
+			return ret;
+		if (READ_ONCE(device->stopping)) {
+			mutex_unlock(&device->bus_lock);
+			return -ENODEV;
+		}
+		em2874_set_deadline(&device->em2874, ~(u64)0);
+		ret = fsusb2n_rx_read_state(&device->em2874, &state);
+		mutex_unlock(&device->bus_lock);
+		if (ret)
+			return ret;
+		device->lock_seen = state >= FSUSB2N_DEMOD_STATE_LOCKED;
+		if (device->lock_seen)
+			device->lock_time_ms = fsusb2n_now_ms();
+		device->lock_stale = false;
+	}
 	if (device->lock_seen) {
 		const u64 until = device->lock_time_ms + FSUSB2N_LOCK_SETTLE_MS;
 		const u64 now = fsusb2n_now_ms();
@@ -626,6 +651,7 @@ static int fsusb2n_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params
 	device->tuned = false;
 	device->tune_failed = false;
 	device->lock_seen = false;
+	device->lock_stale = false;
 	ret = fsusb2n_bus_lock(device);
 	/* bus_lock の待ちの間に終了処理が始まっていたら、選局の書き込みを始めない */
 	if (!ret && READ_ONCE(device->stopping)) {
@@ -729,6 +755,8 @@ static int fsusb2n_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 	} else {
 		WRITE_ONCE(device->capture_enabled, false);
 		ret = fsusb2n_stop_stream(device);
+		/* 止めている間のロックの変化は見ていない。再開は、ロックを確かめ直す */
+		device->lock_stale = true;
 	}
 out:
 	mutex_unlock(&device->operation_lock);

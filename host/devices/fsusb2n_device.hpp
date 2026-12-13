@@ -67,6 +67,7 @@ private:
 	int Control(u8 request_type, u8 request, u16 value, u16 index, void *buffer, u16 length,
 		    unsigned int timeout_ms);
 	int SetAltSetting(int alt);
+	void MarkStreamFailed();
 	int StartUsbStream();
 	int StopUsbStream();
 	/* 転送の失敗が機器の消失 (-ENODEV) なら、以後の操作を止める。 */
@@ -94,6 +95,8 @@ private:
 	 */
 	unsigned int lock_settle_ms_ = 300;
 	bool lock_seen_ = false;
+	/* 受信を止めた。止めている間のロックの変化は見ていないため、再開の前に、ロックを確かめ直す */
+	bool lock_stale_ = false;
 	std::chrono::steady_clock::time_point lock_time_ = {};
 	/* SetCardIoTimeout で渡された絶対期限 (NowCallback と同じ時計)。0 は、期限なし。 */
 	/* SetCardIoTimeout() が、bus_mutex_ を待たずに保存する (選局が長く保持する間も、設定は期限で戻る)。次のカード I/O 1 回分で、使った操作が消す。 */
@@ -109,6 +112,10 @@ private:
 	std::atomic_bool card_session_stale_{false};
 	/* USB の開始が確定した後だけ真。真になるまで、StreamHandler は TS を配信側へ渡さない */
 	std::atomic_bool publish_enabled_{false};
+	/* stream_failed_ の記録と、開始の確定 (publish_enabled_) を直列化する */
+	std::mutex stream_commit_mutex_;
+	/* カードのセッションの識別。OpenCard と CloseCard で進め、ロックを待つ間に終わった要求を見分ける */
+	std::atomic<std::uint64_t> card_session_{0};
 	bool bus_initialized_ = false;
 	bool streaming_ = false;
 	/* USB 転送の停止は済んだが、機器側の停止 (TS の無効化、alt 0) が失敗した。停止の再試行で、機器側だけをやり直す。 */

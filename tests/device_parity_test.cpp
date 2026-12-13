@@ -416,9 +416,16 @@ int main()
 	{
 		std::ifstream usb_c(root + "/driver/linux/px4_usb.c");
 		const std::string usb_c_text = StripCComments(std::string((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>()));
-		if (!std::regex_search(usb_c_text,
-				       std::regex(R"(USB_DEVICE_INTERFACE_NUMBER\(\s*0x0511\s*,\s*USB_PID_KEIAN_KTV_FSUSB2N\s*,\s*0\s*\))"))) {
-			std::fprintf(stderr, "px4_usb.c must bind FSUSB2N (0511:0029) to interface 0 only\n");
+		/* このベンダー ID と製品 ID を扱う USB_DEVICE 系のエントリーを全部数え、interface 0 だけのエントリー 1 件であること */
+		const std::regex entry_re(R"((USB_DEVICE(?:_INTERFACE_NUMBER)?)\(\s*0x0511\s*,\s*(?:USB_PID_KEIAN_KTV_FSUSB2N|0x0029)\s*(?:,\s*(\w+)\s*)?\))");
+		unsigned entries = 0;
+		bool only_interface0 = false;
+		for (std::sregex_iterator it(usb_c_text.begin(), usb_c_text.end(), entry_re), end; it != end; ++it) {
+			++entries;
+			only_interface0 = (*it)[1] == "USB_DEVICE_INTERFACE_NUMBER" && (*it)[2] == "0";
+		}
+		if (entries != 1 || !only_interface0) {
+			std::fprintf(stderr, "px4_usb.c must bind FSUSB2N (0511:0029) with one entry restricted to interface 0 (found %u)\n", entries);
 			ok = false;
 		}
 	}

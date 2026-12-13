@@ -26,6 +26,8 @@
  * 終了コード: 0 = すべての周期で、失敗、TS の乱れが 0。1 = 試験の周期で、失敗か乱れが検出された (取り消しが完了しない場合を含む)。
  *   2 = 引数が不正、機器を開けない、またはインターフェースの確保など USB の準備に失敗した。
  */
+/* 保存先の位置 (ftello) を 32 ビット環境でも 64 ビットで扱う */
+#define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -433,6 +435,16 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 			fprintf(stderr, "transfer cancellation did not complete within %d ms\n", RX_CANCEL_WAIT_MS);
 			errors++;
 			leaked = true;
+			/*
+			 * 以降の標準出力 (周期とサマリー) は、パイプが満杯で読み手が止まっていても待たない。この状態で待つと、
+			 * 取り消しが終わらない異常の終了を止める。非ブロックにできないときは、出力を諦めて終える。
+			 */
+			{
+				int fl = fcntl(STDOUT_FILENO, F_GETFL);
+
+				if (fl < 0 || fcntl(STDOUT_FILENO, F_SETFL, fl | O_NONBLOCK) < 0)
+					_exit(1);
+			}
 			break;
 		}
 		r = libusb_handle_events_timeout(lc, &tv);
@@ -734,9 +746,17 @@ out:
 		/* 取り消しで切れた最後の端数を、ファイルから除く (ts_check.py が、端数を同期喪失として数えるため) */
 		if (fflush(s->save))
 			s->save_failed = true;
-		if (ftruncate(fileno(s->save), ftell(s->save) - (long)s->leftover_len) < 0)
-			fprintf(stderr, "cycle %d: ftruncate failed\n", index);
-		fclose(s->save);
+		/* 位置の取得と切り詰め、閉じる処理のどれかが失敗した保存は、完全とは言えない (部分パケットが残り得る) */
+		{
+			const off_t pos = ftello(s->save);
+
+			if (pos < (off_t)s->leftover_len || ftruncate(fileno(s->save), pos - (off_t)s->leftover_len) < 0) {
+				fprintf(stderr, "cycle %d: finalizing the saved TS failed\n", index);
+				s->save_failed = true;
+			}
+		}
+		if (fclose(s->save))
+			s->save_failed = true;
 	}
 	printf("cycle %d: ch=%d ret=%d lock=%.0f ms (state %u) packets=%lu bytes=%" PRIu64 " transfers=%lu sync_loss=%lu "
 	       "skipped=%" PRIu64 " tei=%lu cc=%lu bad_af=%lu save_failed=%d max_gap=%.1f ms urb_errors=%d total=%.0f ms\n",
@@ -881,8 +901,7 @@ int main(int argc, char **argv)
 	 */
 	if (rx_leaked) {
 		/* _exit() は stdio のバッファを書き出さない。標準出力がリダイレクトされていても、サマリーを残す */
-		/* 標準出力のパイプが満杯で読み手が止まっていても、ここで待たない (取り消しが終わらない異常の終了を、さらに止めない) */
-		fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK);
+		/* 標準出力は、取り消しの未完了を検出した時点で非ブロックにしてある (満杯のパイプでは出力を落とす) */
 		fflush(stdout);
 		_exit(1);
 	}

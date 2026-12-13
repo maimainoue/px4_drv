@@ -91,6 +91,8 @@ struct fsusb2n_device {
 	 * FSUSB2N_LOCK_SETTLE_MS が経つまで、TS を有効にしない。
 	 */
 	bool lock_seen;
+	/* 受信を止めた。止めている間に信号が落ちて戻ることがあり、lock_time_ms を再開に使えない (再開の前に、ロックを確かめ直す) */
+	bool lock_stale;
 	u64 lock_time_ms;
 	/* SetCardIoTimeout で渡された絶対期限 (fsusb2n_now_ms と同じ時計)。0 は、期限なし。 */
 	atomic64_t card_deadline_ms;

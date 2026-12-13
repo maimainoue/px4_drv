@@ -220,13 +220,18 @@ static void test_identify_closes_gate_when_tuner_read_fails(void)
 {
 	struct mock m;
 	struct em2874 dev;
+	static const int fail_points[] = { 10, 11 };
+	unsigned int k;
 
-	setup(&m, &dev);
-	m.fail_at = 11; /* チューナーの読み出し (R02 c0) */
-	m.fail_ret = -EPIPE;
-	CHECK(fsusb2n_rx_identify(&dev) == -EPIPE);
-	/* ゲートを閉じる書き込みを試み、元のエラーを返す。 */
-	CHECK(m.calls >= 2 && m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
+	/* 10 はチューナーのデータの読み出し、11 はその状態の読み出し (R02 c0)。どちらで失敗しても、ゲートを閉じる */
+	for (k = 0; k < sizeof(fail_points) / sizeof(fail_points[0]); k++) {
+		setup(&m, &dev);
+		m.fail_at = fail_points[k];
+		m.fail_ret = -EPIPE;
+		CHECK(fsusb2n_rx_identify(&dev) == -EPIPE);
+		/* ゲートを閉じる書き込みを試み、元のエラーを返す。 */
+		CHECK(m.calls >= 2 && m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[1] == 0x01);
+	}
 }
 
 static void test_tune_sequence_shape(void)
