@@ -96,7 +96,9 @@ std::vector<Device> LoadIni(const std::string &path)
 		int receiver_no = -1;
 		if (section.rfind(def + ".Receiver", 0) == 0) {
 			const std::string tail = section.substr(def.size() + 9);
-			if (!tail.empty() && tail.find_first_not_of("0123456789") == std::string::npos)
+			/* 本番は swprintf_s(L"Receiver%d") で作った名前と完全一致で探す。Receiver00 のような先頭 0 の番号は、別のセクション */
+			if (!tail.empty() && tail.find_first_not_of("0123456789") == std::string::npos && tail.size() <= 9 &&
+			    std::to_string(std::stoi(tail)) == tail)
 				receiver_no = std::stoi(tail);
 		}
 		Device &d = by_def[def];

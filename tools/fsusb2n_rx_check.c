@@ -23,9 +23,11 @@
 
  *   --channels LIST    周期ごとに選局する UHF のチャンネル (例 27、または 13,27,62)。周期の数より短い列は繰り返す (既定 27)
  *   --no-card          カードのリセットを行わない (観測した順序の外。受信だけが成立するかの確認用)
- * 終了コード: 0 = すべての周期で、失敗、TS の乱れが 0。1 = いずれかが検出された。2 = 機器を開けない。
+ * 終了コード: 0 = すべての周期で、失敗、TS の乱れが 0。1 = 試験の周期で、失敗か乱れが検出された (取り消しが完了しない場合を含む)。
+ *   2 = 引数が不正、機器を開けない、またはインターフェースの確保など USB の準備に失敗した。
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <getopt.h>
 #include <libusb.h>
@@ -36,6 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../driver/common/ts/ts_sync.h"
 #include "em2874.h"
 #include "fsusb2n_rx.h"
 #include "fsusb2n_tuner.h"
@@ -179,8 +182,8 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->bad_af++;
 		return;
 	}
-	/* PCR のフラグが立つのに、PCR (6 バイト) とフラグの 1 バイトが入らない長さは、形式の誤り。CC の履歴を更新しない */
-	if (adapt && p[4] >= 1 && p[4] < 7 && (p[5] & 0x10)) {
+	/* PCR (0x10) と OPCR (0x08) のフラグが立つのに、フラグの 1 バイトと、立ったフィールド (各 6 バイト) が入らない長さは、形式の誤り。CC の履歴を更新しない */
+	if (adapt && p[4] >= 1 && p[4] < 1 + ((p[5] & 0x10) ? 6 : 0) + ((p[5] & 0x08) ? 6 : 0)) {
 		s->bad_af++;
 		return;
 	}
@@ -248,7 +251,7 @@ static void ts_feed(struct ts_stat *s, const u8 *data, size_t len)
 	n += len;
 	s->leftover_len = 0;
 	while (n - pos >= PKT) {
-		if (buf[pos] != 0x47) {
+		if (!px4_ts_has_plain_sync(buf[pos])) {
 			if (s->synced) {
 				s->sync_loss++;
 				s->synced = false;
@@ -264,7 +267,7 @@ static void ts_feed(struct ts_stat *s, const u8 *data, size_t len)
 		if (!s->synced) {
 			if (n - pos < 2 * PKT + 1)
 				break;
-			if (buf[pos + PKT] != 0x47 || buf[pos + 2 * PKT] != 0x47) {
+			if (!px4_ts_has_plain_sync(buf[pos + PKT]) || !px4_ts_has_plain_sync(buf[pos + 2 * PKT])) {
 				s->sync_skipped++;
 				pos++;
 				continue;
@@ -512,6 +515,12 @@ static int bcas_init_cond(struct em2874 *dev, unsigned int seq, unsigned int *re
 	if (rx[n - 3] != 0x90 || rx[n - 2] != 0x00)
 		return -EIO;
 	/*
+	 * 応答の送信順序番号 N(S) (PCB の bit6) は、リセットの後の最初の I ブロックが 0 で、受理するたびに反転する (要求の seq と同じ数え方)。
+	 * 受理済みの応答が繰り返されても、成功にしない (host/core/smart_card.cpp の受信連番の照合と同じ)。
+	 */
+	if (((rx[1] >> 6) & 1) != (seq & 1))
+		return -EPROTO;
+	/*
 	 * 初期化条件設定の応答データは、SW を含めて 57 バイト以上で、データの先頭から 4 バイト目の 2 バイト (戻りコード) が
 	 * 0x2100 (macos/src/tools/b25/b_cas_card.c と同じ)。カードが設定を拒否した応答を、90 00 だけで成功にしない。
 	 */
@@ -590,8 +599,19 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 			double sum = 0, mx = 0, mn = 1e9;
 			unsigned int resp = 0, seq = 0, apdu_ok = 0;
 
+			double last_done = 0;
+
 			for (int i = 0; i < o->apdu; i++) {
-				double a = now_msf(), d;
+				double a, d;
+
+				/* 間隔は、前の APDU (復旧を含む) が終わった時刻から、各送信の直前に守る。初回の前と最後の後は待たない */
+				if (i > 0 && o->apdu_interval_ms) {
+					double remain = last_done + o->apdu_interval_ms - now_msf();
+
+					if (remain > 0)
+						usleep((useconds_t)(remain * 1000));
+				}
+				a = now_msf();
 
 				apdu_tried++;
 				ret = bcas_init_cond(dev, seq, &resp);
@@ -612,6 +632,7 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 						fprintf(stderr, "cycle %d: IFS after card reset failed (%d), stopping APDUs\n", index, ret);
 						break;
 					}
+					last_done = now_msf();
 					continue;
 				}
 				seq++;
@@ -621,8 +642,7 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 					mx = d;
 				if (d < mn)
 					mn = d;
-				if (o->apdu_interval_ms)
-					usleep((useconds_t)o->apdu_interval_ms * 1000);
+				last_done = now_msf();
 			}
 			printf("cycle %d: APDU requested=%d attempted=%d fail=%d resp_len=%u min=%.1f avg=%.1f max=%.1f ms\n", index,
 			       o->apdu, apdu_tried, apdu_fail, resp, apdu_ok ? mn : 0,
@@ -861,6 +881,8 @@ int main(int argc, char **argv)
 	 */
 	if (rx_leaked) {
 		/* _exit() は stdio のバッファを書き出さない。標準出力がリダイレクトされていても、サマリーを残す */
+		/* 標準出力のパイプが満杯で読み手が止まっていても、ここで待たない (取り消しが終わらない異常の終了を、さらに止めない) */
+		fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK);
 		fflush(stdout);
 		_exit(1);
 	}

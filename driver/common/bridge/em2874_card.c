@@ -274,6 +274,15 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 		ret = -EPROTO;
 		goto fail;
 	}
+	/*
+	 * LEN (3 バイト目) が示すブロックの長さ (NAD、PCB、LEN、情報、LRC) に満たない応答も成功にしない。このブリッジは READY の後に
+	 * READ で補充しないため、途中で切れた応答を公開すると、上位は不足分を取れず、形式不正ではなく期限切れとして再送する。
+	 * LRC などの検査は上位に残す。
+	 */
+	if (dev->card.rx_len < (u8)(dev->card.rx[2] + 4) || dev->card.rx[2] > EM2874_CARD_BLOCK_MAX - 4) {
+		ret = -EPROTO;
+		goto fail;
+	}
 	return 0;
 
 fail:

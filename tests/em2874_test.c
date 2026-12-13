@@ -267,6 +267,19 @@ static void test_replay_boot_and_atr(void)
 	/* 100 ms の待ち、最初の読み出しの前の 8 ms、完了までの 2 ms が 3 回 (0x70 は 03、04、04、05) */
 	CHECK(m.sleep_n == 5);
 	CHECK(m.sleeps[0] == EM2874_CARD_RESET_WAIT_MS);
+	/* 100 ms の待ちは、CTRL1 (0x73) への 01 の書き込みと、GPIO (0x80) への 7e の書き込みの間にある (観測した順序) */
+	{
+		unsigned int k, ctrl1 = COUNT(observed_boot), gpio = COUNT(observed_boot);
+
+		for (k = 0; k < COUNT(observed_boot); k++) {
+			if (observed_boot[k].request_type == 0x40 && observed_boot[k].index == 0x0073 && observed_boot[k].data[0] == 0x01)
+				ctrl1 = k;
+			if (observed_boot[k].request_type == 0x40 && observed_boot[k].index == 0x0080 && observed_boot[k].data[0] == 0x7e)
+				gpio = k;
+		}
+		CHECK(ctrl1 < gpio && gpio < COUNT(observed_boot));
+		CHECK(m.sleep_at[0] >= ctrl1 + 1 && m.sleep_at[0] <= gpio);
+	}
 	CHECK(m.sleeps[1] == 8 && m.sleeps[2] == EM2874_CARD_POLL_MS &&
 	      m.sleeps[3] == EM2874_CARD_POLL_MS && m.sleeps[4] == EM2874_CARD_POLL_MS);
 
@@ -808,6 +821,7 @@ static void test_card_exchange_splits_buffer_by_64(void)
 	/* 観測した最大の応答 (65 バイト) は 64 バイトと 1 バイトで読む。 */
 	for (i = 0; i < 65; i++)
 		m.card_rx[i] = (u8)(0x80 + i);
+	m.card_rx[2] = 61; /* LEN。NAD、PCB、LEN と LRC の 4 バイトを足して 65 バイト */
 	m.card_len = 65;
 	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
 	/* ログは LOG_MAX 件までしか記録しない。超えたときは、記録外を読まずに戻る (転送が増える回帰も、ここで失敗にする) */
@@ -833,7 +847,7 @@ static void test_card_exchange_splits_buffer_by_64(void)
 	CHECK(em2874_card_read(&dev, out, &len) == 0);
 	CHECK(len == 65);
 	for (i = 0; i < 65; i++)
-		CHECK(out[i] == (u8)(0x80 + i));
+		CHECK(out[i] == (i == 2 ? 61 : (u8)(0x80 + i))); /* i == 2 は LEN */
 }
 
 static void test_card_exchange_failures_clear_response(void)
@@ -952,6 +966,7 @@ static void test_card_write_invalid_length_clears_unread_response(void)
 	u8 len = sizeof(out);
 
 	setup_ready(&m, &dev);
+	memcpy(m.card_rx, "\x00\xe1\x01\xfe\x1e", 5); /* LEN が 1 の完全なブロック */
 	m.card_len = 5;
 	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
 	CHECK(dev.card.rx_len == 5);
@@ -1004,6 +1019,7 @@ static void test_card_write_start_wait_is_between_busy_and_len(void)
 
 	setup_ready(&m, &dev);
 	mock_clear_log(&m);
+	memcpy(m.card_rx, "\x00\xe1\x01\xfe\x1e", 5); /* LEN が 1 の完全なブロック */
 	m.card_len = 5;
 	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
 	CHECK(m.calls <= LOG_MAX);
@@ -1028,6 +1044,15 @@ static void test_card_write_start_wait_is_between_busy_and_len(void)
 	m.card_len = EM2874_CARD_BLOCK_MIN - 1;
 	CHECK(em2874_card_write(&dev, req, sizeof(req)) == -EPROTO);
 	CHECK(dev.card.rx_len == 0 && dev.card.rx_pos == 0);
+	/* LEN が情報 1 バイトを示すのに 4 バイトで切れた応答 (5 バイト必要) は、成功にしない */
+	memcpy(m.card_rx, "\x00\xe1\x01\xfe", 4);
+	m.card_len = 4;
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == -EPROTO);
+	CHECK(dev.card.rx_len == 0 && dev.card.rx_pos == 0);
+	/* 同じ応答が 5 バイトそろえば成功 */
+	memcpy(m.card_rx, "\x00\xe1\x01\xfe\x1e", 5);
+	m.card_len = 5;
+	CHECK(em2874_card_write(&dev, req, sizeof(req)) == 0);
 }
 
 int main(void)
