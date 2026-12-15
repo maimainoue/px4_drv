@@ -529,6 +529,11 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	}
 	/* 前のチャンネルの端数を、次へ引き継がない */
 	fsusb2n_reset_stream_sync(device);
+	/*
+	 * ここから先の失敗は、次の開始でロックを読み直す (失敗の間に、信号が落ちて戻ることがある)。選局の直後の最初の開始が
+	 * 成功するときは、選局時のロックの時刻を使う。
+	 */
+	device->lock_stale = true;
 	ret = fsusb2n_bus_lock(device);
 	if (ret)
 		return ret;
@@ -562,7 +567,7 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	}
 	device->streaming = true;
 	device->stop_pending = false;
-	/* ロックの読み直しは、開始が成功するまで済んだことにしない。失敗した開始の後の再試行は、ロックを読み直す */
+	/* 開始が成功したときだけ、ロックの確認を済んだことにする */
 	device->lock_stale = false;
 	WRITE_ONCE(device->publish_enabled, true);
 	return 0;

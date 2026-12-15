@@ -130,10 +130,13 @@ std::vector<Device> LoadIni(const std::string &path)
 			/* 本番が読み込む受信機 (連続した ReceiverN) だけを、後で数える。ここでは受信機ごとに記録する */
 			if (receiver_no >= 0) {
 				d.receiver_with_system.insert(receiver_no);
+				/* 同じキーが重複するときは、本番 (macOS の Config) と同じく最後の値を採る */
+				auto &systems = d.receiver_systems[receiver_no];
+				systems.clear();
 				std::stringstream ss(value);
 				std::string sys;
 				while (std::getline(ss, sys, ','))
-					d.receiver_systems[receiver_no].insert(Trim(sys));
+					systems.insert(Trim(sys));
 			}
 		}
 	}
@@ -188,9 +191,15 @@ std::string StripIfZero(const std::string &s)
 				++skip_depth;
 			else if (directive("endif"))
 				--skip_depth;
-			else if (skip_depth == 1 && (directive("else") || directive("elif"))) {
+			else if (skip_depth == 1 && directive("else")) {
 				skip_depth = 0; /* #else の側は有効 */
 				continue;
+			} else if (skip_depth == 1 && directive("elif")) {
+				/* #elif 0 は除外を続ける。それ以外の条件は有効な側として扱う (条件の評価はしない) */
+				if (!std::regex_match(t, std::regex(R"(#\s*elif\s+0\s*(//.*|/\*.*\*/)?\s*)"))) {
+					skip_depth = 0;
+					continue;
+				}
 			}
 			out += '\n';
 			continue;

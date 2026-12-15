@@ -287,8 +287,13 @@ static void test_replay_boot_and_atr(void)
 	      m.sleeps[3] == EM2874_CARD_POLL_MS && m.sleeps[4] == EM2874_CARD_POLL_MS);
 
 	CHECK(em2874_card_rx_ready(&dev, &ready) == 0 && ready);
-	CHECK(em2874_card_read(&dev, atr, &len) == 0);
-	CHECK(len == sizeof(expect_atr) && !memcmp(atr, expect_atr, len));
+	{
+		const int r = em2874_card_read(&dev, atr, &len);
+
+		CHECK(r == 0);
+		/* 失敗のときは、出力バイトを比較しない */
+		CHECK(r == 0 && len == sizeof(expect_atr) && !memcmp(atr, expect_atr, len));
+	}
 	CHECK(em2874_card_rx_ready(&dev, &ready) == 0 && !ready);
 }
 
@@ -301,6 +306,7 @@ static void test_replay_i2c(void)
 	static const u8 gate_close[] = { 0xfe, 0x01 };
 	static const u8 tuner_reg0[] = { 0x00 };
 	u8 v[2];
+	int r;
 
 	mock_reset(&m);
 	em2874_init(&dev, &mock_ops, &m, 0);
@@ -308,13 +314,20 @@ static void test_replay_i2c(void)
 	/* レジスター 0x06 の意味は未確認。観測した順序と値のまま、呼び出し側が書く。 */
 	CHECK(em2874_reg_write(&dev, 0x06, 0x42) == 0);
 	CHECK(em2874_i2c_write(&dev, 0xa0, eeprom_addr, 2, false) == 0);
-	CHECK(em2874_i2c_read(&dev, 0xa0, v, 2) == 0);
-	CHECK(v[0] == 0x29 && v[1] == 0x00);
+	/* 読み出しが失敗したときは、出力バイトを比較しない (未初期化の値や前回の値との比較で、別の失敗を隠さない) */
+	v[0] = v[1] = 0xee;
+	r = em2874_i2c_read(&dev, 0xa0, v, 2);
+	CHECK(r == 0);
+	if (r == 0)
+		CHECK(v[0] == 0x29 && v[1] == 0x00);
 	CHECK(em2874_reg_write(&dev, 0x06, 0x44) == 0);
 	CHECK(em2874_i2c_write(&dev, 0x20, gate_open, 2, true) == 0);
 	CHECK(em2874_i2c_write(&dev, 0xc0, tuner_reg0, 1, false) == 0);
-	CHECK(em2874_i2c_read(&dev, 0xc0, v, 1) == 0);
-	CHECK(v[0] == 0x84);
+	v[0] = 0xee;
+	r = em2874_i2c_read(&dev, 0xc0, v, 1);
+	CHECK(r == 0);
+	if (r == 0)
+		CHECK(v[0] == 0x84);
 	CHECK(em2874_i2c_write(&dev, 0x20, gate_close, 2, true) == 0);
 	CHECK(m.mismatches == 0);
 	CHECK(m.calls == COUNT(observed_i2c));
@@ -782,8 +795,13 @@ static void test_card_exchange_flow(void)
 	CHECK(m.sleep_n == 3);
 	CHECK(m.sleeps[0] == EM2874_CARD_START_WAIT_MS && m.sleeps[1] == 8 &&
 	      m.sleeps[2] == EM2874_CARD_POLL_MS);
-	CHECK(em2874_card_read(&dev, out, &len) == 0);
-	CHECK(len == sizeof(ifs_resp) && !memcmp(out, ifs_resp, len));
+	{
+		const int r = em2874_card_read(&dev, out, &len);
+
+		CHECK(r == 0);
+		/* 失敗のときは、出力バイトを比較しない */
+		CHECK(r == 0 && len == sizeof(ifs_resp) && !memcmp(out, ifs_resp, len));
+	}
 }
 
 static void test_card_exchange_requires_reset_and_valid_length(void)
@@ -847,10 +865,16 @@ static void test_card_exchange_splits_buffer_by_64(void)
 		}
 	}
 	CHECK(writes == 2 && reads == 2);
-	CHECK(em2874_card_read(&dev, out, &len) == 0);
-	CHECK(len == 65);
-	for (i = 0; i < 65; i++)
-		CHECK(out[i] == (i == 2 ? 61 : (u8)(0x80 + i))); /* i == 2 は LEN */
+	{
+		const int r = em2874_card_read(&dev, out, &len);
+
+		CHECK(r == 0);
+		CHECK(len == 65);
+		/* 読み出しの失敗や長さの誤りのときは、出力バイトを比較しない */
+		if (r == 0 && len == 65)
+			for (i = 0; i < 65; i++)
+				CHECK(out[i] == (i == 2 ? 61 : (u8)(0x80 + i))); /* i == 2 は LEN */
+	}
 }
 
 static void test_card_exchange_failures_clear_response(void)

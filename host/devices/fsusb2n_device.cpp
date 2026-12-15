@@ -489,6 +489,11 @@ int Fsusb2nDevice::StartUsbStream()
 		if (now < until)
 			std::this_thread::sleep_for(until - now);
 	}
+	/*
+	 * ここから先の失敗は、次の開始でロックを読み直す (失敗の間に、信号が落ちて戻ることがある)。選局の直後の最初の開始が
+	 * 成功するときは、選局時のロックの時刻を使う。
+	 */
+	lock_stale_ = true;
 	/* 前のチャンネルの端数を、次へ引き継がない */
 	t230c_ts_sync_reset(&sync_);
 	/* 機器の FIFO に残った前の TS を捨てる (理由と実測は FSUSB2N_TS_START_DISCARD_BYTES)。受信の通知の開始より前に設定する。 */
@@ -545,7 +550,7 @@ int Fsusb2nDevice::StartUsbStream()
 	}
 	streaming_ = true;
 	stop_pending_ = false;
-	/* ロックの読み直しは、開始が成功するまで済んだことにしない。失敗した開始の後の再試行は、ロックを読み直す */
+	/* 開始が成功したときだけ、ロックの確認を済んだことにする */
 	lock_stale_ = false;
 	return 0;
 }

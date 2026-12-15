@@ -45,6 +45,9 @@ struct Device {
 	unsigned int ioctls = 0;
 	/* PX4_CARD_GET_MAX_BLOCK の問い合わせ回数 (終端のエラーを再試行していないことの確認に使う) */
 	unsigned int max_block_queries = 0;
+	/* open() と PX4_CARD_POWER_ON の回数 (再試行の有無を、実時間ではなく回数で判定する) */
+	unsigned int opens = 0;
+	unsigned int power_ons = 0;
 	/* PX4_CARD_GET_MAX_BLOCK の応答。0 は、この ioctl を知らないモジュール (ENOTTY)。max_block_error は、失敗させる errno */
 	unsigned int max_block = 0;
 	int max_block_error = 0;
@@ -117,6 +120,7 @@ extern "C" int __wrap_open(const char *path, int flags, ...)
 				return Failure(EBUSY);
 			assert(flags & O_CLOEXEC);
 			devices[i].opened = true;
+			devices[i].opens++;
 			return FIRST_FD + i;
 		}
 	}
@@ -141,6 +145,7 @@ extern "C" int __wrap_close(int fd)
 }
 
 #ifndef PX4_IFD_FAKE_MODULE
+static unsigned int resolver_calls = 0;
 /*
  * usb: 形式のデバイス名の解決は sysfs を読むため、試験では "usb:fake" だけを模擬のデバイスファイルへ解決する
  * 実際の解決の試験 (ResolveCardDevice の直接呼び出し) は、そのまま本物へ渡す
@@ -154,6 +159,7 @@ extern "C" int PX4_CONCAT(__wrap_, PX4_RESOLVE_SYMBOL)(const std::string &name, 
 							const std::string &devdir, const std::string &usbsys)
 {
 	if (name == "usb:fake") {
+		resolver_calls++;
 		path = "/dev/px4card-test0";
 		return 0;
 	}
@@ -226,6 +232,7 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 		value = device->max_block;
 		return 0;
 	case PX4_CARD_POWER_ON:
+		device->power_ons++;
 		if (device->power_failures) {
 			device->power_failures--;
 			std::this_thread::sleep_for(device->power_failure_delay);
@@ -509,24 +516,27 @@ int main(int argc, char *argv[])
 	devices[0].max_block_error = EIO;
 	all_logs.clear();
 	devices[0].max_block_queries = 0;
-	const auto started = std::chrono::steady_clock::now();
+	devices[0].opens = 0;
+	devices[0].power_ons = 0;
 	assert(IFDHCreateChannelByName(0, path0) == IFD_COMMUNICATION_ERROR && !devices[0].opened);
-	assert(devices[0].max_block_queries == 1);
+	assert(devices[0].max_block_queries == 1 && devices[0].opens == 1 && devices[0].power_ons == 1);
 	/* 問い合わせの失敗は、電源投入の失敗とは別の操作として伝え、再試行しない (電源投入の再試行は約 3 秒かかる) */
 	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
 		last_log.find("PX4_CARD_POWER_ON") == std::string::npos);
-	assert(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
 	/* usb: 形式のデバイス名は登録待ちとして -ENODEV を再試行する。電源投入の後に切断された照会の失敗は、再試行せず操作名を保つ */
 	devices[0].max_block_error = ENODEV;
 	all_logs.clear();
 	char fake_name[] = "usb:fake";
 	devices[0].max_block_queries = 0;
-	const auto started_usb = std::chrono::steady_clock::now();
+	devices[0].opens = 0;
+	devices[0].power_ons = 0;
+	resolver_calls = 0;
 	assert(IFDHCreateChannelByName(0, fake_name) == IFD_NO_SUCH_DEVICE && !devices[0].opened);
 	assert(devices[0].max_block_queries == 1);
+	/* 登録待ちの再試行へ入らず、解決も open も 1 回で終える */
+	assert(resolver_calls == 1 && devices[0].opens == 1 && devices[0].power_ons == 1);
 	assert(last_log.find("PX4_CARD_GET_MAX_BLOCK") != std::string::npos &&
 		last_log.find("errno=" + std::to_string(ENODEV)) != std::string::npos);
-	assert(std::chrono::steady_clock::now() - started_usb < std::chrono::seconds(1));
 	devices[0].max_block_error = 0;
 	for (const unsigned int limit : {0U, 128U}) {
 		devices[0].max_block = limit;

@@ -33,6 +33,7 @@
 #include <inttypes.h>
 #include <getopt.h>
 #include <libusb.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,8 +205,18 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 			else
 				pos += 1 + p[pos];
 		}
-		if (!bad && (p[5] & 0x01) && (pos >= end || pos + 1 + p[pos] > end))
-			bad = true;
+		if (!bad && (p[5] & 0x01)) {
+			if (pos >= end || pos + 1 + p[pos] > end) {
+				bad = true;
+			} else if (p[pos] >= 1) {
+				/* 拡張のフラグ (1 バイト) の後に、LTW (2 バイト)、piecewise rate (3 バイト)、seamless splice (5 バイト) が続く */
+				const u8 ef = p[pos + 1];
+				const unsigned int need = 1 + ((ef & 0x80) ? 2 : 0) + ((ef & 0x40) ? 3 : 0) + ((ef & 0x20) ? 5 : 0);
+
+				if (p[pos] < need)
+					bad = true;
+			}
+		}
 		if (bad) {
 			s->bad_af++;
 			return;
@@ -469,11 +480,23 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 			}
 			break;
 		}
+		/* イベントの待ちは、期限の残りを超えない (最後の通知が期限を過ぎて届く周期を、期限内として扱わない) */
+		{
+			const double left = drain_end - now_msf();
+
+			if (left < 100.0)
+				tv.tv_usec = (suseconds_t)(left > 1.0 ? left * 1000.0 : 1000.0);
+		}
 		r = libusb_handle_events_timeout(lc, &tv);
 		if (r < 0 && r != LIBUSB_ERROR_INTERRUPTED) {
 			fprintf(stderr, "libusb_handle_events failed during cancellation: %s\n", libusb_error_name(r));
 			errors++;
 		}
+	}
+	/* 全転送が完了しても、期限の後に届いたものは、取り消しの遅れとして周期を失敗にする (領域は完了済みで、解放できる) */
+	if (!leaked && now_msf() > drain_end) {
+		fprintf(stderr, "transfer cancellation completed after %d ms\n", RX_CANCEL_WAIT_MS);
+		errors++;
 	}
 	rx_leaked = leaked;
 	for (i = 0; i < TS_URBS; i++) {
@@ -889,6 +912,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "--no-card cannot be combined with a positive --apdu\n");
 		return 2;
 	}
+	/*
+	 * 保存先がファイルサイズの上限 (RLIMIT_FSIZE) に達すると、既定では SIGXFSZ でプロセスが終了し、転送の取り消しと機器の停止へ
+	 * 進めない。無視して、書き込みのエラーを save_failed の経路で処理する。
+	 */
+	if (o.save)
+		signal(SIGXFSZ, SIG_IGN);
 	/* --seconds 0 は受信しないため、保存のファイルを作らずに成功してしまう組み合わせを拒否する */
 	if (o.seconds <= 0 && o.save) {
 		fprintf(stderr, "--save requires a positive --seconds\n");
