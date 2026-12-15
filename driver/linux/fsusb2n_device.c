@@ -180,7 +180,8 @@ static int fsusb2n_backend_card_detect(void *context, bool *present)
 
 	if (!present)
 		return -EINVAL;
-	if (!atomic_read(&device->available) || !device->bridge_open)
+	/* 終了処理 (stopping) に入った後は、カード層が切断を記録する前でも、カードありを返さない */
+	if (!atomic_read(&device->available) || !device->bridge_open || READ_ONCE(device->stopping))
 		return -ENODEV;
 	*present = true;
 	return 0;
@@ -518,7 +519,6 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 		device->lock_seen = state >= FSUSB2N_DEMOD_STATE_LOCKED;
 		if (device->lock_seen)
 			device->lock_time_ms = fsusb2n_now_ms();
-		device->lock_stale = false;
 	}
 	if (device->lock_seen) {
 		const u64 until = device->lock_time_ms + FSUSB2N_LOCK_SETTLE_MS;
@@ -562,6 +562,8 @@ static int fsusb2n_start_stream(struct fsusb2n_device *device)
 	}
 	device->streaming = true;
 	device->stop_pending = false;
+	/* ロックの読み直しは、開始が成功するまで済んだことにしない。失敗した開始の後の再試行は、ロックを読み直す */
+	device->lock_stale = false;
 	WRITE_ONCE(device->publish_enabled, true);
 	return 0;
 }

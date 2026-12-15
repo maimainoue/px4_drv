@@ -189,6 +189,28 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		s->bad_af++;
 		return;
 	}
+	/*
+	 * splice_countdown の後に続く transport_private_data (長さ 1 バイトと、その長さの領域) と adaptation_field_extension
+	 * (長さ 1 バイトと、その長さの領域) が、adaptation field の中へ収まらないものは、形式の誤り。CC の履歴を更新しない
+	 */
+	if (adapt && p[4] >= 1 && (p[5] & 0x03)) {
+		unsigned int pos = 6 + ((p[5] & 0x10) ? 6 : 0) + ((p[5] & 0x08) ? 6 : 0) + ((p[5] & 0x04) ? 1 : 0);
+		const unsigned int end = 5 + p[4];
+		bool bad = false;
+
+		if (p[5] & 0x02) {
+			if (pos >= end || pos + 1 + p[pos] > end)
+				bad = true;
+			else
+				pos += 1 + p[pos];
+		}
+		if (!bad && (p[5] & 0x01) && (pos >= end || pos + 1 + p[pos] > end))
+			bad = true;
+		if (bad) {
+			s->bad_af++;
+			return;
+		}
+	}
 	/* 正常な NULL パケットは、CC の検査から除く */
 	if (pid == 0x1fff)
 		return;
@@ -865,6 +887,11 @@ int main(int argc, char **argv)
 	/* --no-card はカード処理を省くため、APDU を 1 回も送らずに成功してしまう組み合わせを拒否する */
 	if (o.no_card && o.apdu > 0) {
 		fprintf(stderr, "--no-card cannot be combined with a positive --apdu\n");
+		return 2;
+	}
+	/* --seconds 0 は受信しないため、保存のファイルを作らずに成功してしまう組み合わせを拒否する */
+	if (o.seconds <= 0 && o.save) {
+		fprintf(stderr, "--save requires a positive --seconds\n");
 		return 2;
 	}
 	if (libusb_init(&lc) < 0)

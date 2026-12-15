@@ -707,6 +707,29 @@ CodeRabbit CLI (`review --agent --base origin/refactor/restructure-clean`、`a44
 
 確認: `fsusb2n_rx_test` 5621 項目、`em2874_test` 515 項目、`pcsc` の `make check` (`smart_card_state_test`、`ifdhandler_test`、GUID と plist の検査) が成功。`splice_countdown` の追加検査と、範囲外の読み出しの拒否は、合成した入力では確かめていない。
 
+### レビューの指摘への対応 (2026-12-15、第 14 回)
+
+CodeRabbit の再レビュー (`fe92344` までの差分) の指摘 15 件 (diff の外の 1 件を含む) を、ソースの読み取りで確かめた結果は次のとおり。
+
+| 指摘 | 対応 |
+| --- | --- |
+| 受信の開始が失敗しても `lock_stale` が下り、再試行がロックを読み直さない (Linux、ホスト) | **直した。** 読み直しの後ではなく、開始が成功した時点で下ろす。失敗した開始の後の再試行は、ロックを読み直す |
+| unbind の開始後、カード層が切断を記録する前に、`PX4_CARD_DETECT` がカードありを返す (Linux) | **直した。** 検出のコールバックが `stopping` を見て `-ENODEV` を返す |
+| `device_parity_test` が `Index` を基数 0 で読み、`08` を 0 とする | **直した。** 本番の `std::stol` と同じ 10 進で読む |
+| `device_parity_test` が、本番が欠番で止まる `DeviceDefinitionN` と `ReceiverN` を数える | **直した。** `DeviceDefinition0` から連続する定義と、`Receiver0` から連続する受信機だけを、件数と System に数える |
+| `device_parity_test` が `#if 0` の USB ID を数える | **直した。** `#if 0` から `#else` か `#endif` までを除く |
+| `fsusb2n_rx_check` が `transport_private_data` と `adaptation_field_extension` の長さを検査しない | **直した。** フラグ 0x02 と 0x01 の長さのバイトと領域が、adaptation field に収まることを検査する |
+| `--seconds 0` と `--save` の併用で、保存のファイルを作らずに成功する | **直した。** 機器を開く前に終了コード 2 で拒否する |
+| 時間切れ後の制御転送の `INFINITE` 待ち (ホスト、Major) | **見送った。** 第 13 回と同じ。`OVERLAPPED` がスタック上にあり、取り消しの完了前に戻ると解放済みの領域へ書かれる |
+| START の部分失敗の後、STOP が `-EALREADY` を返し、機器側を止められない (Linux) | **見送った。** 開始の失敗は、その場で TS の無効化と alt 0 を試み、残る `stop_pending` は次の選局が止め直す。指摘の直し方は共通層 `ptx_chrdev` の STOP の経路を変える |
+| TSMF の `flush` を、対応するデータを読む前に消費する (`ptx_chrdev`) | **見送った。** TSMF の低レートの TS だけに起こり、FSUSB2N は使わない。データは残り、起床が遅れる程度。TSMF の実機がなく確かめられない |
+| 取消ループの標準エラー、標準出力の共有フラグ、FIFO の保存先 (`fsusb2n_rx_check`) | **見送った。** 取り消しが終わらない異常の直後の 1 回に限る試験ツールの失敗経路。`O_NONBLOCK` はファイル記述の属性で復元できない。FIFO への保存は想定外の操作 |
+| `device_create()` の失敗を捨てて probe が成功する (`ptx_chrdev`、diff の外) | **見送った。** 指摘のとおり、戻り値を見ていない。全機種共通の層で、FSUSB2N の変更ではない。別の変更で扱う |
+
+確認: `fsusb2n_rx_test` 5621 項目、`em2874_test` 515 項目が失敗 0。Windows の `build.ps1` (x86 と x64) が成功し、`device_parity_test` も両方で成功した。`device_parity_test` の読み取りは、欠番の `DeviceDefinition`、欠番の `Receiver`、`Index=08` に書き換えた INI を読ませ、本番と同じ読み込み結果 (FSUSB2N が消える、受信機 0 件、`Index` が 8) になることを、試験の関数だけを切り出した使い捨ての試験で確かめた。`adaptation field` の長さの検査は、10 通りの合成パケットで期待どおりだった (使い捨ての試験)。`#if 0` の除去は、`#else` を含む短い入力で確かめた。Linux のモジュールは警告なしでビルドできた。
+
+実機の試験は行っていない。`lock_stale` の変更は、開始が失敗した後の再試行だけの動作を変え、通常の開始と停止は変わらない。unbind の検出の変更は、終了処理の途中だけに効く。
+
 ### 確認していないこと
 
 - 27ch の受信量の変動が放送側の転送速度であることの、別の受信機による突き合わせ。13ch の乱れが信号の弱さかどうかの切り分けと、13ch のパケット数が毎回同じ理由。27ch で 1 周期だけ出た TEI の原因。信号の強さ (`PTX_GET_CNR`) は未対応で、ENOTSUP を返す。

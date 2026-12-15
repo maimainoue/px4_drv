@@ -9,6 +9,7 @@
 // どちらもそのまま扱える。
 
 #include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <tuple>
 #include <fstream>
@@ -43,6 +44,7 @@ struct Device {
 	 */
 	std::map<int, long> receiver_index;
 	std::set<int> receiver_with_system;
+	std::map<int, std::set<std::string>> receiver_systems;
 	unsigned LoadedReceivers() const
 	{
 		unsigned n = 0;
@@ -80,12 +82,14 @@ std::vector<Device> LoadIni(const std::string &path)
 	std::ifstream in(path, std::ios::binary);
 	std::map<std::string, Device> by_def;
 	std::string line, section;
+	std::set<std::string> sections;
 	while (std::getline(in, line)) {
 		line = Trim(line);
 		if (line.empty() || line[0] == ';')
 			continue;
 		if (line[0] == '[') {
 			section = line.substr(1, line.find(']') - 1);
+			sections.insert(section);
 			continue;
 		}
 		const size_t eq = line.find('=');
@@ -120,22 +124,84 @@ std::vector<Device> LoadIni(const std::string &path)
 		if (receiver_no >= 0) {
 			auto &idx = d.receiver_index.try_emplace(receiver_no, -1).first->second;
 			if (key == "Index")
-				idx = std::stol(value, nullptr, 0);
+				idx = std::stol(value, nullptr, 10); /* 本番は std::stol(文字列) の 10 進。基数 0 では 08 が 0 になり、本番の 8 と食い違う */
 		}
 		if (section.find(".Receiver") != std::string::npos && key == "System") {
-			++d.receiver_count;
-			if (receiver_no >= 0)
+			/* 本番が読み込む受信機 (連続した ReceiverN) だけを、後で数える。ここでは受信機ごとに記録する */
+			if (receiver_no >= 0) {
 				d.receiver_with_system.insert(receiver_no);
-			std::stringstream ss(value);
-			std::string sys;
-			while (std::getline(ss, sys, ','))
-				d.systems.insert(Trim(sys));
+				std::stringstream ss(value);
+				std::string sys;
+				while (std::getline(ss, sys, ','))
+					d.receiver_systems[receiver_no].insert(Trim(sys));
+			}
 		}
 	}
+	/*
+	 * 本番のローダーは DeviceDefinition0 から連続して読み、最初に無い番号で止める (host/core/device_definition_set.cpp)。
+	 * 欠番より後の定義は、本番では登録されないため、試験の対象に入れない。
+	 */
+	unsigned loaded_defs = 0;
+	while (sections.count("DeviceDefinition" + std::to_string(loaded_defs)))
+		++loaded_defs;
 	std::vector<Device> out;
-	for (auto &kv : by_def)
-		if (!kv.second.type.empty())
-			out.push_back(kv.second);
+	for (auto &kv : by_def) {
+		const std::string &name = kv.first;
+		const std::string number = name.substr(std::string("DeviceDefinition").size());
+		if (kv.second.type.empty() || name.rfind("DeviceDefinition", 0) != 0 || number.empty() ||
+		    number.find_first_not_of("0123456789") != std::string::npos || number.size() > 9 ||
+		    std::stoul(number) >= loaded_defs || std::to_string(std::stoul(number)) != number)
+			continue;
+		Device d = kv.second;
+		/* 受信機の System と件数は、連続して読み込まれる受信機だけから求める */
+		const unsigned loaded = d.LoadedReceivers();
+		d.receiver_count = 0;
+		for (unsigned i = 0; i < loaded; i++) {
+			const auto it = d.receiver_systems.find(static_cast<int>(i));
+			if (it == d.receiver_systems.end())
+				continue;
+			++d.receiver_count;
+			d.systems.insert(it->second.begin(), it->second.end());
+		}
+		out.push_back(d);
+	}
+	return out;
+}
+
+/* `#if 0` から対応する `#else` か `#endif` までを除く (入れ子の `#if` は数える)。無効なエントリーを、登録済みとして数えないため。 */
+std::string StripIfZero(const std::string &s)
+{
+	std::istringstream in(s);
+	std::string line, out;
+	int skip_depth = 0;
+	while (std::getline(in, line)) {
+		const size_t b = line.find_first_not_of(" \t");
+		const std::string t = b == std::string::npos ? "" : line.substr(b);
+		auto directive = [&](const char *name) {
+			if (t.rfind("#", 0) != 0)
+				return false;
+			const size_t n = t.find_first_not_of(" \t", 1);
+			return n != std::string::npos && t.compare(n, std::strlen(name), name) == 0;
+		};
+		if (skip_depth) {
+			if (directive("if"))
+				++skip_depth;
+			else if (directive("endif"))
+				--skip_depth;
+			else if (skip_depth == 1 && (directive("else") || directive("elif"))) {
+				skip_depth = 0; /* #else の側は有効 */
+				continue;
+			}
+			out += '\n';
+			continue;
+		}
+		if (std::regex_match(t, std::regex(R"(#\s*if\s+0\s*(//.*|/\*.*\*/)?\s*)"))) {
+			skip_depth = 1;
+			out += '\n';
+			continue;
+		}
+		out += line + '\n';
+	}
 	return out;
 }
 
@@ -182,7 +248,7 @@ std::set<std::pair<unsigned, unsigned>> LoadLinuxIds(const std::string &root)
 	std::set<std::pair<unsigned, unsigned>> ids;
 	for (const char *f : { "/driver/linux/px4_usb.h", "/driver/linux/px4_usb.c" }) {
 		std::ifstream in(root + f);
-		std::string text = StripCComments(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+		std::string text = StripIfZero(StripCComments(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())));
 		std::regex def_re(R"(#define\s+(USB_(?:PID|VID)_\w+)\s+(0x[0-9a-fA-F]+))");
 		for (std::sregex_iterator it(text.begin(), text.end(), def_re), end; it != end; ++it)
 			defs[(*it)[1]] = std::stoul((*it)[2], nullptr, 16);
@@ -415,7 +481,7 @@ int main()
 	/* Linux は、複合デバイスのうち TS のインターフェース (0) だけを受け持つ。別のインターフェースへの変更を見逃さない。 */
 	{
 		std::ifstream usb_c(root + "/driver/linux/px4_usb.c");
-		const std::string usb_c_text = StripCComments(std::string((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>()));
+		const std::string usb_c_text = StripIfZero(StripCComments(std::string((std::istreambuf_iterator<char>(usb_c)), std::istreambuf_iterator<char>())));
 		/* このベンダー ID と製品 ID を扱う USB_DEVICE 系のエントリーを全部数え、interface 0 だけのエントリー 1 件であること */
 		const std::regex entry_re(R"((USB_DEVICE(?:_INTERFACE_NUMBER)?)\(\s*0x0511\s*,\s*(?:USB_PID_KEIAN_KTV_FSUSB2N|0x0029)\s*(?:,\s*(\w+)\s*)?\))");
 		unsigned entries = 0;

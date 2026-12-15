@@ -481,7 +481,6 @@ int Fsusb2nDevice::StartUsbStream()
 		lock_seen_ = state >= FSUSB2N_DEMOD_STATE_LOCKED;
 		if (lock_seen_)
 			lock_time_ = std::chrono::steady_clock::now();
-		lock_stale_ = false;
 	}
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
@@ -546,6 +545,8 @@ int Fsusb2nDevice::StartUsbStream()
 	}
 	streaming_ = true;
 	stop_pending_ = false;
+	/* ロックの読み直しは、開始が成功するまで済んだことにしない。失敗した開始の後の再試行は、ロックを読み直す */
+	lock_stale_ = false;
 	return 0;
 }
 
