@@ -74,6 +74,12 @@ struct mock {
 	u64 now;
 	/* 転送のたびに now へ加える値 (ミリ秒) */
 	u64 now_step;
+	/*
+	 * 0 以外のとき、カードの受信バッファの読み出しの後、時刻を 2 回読んだ 2 回目に now をこの値だけ進める。
+	 * 1 回目は転送の完了後の期限の確認、2 回目は成功を確定する直前の確認 (その間に中断された状況を模す)。
+	 */
+	u64 late_jump;
+	unsigned int late_reads;
 	u32 sleeps[SLEEP_MAX];
 	/* 各待機を始めた時点の転送件数 (待機が、どの書き込みの間に入るかを調べる) */
 	unsigned int sleep_at[SLEEP_MAX];
@@ -151,6 +157,8 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 			if ((unsigned int)index + len > sizeof(m->card_rx))
 				return -EINVAL;
 			memcpy(p, m->card_rx + index, len);
+			if (m->late_jump)
+				m->late_reads = 2;
 		}
 	} else if (request == EM2874_REQ_REG) {
 		m->regs[index & 0xff] = *(u8 *)buf;
@@ -162,7 +170,11 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 
 static u64 mock_now_ms(void *priv)
 {
-	return ((struct mock *)priv)->now;
+	struct mock *m = priv;
+
+	if (m->late_reads && !--m->late_reads)
+		m->now += m->late_jump;
+	return m->now;
 }
 
 static void mock_msleep(void *priv, u32 ms)
@@ -716,6 +728,40 @@ static void test_card_reset_error_status_is_eio(void)
 	CHECK(!dev.card.ready && dev.card.rx_len == 0);
 }
 
+static void test_card_success_rechecks_deadline(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	static const u8 ifs_req[] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
+	static const u8 ifs_resp[] = { 0x00, 0xe1, 0x01, 0xfe, 0x1e };
+	static const u8 atr[] = { 0x3b, 0x00 };
+
+	/* 最後の転送の確認の後、成功を確定する前に期限を過ぎたときは、RESET も WRITE も成功にしない */
+	setup_ready(&m, &dev);
+	memcpy(m.card_rx, ifs_resp, sizeof(ifs_resp));
+	m.card_len = sizeof(ifs_resp);
+	m.late_jump = 1000;
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == -ETIMEDOUT);
+	CHECK(dev.card.rx_len == 0 && dev.card.rx_pos == 0);
+
+	setup_ready(&m, &dev);
+	dev.card.ready = false;
+	memcpy(m.card_rx, atr, sizeof(atr));
+	m.card_len = sizeof(atr);
+	m.late_jump = 1000;
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_card_reset(&dev) == -ETIMEDOUT);
+	CHECK(!dev.card.ready && dev.card.rx_len == 0);
+
+	/* 期限内に完了する通常の応答は成功のまま */
+	setup_ready(&m, &dev);
+	memcpy(m.card_rx, ifs_resp, sizeof(ifs_resp));
+	m.card_len = sizeof(ifs_resp);
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == 0);
+}
+
 static void test_card_reset_atr_timeout(void)
 {
 	struct mock m;
@@ -1106,6 +1152,7 @@ int main(void)
 	test_card_reset_requires_init();
 	test_card_reset_error_status_is_eio();
 	test_card_reset_atr_timeout();
+	test_card_success_rechecks_deadline();
 	test_card_reset_length_errors();
 	test_card_reset_discards_old_response();
 	test_card_exchange_flow();

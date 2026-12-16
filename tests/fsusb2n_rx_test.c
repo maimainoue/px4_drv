@@ -500,6 +500,13 @@ static void test_tune_stops_at_failure(void)
 		CHECK(fsusb2n_rx_tune(&dev, FSUSB2N_CHANNEL_UHF27) == -EPIPE);
 		/* チューナーの書き込み本体の失敗では、ゲートを閉じる試み (3 転送) が続く。 */
 		CHECK(m.calls == at + 1 || m.calls == at + 1 + 3 || m.calls == at + 1 + 2);
+		/*
+		 * 失敗の後に転送が続くときは、ゲートを閉じる書き込み (復調器の fe 01) でなければならない。件数だけでは、
+		 * 失敗の後に次の復調器のレジスターへ書く実装も通る。
+		 */
+		if (m.calls > at + 1)
+			CHECK(m.log[m.calls - 2].index == FSUSB2N_I2C_DEMOD && m.log[m.calls - 2].data[0] == 0xfe &&
+			      m.log[m.calls - 2].data[1] == 0x01);
 	}
 	/*
 	 * チューナーの書き込み本体の完了の確認 (3 転送の 3 つ目) が失敗した場合は、直後に、ゲートを閉じる書き込み

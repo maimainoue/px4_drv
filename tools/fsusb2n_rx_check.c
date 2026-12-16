@@ -208,12 +208,18 @@ static void ts_packet(struct ts_stat *s, const u8 *p)
 		if (!bad && (p[5] & 0x01)) {
 			if (pos >= end || pos + 1 + p[pos] > end) {
 				bad = true;
-			} else if (p[pos] >= 1) {
+			} else if (p[pos] < 1) {
+				/* 拡張の長さが 0 のものは、拡張のフラグ (1 バイト) を持たない */
+				bad = true;
+			} else {
 				/* 拡張のフラグ (1 バイト) の後に、LTW (2 バイト)、piecewise rate (3 バイト)、seamless splice (5 バイト) が続く */
 				const u8 ef = p[pos + 1];
 				const unsigned int need = 1 + ((ef & 0x80) ? 2 : 0) + ((ef & 0x40) ? 3 : 0) + ((ef & 0x20) ? 5 : 0);
 
 				if (p[pos] < need)
+					bad = true;
+				/* af_descriptor_not_present_flag (bit 4) が 0 のときは、af_descriptor() が 1 件以上続く (最短は、タグと長さの 2 バイト) */
+				else if (!(ef & 0x10) && p[pos] < need + 2)
 					bad = true;
 			}
 		}
@@ -442,7 +448,8 @@ static int receive(libusb_context *lc, libusb_device_handle *h, struct ts_stat *
 	}
 	/* 最後の受信から終了までの空白。途中で止まった受信を、max_gap と成功の判定へ反映する。期限後のスレッドの再開は含めない。 */
 	if (s->first_ms) {
-		const double tail_end = now_msf() < end ? now_msf() : end;
+		const double now = now_msf();
+		const double tail_end = now < end ? now : end;
 
 		s->tail_gap_ms = tail_end - s->last_ms;
 		if (s->tail_gap_ms > s->max_gap_ms)
@@ -749,8 +756,16 @@ static int run_cycle(struct em2874 *dev, struct ctx *c, libusb_context *lc, cons
 		if (ret)
 			goto out;
 		ts_started = true;
-		if (libusb_set_interface_alt_setting(c->h, TS_IFACE, TS_ALT_START) < 0) {
-			ret = -EIO;
+		const int r = libusb_set_interface_alt_setting(c->h, TS_IFACE, TS_ALT_START);
+
+		if (r < 0) {
+			/* 切断は、利用不可として記録して -ENODEV を返す (停止の後の周期サマリーが -EIO にならない) */
+			if (r == LIBUSB_ERROR_NO_DEVICE) {
+				em2874_set_available(dev, false);
+				ret = -ENODEV;
+			} else {
+				ret = -EIO;
+			}
 			goto out;
 		}
 		rx_errors = receive(lc, c->h, s, o->seconds);

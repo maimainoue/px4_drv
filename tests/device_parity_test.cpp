@@ -133,10 +133,35 @@ std::vector<Device> LoadIni(const std::string &path)
 				/* 同じキーが重複するときは、本番 (macOS の Config) と同じく最後の値を採る */
 				auto &systems = d.receiver_systems[receiver_no];
 				systems.clear();
-				std::stringstream ss(value);
-				std::string sys;
-				while (std::getline(ss, sys, ','))
-					systems.insert(Trim(sys));
+				/*
+				 * 本番の ParseSystemStr (macos/src/common/util.cpp、winusb/src/common/util.cpp) と同じ規則で分割する。
+				 * 区切りは ", \t" で、連続は 1 つとして読む。末尾の区切りの後の空の要素は未知の方式になり、本番は定義を拒否するため、
+				 * ここでは UNSPECIFIED を記録して期待値と一致しないようにする。
+				 */
+				static const char *const known[] = { "ISDB-T", "ISDB-S", "ISDB-C", "J.83B" };
+				const char *head = value.c_str();
+				const char *tail = head + value.size();
+				const char *p = head;
+				while (p <= tail) {
+					p += std::strspn(p, ", \t");
+					const char *split = p + std::strcspn(p, ", \t");
+					if (split == p)
+						split = tail;
+					bool matched = false;
+					for (const char *k : known) {
+						if (!std::strncmp(k, p, std::strlen(k))) {
+							systems.insert(k);
+							matched = true;
+							break;
+						}
+					}
+					if (!matched) {
+						systems.clear();
+						systems.insert("UNSPECIFIED");
+						break;
+					}
+					p = split + 1;
+				}
 			}
 		}
 	}

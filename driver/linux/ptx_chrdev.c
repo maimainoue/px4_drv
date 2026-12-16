@@ -180,16 +180,22 @@ static ssize_t ptx_chrdev_read(struct file *file,
 		 * 続けると、同じ read() の戻りへ、旧チャンネルの TS の後に新チャンネルの TS が連なる。境界は残し、次の read() が、
 		 * 未読の旧 TS を捨てる。
 		 */
-		if (unlikely(atomic_read(&chrdev->stale_pending)) && remain != count)
-			break;
-		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
-		if (unlikely(atomic_read(&chrdev->stale_pending)) && atomic_xchg(&chrdev->stale_pending, 0)) {
-			/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */
-			if (!ringbuffer_discard_until(chrdev->ringbuf, (unsigned long)atomic_long_read(&chrdev->stale_end)))
-				atomic_set(&chrdev->stale_pending, 1);
-			/* 捨てた後は、読める量が変わっている。確定し直す */
-			cond_resched();
-			continue;
+		if (unlikely(atomic_read(&chrdev->stale_pending))) {
+			/*
+			 * 境界の有無は 1 回だけ読み、その結果で返すか捨てるかを決める。2 回読むと、1 回目と 2 回目の間に公開された
+			 * 境界を、すでに旧 TS をコピーした read() が消費し、同じ戻りへ新チャンネルの TS が続く。
+			 */
+			if (remain != count)
+				break;
+			/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
+			if (atomic_xchg(&chrdev->stale_pending, 0)) {
+				/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */
+				if (!ringbuffer_discard_until(chrdev->ringbuf, (unsigned long)atomic_long_read(&chrdev->stale_end)))
+					atomic_set(&chrdev->stale_pending, 1);
+				/* 捨てた後は、読める量が変わっている。確定し直す */
+				cond_resched();
+				continue;
+			}
 		}
 
 		/* 読めるデータがない (受信の停止や切断で起こされた) ときは、従来どおり、ここまでの分で返す */

@@ -120,6 +120,17 @@ static int em2874_card_fetch(struct em2874 *dev, u64 deadline)
 	return 0;
 }
 
+/*
+ * 最後の転送は期限内に完了を確かめて返るが、その後に中断されると、成功を確定するまでに期限を過ぎることがある。
+ * 期限を過ぎた成功を返すと、呼び出し側が期限切れの結果を確定する。
+ */
+static int em2874_card_deadline_check(struct em2874 *dev, u64 deadline)
+{
+	if (deadline != ~(u64)0 && dev->ops->now_ms(dev->priv) >= deadline)
+		return -ETIMEDOUT;
+	return 0;
+}
+
 int em2874_card_reset(struct em2874 *dev)
 {
 	u64 deadline;
@@ -165,6 +176,9 @@ int em2874_card_reset(struct em2874 *dev)
 		ret = -EPROTO;
 		goto fail;
 	}
+	ret = em2874_card_deadline_check(dev, deadline);
+	if (ret)
+		goto fail;
 	dev->card.ready = true;
 	return 0;
 
@@ -283,6 +297,9 @@ int em2874_card_write(struct em2874 *dev, const u8 *data, u8 len)
 		ret = -EPROTO;
 		goto fail;
 	}
+	ret = em2874_card_deadline_check(dev, deadline);
+	if (ret)
+		goto fail;
 	return 0;
 
 fail:
