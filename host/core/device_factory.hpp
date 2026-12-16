@@ -32,6 +32,7 @@ enum class DeviceType : std::uint32_t {
 	ASV5211,
 	UT100B,
 	T2HYBRID,
+	FSUSB2N,
 };
 
 /* INI の Type 文字列から機種系統を引く。未知の値は UNKNOWN。 */

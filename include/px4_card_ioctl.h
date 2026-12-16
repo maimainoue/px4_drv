@@ -44,5 +44,10 @@ struct px4_card_frame {
 #define PX4_CARD_WRITE		_IOW(0x8d, 0x47, struct px4_card_frame)
 /* 直後のカード I/O の残り時間を millisecond で指定する。旧モジュールでは ENOTTY の場合に既定値を使う */
 #define PX4_CARD_SET_TIMEOUT	_IOW(0x8d, 0x48, __u32)
+/*
+ * バックエンドが 1 回で受け取れる T=1 ブロック (NAD、PCB、LEN、INF、EDC) の最大長を byte で返す。
+ * T=1 の IFSD は、これに収める。旧モジュールと、上限を持たない機種では ENOTTY の場合に PX4_CARD_MAX_FRAME を使う
+ */
+#define PX4_CARD_GET_MAX_BLOCK	_IOR(0x8d, 0x49, __u32)
 
 #endif
