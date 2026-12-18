@@ -79,8 +79,12 @@ static int load_file(const char *path, uint8_t **buf, size_t *size)
 	long sz;
 	uint8_t *b;
 
+#if defined(_WIN32) || defined(_WIN64)
+	if (fopen_s(&fp, path, "rb") || !fp) {
+#else
 	fp = fopen(path, "rb");
 	if (!fp) {
+#endif
 		fprintf(stderr, "Couldn't open file '%s' to read.\n", path);
 		return -1;
 	}
@@ -322,8 +326,12 @@ static int md5_update_file(struct md5_ctx *ctx, const char *path)
 	FILE *fp;
 	size_t n;
 
+#if defined(_WIN32) || defined(_WIN64)
+	if (fopen_s(&fp, path, "rb") || !fp) {
+#else
 	fp = fopen(path, "rb");
 	if (!fp) {
+#endif
 		fprintf(stderr, "Couldn't open file '%s' to read.\n", path);
 		return -1;
 	}
