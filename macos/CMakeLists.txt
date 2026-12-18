@@ -165,6 +165,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/ut100b_device.cpp"
     "${HOST_SRC}/devices/dth11_device.cpp"
     "${HOST_SRC}/devices/dt181_device.cpp"
+    "${HOST_SRC}/devices/dt181_card_link.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
@@ -562,6 +563,14 @@ if(BUILD_TESTING)
         "${DTH11_DIR}/dth11_crypto.c")
     target_include_directories(dt181_crypto_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
     add_test(NAME dt181_crypto_test COMMAND dt181_crypto_test)
+
+    # DT181 のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
+    add_executable(dt181_card_link_test
+        "${REPO_ROOT}/tests/dt181_card_link_test.cpp"
+        "${HOST_SRC}/devices/dt181_card_link.cpp"
+        "${HOST_SRC}/core/smart_card.cpp")
+    target_include_directories(dt181_card_link_test PRIVATE "${DT181_DIR}")
+    add_test(NAME dt181_card_link_test COMMAND dt181_card_link_test)
 
     # 全機種共通の ATR / T=1 状態機械の模擬 I/O 回帰試験。
     add_executable(smart_card_state_test
