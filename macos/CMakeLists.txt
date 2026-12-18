@@ -541,6 +541,23 @@ if(BUILD_TESTING)
     target_include_directories(dth11_psi_test PRIVATE "${DTH11_DIR}")
     add_test(NAME dth11_psi_test COMMAND dth11_psi_test)
 
+    # PIX-DT181-PU0 の共通層 (模擬機材) と暗号部品の自動試験。AES は dth11_crypto を再利用する。
+    set(DT181_DIR "${DRIVER_DIR}/common/dt181")
+    add_executable(dt181_core_test
+        "${REPO_ROOT}/tests/dt181_core_test.c"
+        "${DT181_DIR}/dt181_core.c"
+        "${DT181_DIR}/dt181_crypto.c"
+        "${DT181_DIR}/dt181_ts.c"
+        "${DTH11_DIR}/dth11_crypto.c")
+    target_include_directories(dt181_core_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
+    add_test(NAME dt181_core_test COMMAND dt181_core_test)
+    add_executable(dt181_crypto_test
+        "${REPO_ROOT}/tests/dt181_crypto_test.c"
+        "${DT181_DIR}/dt181_crypto.c"
+        "${DTH11_DIR}/dth11_crypto.c")
+    target_include_directories(dt181_crypto_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
+    add_test(NAME dt181_crypto_test COMMAND dt181_crypto_test)
+
     # 全機種共通の ATR / T=1 状態機械の模擬 I/O 回帰試験。
     add_executable(smart_card_state_test
         "${REPO_ROOT}/winusb/tests/smart_card_state_test.cpp"
