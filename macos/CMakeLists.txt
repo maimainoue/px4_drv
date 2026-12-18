@@ -443,6 +443,15 @@ if(BUILD_TESTING)
     target_include_directories(hz2w_rx_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME hz2w_rx_test COMMAND hz2w_rx_test)
 
+    # PIX-DT181 の fwtool 側バンドル組み立て (合成フィクスチャ) の自動試験。
+    add_executable(dt181_fw_test
+        "${REPO_ROOT}/tests/dt181_fw_test.c"
+        "${REPO_ROOT}/fwtool/dt181fw.c"
+        "${REPO_ROOT}/fwtool/sha256.c"
+        "${REPO_ROOT}/fwtool/md5.c")
+    target_include_directories(dt181_fw_test PRIVATE "${REPO_ROOT}/fwtool")
+    add_test(NAME dt181_fw_test COMMAND dt181_fw_test)
+
     # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
     add_executable(cx23102_test
         "${REPO_ROOT}/tests/cx23102_test.c"

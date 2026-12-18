@@ -15,12 +15,14 @@
 
 #include "tsv.h"
 #include "crc32.h"
+#include "dt181fw.h"
 
 #define le32_load(p)	(*((uint8_t *)(p)) | *(((uint8_t *)(p)) + 1) << 8 | *(((uint8_t *)(p)) + 2) << 16 | *(((uint8_t *)(p)) + 3) << 24)
 
 enum fw_target {
 	FW_TARGET_UNKNOWN = 0,
-	FW_TARGET_IT930X
+	FW_TARGET_IT930X,
+	FW_TARGET_DT181
 };
 
 struct fwinfo {
@@ -51,7 +53,8 @@ static struct {
 	char str[16];
 	enum fw_target target;
 } target_list[] = {
-	{ "it930x", FW_TARGET_IT930X }
+	{ "it930x", FW_TARGET_IT930X },
+	{ "dt181", FW_TARGET_DT181 }
 };
 
 #define NAME_NUM	(sizeof(name) / sizeof(name[0]))
@@ -293,6 +296,48 @@ static int output_firmware(struct fwinfo *fi, const uint8_t *buf, unsigned long 
 static void usage()
 {
 	fprintf(stderr, "usage: fwtool <driver binary> <output>\n");
+	fprintf(stderr, "       fwtool -t dt181 <StationTV LE.app directory> [output]\n");
+}
+
+/* dt181 ターゲットは入力がアプリのディレクトリで、validation が
+ * アプリ全体のファイルから決まるため、fwinfo.tsv の照合は使わない。
+ * 束の検証がすべて済んでから出力ファイルを作る。 */
+static int output_dt181(const char *app_dir, const char *path)
+{
+	uint8_t *bundle = NULL;
+	size_t bundle_len = 0;
+	FILE *fp;
+
+	if (dt181_build_bundle(app_dir, &bundle, &bundle_len)) {
+		fprintf(stderr, "Failed to build the DT181 firmware bundle.\n");
+		return -1;
+	}
+
+	fprintf(stderr, "Firmware length: %zu %s\n", bundle_len, (bundle_len == 1) ? "byte" : "bytes");
+
+#if defined(_WIN32) || defined(_WIN64)
+	if (fopen_s(&fp, path, "wb") || !fp) {
+#else
+	fp = fopen(path, "wb");
+	if (!fp) {
+#endif
+		fprintf(stderr, "Couldn't open file '%s' to write.\n", path);
+		free(bundle);
+		return -1;
+	}
+
+	if (fwrite(bundle, bundle_len, 1, fp) < 1) {
+		fprintf(stderr, "Failed to write to file '%s'.\n", path);
+		fclose(fp);
+		remove(path);
+		free(bundle);
+		return -1;
+	}
+
+	fclose(fp);
+	free(bundle);
+
+	return 0;
 }
 
 int main(int argc, char *argv[])
@@ -336,6 +381,20 @@ int main(int argc, char *argv[])
 	if (!in) {
 		usage();
 		return 0;
+	}
+
+	if (target == FW_TARGET_DT181) {
+		if (!out)
+			out = "dt181.bin";
+
+		fprintf(stderr, "App directory (in)  : %s\n", in);
+		fprintf(stderr, "Firmware file (out) : %s\n\n", out);
+
+		ret = output_dt181(in, out);
+		if (!ret)
+			fprintf(stderr, "OK.\n");
+
+		return ret ? 1 : 0;
 	}
 
 	if (out && target == FW_TARGET_UNKNOWN)
