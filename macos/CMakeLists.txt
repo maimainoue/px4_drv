@@ -166,6 +166,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/dth11_device.cpp"
     "${HOST_SRC}/devices/dt181_device.cpp"
     "${HOST_SRC}/devices/dt181_card_link.cpp"
+    "${HOST_SRC}/devices/dt181_parity_fix.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
@@ -571,6 +572,15 @@ if(BUILD_TESTING)
         "${HOST_SRC}/core/smart_card.cpp")
     target_include_directories(dt181_card_link_test PRIVATE "${DT181_DIR}")
     add_test(NAME dt181_card_link_test COMMAND dt181_card_link_test)
+
+    # DT181 の raw_fix 用 parity 補正器の合成素材試験。合成素材の暗号化には b25 の multi2 を使う。
+    add_executable(dt181_parity_fix_test
+        "${REPO_ROOT}/tests/dt181_parity_fix_test.cpp"
+        "${HOST_SRC}/devices/dt181_parity_fix.cpp"
+        "${MACOS_SRC}/tools/b25/multi2.c")
+    target_include_directories(dt181_parity_fix_test PRIVATE
+        "${DT181_DIR}" "${MACOS_SRC}/tools/b25")
+    add_test(NAME dt181_parity_fix_test COMMAND dt181_parity_fix_test)
 
     # 全機種共通の ATR / T=1 状態機械の模擬 I/O 回帰試験。
     add_executable(smart_card_state_test
