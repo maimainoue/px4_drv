@@ -38,6 +38,7 @@ struct Device {
 	std::set<std::string> systems;
 	unsigned receiver_count = 0;
 	std::string dth11_stream_mode;
+	std::string dt181_stream_mode;
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -92,6 +93,8 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.pid = std::stoul(value, nullptr, 0);
 		else if (section == def + ".Config" && key == "Dth11StreamMode")
 			d.dth11_stream_mode = value;
+		else if (section == def + ".Config" && key == "Dt181StreamMode")
+			d.dt181_stream_mode = value;
 		else if (section == def + ".Config" && key == "XferPackets")
 			d.xfer_packets = std::stoul(value, nullptr, 0);
 		else if (section == def + ".Config" && key == "NoRawIo")
@@ -475,6 +478,65 @@ int main()
 		}
 	}
 	/*
+	 * PIXELA PIX-DT181-PU0 (06b8:102b): 地上波 1 受信機 (カードの提供は段階 4)。Type=DT181 の定義は
+	 * 両方の INI に 1 つだけ。同梱の定義の Dt181StreamMode は device (段階 3 の範囲) で、
+	 * WinUSB の INF が同じ DeviceInterfaceGUID とハードウェア ID を持つこと。
+	 */
+	{
+		std::ifstream dt181_inf(root + "/winusb/pkg/inf/PIX-DT181.inf", std::ios::binary);
+		const std::string dt181_inf_text((std::istreambuf_iterator<char>(dt181_inf)), std::istreambuf_iterator<char>());
+		if (dt181_inf_text.find("USB\\VID_06B8&PID_102B") == std::string::npos) {
+			std::fprintf(stderr, "PIX-DT181.inf lacks the hardware ID\n");
+			ok = false;
+		}
+		for (const auto &[os_name, devices] : {
+			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+			int count = 0;
+			for (const auto &d : *devices) {
+				if (d.type != "DT181")
+					continue;
+				count++;
+				if (d.vid != 0x06b8 || d.pid != 0x102b) {
+					std::fprintf(stderr, "%s DT181 has %04x:%04x, expected 06b8:102b\n", os_name, d.vid, d.pid);
+					ok = false;
+				}
+				if (d.systems != std::set<std::string>{"ISDB-T"}) {
+					std::fprintf(stderr, "%s DT181 must expose one ISDB-T receiver\n", os_name);
+					ok = false;
+				}
+				if (d.interface_guid.empty()) {
+					std::fprintf(stderr, "%s DT181 lacks DeviceInterfaceGUID\n", os_name);
+					ok = false;
+				}
+				/* 受信のモードは device、raw、raw_fix のいずれか。同梱の定義は device (段階 3 の範囲) */
+				if (d.dt181_stream_mode != "device" && d.dt181_stream_mode != "raw" &&
+				    d.dt181_stream_mode != "raw_fix") {
+					std::fprintf(stderr, "%s DT181 has an invalid Dt181StreamMode '%s'\n", os_name,
+						     d.dt181_stream_mode.c_str());
+					ok = false;
+				}
+				if (d.dt181_stream_mode != "device") {
+					std::fprintf(stderr, "%s DT181 bundled Dt181StreamMode must be device, got '%s'\n", os_name,
+						     d.dt181_stream_mode.c_str());
+					ok = false;
+				}
+				if (std::string(os_name) == "WinUSB" && dt181_inf_text.find(d.interface_guid) == std::string::npos) {
+					std::fprintf(stderr, "PIX-DT181.inf lacks the DeviceInterfaceGUID %s\n", d.interface_guid.c_str());
+					ok = false;
+				}
+			}
+			if (count != 1) {
+				std::fprintf(stderr, "%s INI must define DT181 exactly once (got %d)\n", os_name, count);
+				ok = false;
+			}
+		}
+		if (px4::ParseDeviceType(L"DT181") == px4::DeviceType::UNKNOWN) {
+			std::fprintf(stderr, "device factory does not know Type=DT181\n");
+			ok = false;
+		}
+	}
+	/*
 	 * GV-MVP/HZ2W: 内蔵カードリーダーだけ (受信機の定義なし)。warm (04bb:0526) だけを Type=HZ2W で定義する。
 	 * cold (1738:5211) は ASV5211 を使う機器で共通のため、機種名のない Type=ASV5211 の定義と INF (ASICEN-ASV5211.inf) が受け持つ。
 	 * どちらも WinUSB の INF に同じ DeviceInterfaceGUID と USB ID がある。
@@ -641,6 +703,8 @@ int main()
 		/* DT-H11/U2 と DT-H71/U2 は device モードのリンク暗号 (CEPM) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応。 */
 		{0x0411, 0x01da},
 		{0x0411, 0x01ff},
+		/* PIX-DT181-PU0 はセッション確立の暗号 (RSA と AES-CTR) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応 (DT-H11/U2 と同じ理由)。 */
+		{0x06b8, 0x102b},
 	};
 	const auto linux_ids = LoadLinuxIds(root);
 	if (linux_ids.empty()) {
