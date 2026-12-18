@@ -156,17 +156,18 @@ int Dt181Device::Init()
 
 	/*
 	 * 受信のモード。device は機器内蔵のカードで復号した TS、raw は復号しない全 TS、raw_fix は raw に
-	 * スクランブルフラグを書き戻した TS。raw 系は段階 4 の実装のため、この段階では device へ黙って
-	 * 切り替えず、この機材を使えない状態にする (利用者が raw を受信しているつもりで、復号済みの TS を
-	 * 録画し続けるため)。値が 3 つ以外のときも同じく失敗にする (設計 D4)。
+	 * スクランブルフラグを書き戻した TS (設計 D4、D6)。値が 3 つ以外のときは、device へ黙って
+	 * 切り替えず失敗にする (利用者が raw を受信しているつもりで、復号済みの TS を録画し続けるため)。
+	 * raw_fix がカードを必要とするかは、カードの有無が読めるセッション確立の後に確かめる。
 	 */
 	const std::wstring stream_mode = config.Get(L"Dt181StreamMode", L"device");
-	if (stream_mode == L"raw" || stream_mode == L"raw_fix") {
-		msg_err("DT181: Dt181StreamMode=%ls is not implemented yet (stage 4); only device is available\n",
-			stream_mode.c_str());
-		return -ENOTSUP;
-	}
-	if (stream_mode != L"device") {
+	if (stream_mode == L"device")
+		stream_mode_ = StreamMode::kDevice;
+	else if (stream_mode == L"raw")
+		stream_mode_ = StreamMode::kRaw;
+	else if (stream_mode == L"raw_fix")
+		stream_mode_ = StreamMode::kRawFix;
+	else {
 		msg_err("DT181: invalid Dt181StreamMode (expected device, raw or raw_fix)\n");
 		return -EINVAL;
 	}
@@ -217,6 +218,11 @@ int Dt181Device::Init()
 			return ret;
 		}
 	}
+	/* raw_fix はカードが挿さっている場合だけ動く (設計 D6)。raw はカード無しでも動く */
+	if (stream_mode_ == StreamMode::kRawFix && !card_present_) {
+		msg_err("DT181: Dt181StreamMode=raw_fix requires a B-CAS card, but no card is inserted\n");
+		return -ENODEV;
+	}
 	session_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE, "DT181: B-CAS card %s\n",
 		   card_present_ ? "inserted" : "not inserted");
@@ -254,8 +260,8 @@ int Dt181Device::Init()
 		return -EEXIST;
 	initialized_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-		   "DT181 ready: host_index=%s usb_serial=%ls mode=device\n",
-		   dev_.device_name, usb_serial_number_.c_str());
+		   "DT181 ready: host_index=%s usb_serial=%ls mode=%ls\n",
+		   dev_.device_name, usb_serial_number_.c_str(), stream_mode.c_str());
 	/* セッションは放置すると失効する (下記の CertifyLoop の注記) ため、維持はここから始める */
 	last_certify_ = std::chrono::steady_clock::now();
 	StartCertifyThread();
@@ -542,10 +548,17 @@ void Dt181Device::FailStream()
 		buffer_->NotifyStreamFailure();
 }
 
-/* 復号済み TS の受け口。復号器は 188 バイト単位で呼ぶので、そのまま受信機のバッファへ書く。 */
+/*
+ * 復号済み TS の受け口。復号器は 188 バイト単位で呼ぶ。device と raw はそのまま
+ * 受信機のバッファへ書く。raw_fix は補正器のキューへ積むだけで戻る (補正には ECM の
+ * リレーが伴い、受け口の中で同期転送をすると LIBUSB_ERROR_BUSY になるため、
+ * certify と同じ理由で専用スレッドへ分ける)。
+ */
 int Dt181Device::TsSink(void *context, const u8 *data, std::size_t length)
 {
 	auto &device = *static_cast<Dt181Device *>(context);
+	if (device.stream_mode_ == StreamMode::kRawFix)
+		return device.EnqueueFixerPacket(data, length);
 	if (!device.buffer_)
 		return -ENODEV;
 	std::size_t written = length;
@@ -553,6 +566,99 @@ int Dt181Device::TsSink(void *context, const u8 *data, std::size_t length)
 		return -ENOBUFS;
 	device.buffer_->NotifyWrite();
 	return 0;
+}
+
+int Dt181Device::EnqueueFixerPacket(const u8 *data, std::size_t length)
+{
+	if (!data || length != 188)
+		return -EINVAL;
+	{
+		std::lock_guard<std::mutex> lock(fixer_queue_mutex_);
+		if (fixer_stop_)
+			return -ENODEV;
+		if (fixer_queue_.size() >= kFixerQueueMaxPackets) {
+			/*
+			 * 補正が受信に追いつかない状態で黙って捨てると、欠けた TS が
+			 * 正常な録画に見える。失敗を返して受信全体の失敗にする
+			 * (復号器の失敗と同じ扱い)。
+			 */
+			msg_err("dt181: raw_fix queue overflow (%zu packets)\n",
+				fixer_queue_.size());
+			return -ENOBUFS;
+		}
+		std::array<std::uint8_t, 188> packet;
+		std::memcpy(packet.data(), data, length);
+		fixer_queue_.push_back(packet);
+	}
+	fixer_queue_cond_.notify_one();
+	return 0;
+}
+
+void Dt181Device::StartFixerThread()
+{
+	{
+		std::lock_guard<std::mutex> lock(fixer_queue_mutex_);
+		fixer_queue_.clear();
+		fixer_stop_ = false;
+	}
+	fixer_thread_ = std::thread(&Dt181Device::FixerLoop, this);
+}
+
+void Dt181Device::StopFixerThread()
+{
+	{
+		std::lock_guard<std::mutex> lock(fixer_queue_mutex_);
+		fixer_stop_ = true;
+	}
+	fixer_queue_cond_.notify_all();
+	if (fixer_thread_.joinable())
+		fixer_thread_.join();
+	fixer_.reset();
+}
+
+/*
+ * raw_fix の補正スレッド。キューを 1 パケットずつ補正器へ渡し、補正器の書き出しは
+ * そのまま受信機のバッファへ行く。停止時はキューを空にしてから補正器を閉じ、
+ * 尾の区間も書き出してから統計をログへ出す (recpixy の Close と同じ扱い)。
+ * 補正の失敗は受信の失敗として通知する。
+ */
+void Dt181Device::FixerLoop()
+{
+	for (;;) {
+		std::array<std::uint8_t, 188> packet;
+		{
+			std::unique_lock<std::mutex> lock(fixer_queue_mutex_);
+			fixer_queue_cond_.wait(lock, [this] {
+				return fixer_stop_ || !fixer_queue_.empty();
+			});
+			if (fixer_queue_.empty())
+				break;	/* 停止要求で、残りは無い */
+			packet = fixer_queue_.front();
+			fixer_queue_.pop_front();
+		}
+		const int ret = fixer_->Feed(packet.data(), packet.size());
+		if (ret) {
+			msg_err("dt181: raw_fix fixer failed (%d)\n", ret);
+			FailStream();
+			return;
+		}
+	}
+	const int ret = fixer_->Close();
+	if (ret) {
+		msg_err("dt181: raw_fix fixer close failed (%d)\n", ret);
+		FailStream();
+		return;
+	}
+	const Dt181ParityFixer::Stats stats = fixer_->GetStats();
+	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
+		   "DT181 raw_fix: anchored=%d flips=%llu relabeled=%llu passed=%llu "
+		   "uncertain=%llu relay_ok=%d relay_ng=%d\n",
+		   stats.anchored ? 1 : 0,
+		   static_cast<unsigned long long>(stats.flips),
+		   static_cast<unsigned long long>(stats.relabeled),
+		   static_cast<unsigned long long>(stats.passed),
+		   static_cast<unsigned long long>(stats.uncertain),
+		   stats.relay_ok, stats.relay_ng);
 }
 
 /*
@@ -628,16 +734,72 @@ int Dt181Device::StartStream()
 	 * 始まり、復号器が鍵テーブルの途中へ合流して失敗する。開始前に FIFO を空にし、
 	 * 受信の URB を先に投げてから開始コマンドを送る (pix-userland / recpixy の順序)。
 	 * 復号器の初期化は開始コマンドの直後で、最初の塊が届く前に終わる。
+	 * ECM 探索モードは FIFO を空にした直後に毎回明示的に設定する。受信の再開で
+	 * 前のモードが残ると、device の受信へ raw の TS が混ざるため、開始のたびに
+	 * モードと一致させる (device は 0、raw 系は 1)。
 	 */
 	{
 		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		const int ret = dt181_fifo_clear(&core_);
+		int ret = dt181_fifo_clear(&core_);
 		if (ret)
 			return ret;
+		const u8 ecm_mode = stream_mode_ == StreamMode::kDevice ? 0 : 1;
+		ret = dt181_ecm_search_mode(&core_, ecm_mode);
+		if (ret) {
+			msg_err("DT181: ECM search mode %u failed: %d\n", ecm_mode, ret);
+			return ret;
+		}
+	}
+	if (stream_mode_ == StreamMode::kRawFix) {
+		/*
+		 * 補正に必要な初期設定条件 (INT) は選局に依らないため、受信の開始前に
+		 * カードから引いて補正器を用意する (recpixy は選局前に引く。ここでは
+		 * 選局と受信開始の間が、ホスト側で対応する位置)。
+		 * リレーは RelayCardApdu 経由で control_mutex_ を取るため、この呼び出しは
+		 * control_mutex_ を保持していない状態で行う。
+		 */
+		static constexpr std::uint8_t kIntApdu[] = { 0x90, 0x30, 0x00, 0x00, 0x00 };
+		std::uint8_t response[DT181_CMD_PACKET_MAX];
+		std::size_t response_len = 0;
+		int ret = RelayCardApdu(kIntApdu, sizeof(kIntApdu), response,
+					sizeof(response), response_len);
+		if (ret) {
+			msg_err("DT181: INT relay for raw_fix failed: %d\n", ret);
+			return ret;
+		}
+		Dt181CardInit card_init;
+		ret = Dt181ParseCardInit(response, response_len, card_init);
+		if (ret) {
+			msg_err("DT181: INT response for raw_fix is invalid: %d\n", ret);
+			return ret;
+		}
+		try {
+			fixer_.reset(new Dt181ParityFixer(card_init,
+				[this](const std::uint8_t *apdu, std::size_t apdu_len,
+				       std::uint8_t *resp, std::size_t capacity,
+				       std::size_t &resp_len) {
+					return RelayCardApdu(apdu, apdu_len, resp,
+							     capacity, resp_len);
+				},
+				[this](const std::uint8_t *data, std::size_t length) {
+					if (!buffer_)
+						return -ENODEV;
+					std::size_t written = length;
+					if (!buffer_->Write(data, written))
+						return -ENOBUFS;
+					buffer_->NotifyWrite();
+					return 0;
+				}));
+		} catch (const std::bad_alloc &) {
+			return -ENOMEM;
+		}
+		StartFixerThread();
 	}
 	int ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
-	if (ret)
+	if (ret) {
+		StopFixerThread();
 		return ret;
+	}
 	u8 context[32] = {};
 	{
 		std::lock_guard<std::mutex> control_lock(control_mutex_);
@@ -645,13 +807,17 @@ int Dt181Device::StartStream()
 	}
 	if (ret) {
 		itedtv_bus_stop_streaming(&stream_bus_);
+		StopFixerThread();
 		return ret;
 	}
 	ret = dt181_ts_init(&decoder_, context, sizeof(context), &Dt181Device::TsSink, this);
 	if (ret) {
 		itedtv_bus_stop_streaming(&stream_bus_);
-		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		dt181_stop(&core_);
+		{
+			std::lock_guard<std::mutex> control_lock(control_mutex_);
+			dt181_stop(&core_);
+		}
+		StopFixerThread();
 		return ret;
 	}
 	streaming_ = true;
@@ -670,6 +836,12 @@ int Dt181Device::StopStream()
 		if (!ret)
 			ret = stop_ret;
 	}
+	/*
+	 * 補正スレッドの回収は control_mutex_ を解いてから行う。補正器の ECM リレーは
+	 * control_mutex_ を取るため、保持したまま join すると止まらなくなる。
+	 * 読み出しが止まった後なので、キューへ新たに入ることはない。
+	 */
+	StopFixerThread();
 	return ret;
 }
 

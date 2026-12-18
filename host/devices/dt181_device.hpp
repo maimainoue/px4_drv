@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,6 +16,7 @@
 #include "itedtv_bus.h"
 #include "dt181_card_link.hpp"
 #include "dt181_core.h"
+#include "dt181_parity_fix.hpp"
 #include "dt181_ts.h"
 
 namespace px4 {
@@ -25,12 +27,14 @@ namespace px4 {
  * 共通層 (driver/common/dt181) が持ち、このクラスは USB のバルク転送と受信機の契約だけを担う。
  * ファームウェアは利用者が fwtool で公式アプリから抽出した dt181.bin (P181A1 形式) を
  * 実行ファイルと同じディレクトリへ置く (リポジトリには含まれない)。
- * 段階 3 の範囲は通常受信 (Dt181StreamMode=device) だけ。raw と raw_fix は INI の値としては
- * 受け付けるが未実装として Init() が失敗する。段階 4a で内蔵カードの提供 (CardServer) を
- * 実装し、HasCardReader() は真。カード経路は APDU リレー (op 0x14) しかないため、T=1 の
- * 終端エミュレーション (Dt181CardLink) を介して SmartCard へ接続する。raw と raw_fix は
- * 段階 4b のため、モードの扱いは変えない。設計と検証の範囲は
- * docs/20261218_dt181_design.md を参照。
+ * 受信のモードは INI の Dt181StreamMode で選ぶ (設計 D4)。device は機器内蔵のカードで
+ * 復号した TS、raw は復号しない全 TS (op 0x20 の ECM 探索モード 1)、raw_fix は raw に
+ * スクランブルフラグを書き戻した TS (Dt181ParityFixer、設計 D6)。raw 系では受信の開始ごとに
+ * ECM 探索モードを明示的に設定するため、再開した受信へ前のモードが残ることはない。
+ * raw_fix はカードが挿さっている場合だけ Init() が成功する。
+ * 段階 4a で内蔵カードの提供 (CardServer) を実装し、HasCardReader() は真。カード経路は
+ * APDU リレー (op 0x14) しかないため、T=1 の終端エミュレーション (Dt181CardLink) を介して
+ * SmartCard へ接続する。設計と検証の範囲は docs/20261218_dt181_design.md を参照。
  */
 class Dt181Device final : public DeviceBase {
 public:
@@ -77,6 +81,16 @@ private:
 	/* 受信を止める: 読み出しを止めてから dt181_stop を送る。mutex_ を保持して呼ぶ。 */
 	int StopStream();
 	void FailStream();
+	/*
+	 * raw_fix 用の受け口と補正スレッド。TsSink (復号器のコールバック) はパケットを
+	 * キューへ積むだけで戻り、補正 (ECM リレーを含む) は FixerLoop のスレッドが行う。
+	 * リレーの同期転送を TS の受け口から行うと libusb の転送コールバックの中での
+	 * 同期転送になり LIBUSB_ERROR_BUSY になる (certify と同じ制約、実機確認済み)。
+	 */
+	int EnqueueFixerPacket(const u8 *data, std::size_t length);
+	void StartFixerThread();
+	void StopFixerThread();
+	void FixerLoop();
 	/* セッション維持 (certify) のスレッドの開始と停止。停止はスレッドの終了まで待つ。 */
 	void StartCertifyThread();
 	void StopCertifyThread();
@@ -107,6 +121,23 @@ private:
 	 * 取得順は card_link_ の mutex_ の後に control_mutex_ で、逆順は作らない。
 	 */
 	Dt181CardLink card_link_;
+	/* Init() で解釈した受信のモード (Dt181StreamMode)。受信の開始ごとの分岐はこの値で決まる */
+	enum class StreamMode { kDevice, kRaw, kRawFix };
+	StreamMode stream_mode_ = StreamMode::kDevice;
+	/*
+	 * raw_fix の補正器と、その入力キュー。補正器自体は FixerLoop のスレッドだけが触る。
+	 * キューは fixer_queue_mutex_ で守り、上限を超えたら TsSink が失敗を返して
+	 * 受信の失敗として通知する (黙って捨てると、欠けた TS が正常な録画に見えるため)。
+	 * 上限は TS の速度 (約 11k パケット/秒) と ECM リレーの往復 (実測約 85 ms) から、
+	 * リレーが数回続けて重なっても溢れない約 3 秒分にした。
+	 */
+	static constexpr std::size_t kFixerQueueMaxPackets = 32768;
+	std::unique_ptr<Dt181ParityFixer> fixer_;
+	std::thread fixer_thread_;
+	std::mutex fixer_queue_mutex_;
+	std::condition_variable fixer_queue_cond_;
+	std::deque<std::array<std::uint8_t, 188>> fixer_queue_;
+	bool fixer_stop_ = false;	/* fixer_queue_mutex_ の下で守る */
 	/* certify のスレッドが間隔を測る。Init() でセッション確立時に戻す。 */
 	std::chrono::steady_clock::time_point last_certify_{};
 	std::thread certify_thread_;
