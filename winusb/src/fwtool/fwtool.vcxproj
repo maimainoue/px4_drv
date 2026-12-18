@@ -230,11 +230,17 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\..\fwtool\crc32.c" />
+    <ClCompile Include="..\..\..\fwtool\dt181fw.c" />
     <ClCompile Include="..\..\..\fwtool\fwtool.c" />
+    <ClCompile Include="..\..\..\fwtool\md5.c" />
+    <ClCompile Include="..\..\..\fwtool\sha256.c" />
     <ClCompile Include="..\..\..\fwtool\tsv.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\fwtool\crc32.h" />
+    <ClInclude Include="..\..\..\fwtool\dt181fw.h" />
+    <ClInclude Include="..\..\..\fwtool\md5.h" />
+    <ClInclude Include="..\..\..\fwtool\sha256.h" />
     <ClInclude Include="..\..\..\fwtool\tsv.h" />
   </ItemGroup>
   <ItemGroup>
