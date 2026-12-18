@@ -172,6 +172,9 @@
     <ClCompile Include="..\..\..\driver\common\dth11\dth11_appkeys.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\dth11\dth11_cepm.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\dth11\dth11_psi.c"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="..\..\..\driver\common\dt181\dt181_core.c"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="..\..\..\driver\common\dt181\dt181_crypto.c"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="..\..\..\driver\common\dt181\dt181_ts.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_auth.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_rx.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\ut100b\ut100b_core.c"><Filter>ソース ファイル</Filter></ClCompile>
@@ -181,6 +184,7 @@
     <ClCompile Include="..\..\..\host\devices\asv5211_loader_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\host\devices\hz2w_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\host\devices\dth11_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="..\..\..\host\devices\dt181_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\host\devices\ut100b_device.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\bridge\cx23102.c"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="..\..\..\driver\common\tuner\r828d.c"><Filter>ソース ファイル</Filter></ClCompile>
@@ -358,7 +362,11 @@
     <ClInclude Include="..\..\..\driver\common\dth11\dth11_appkeys.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\dth11\dth11_cepm.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\dth11\dth11_psi.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="..\..\..\driver\common\dt181\dt181_core.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="..\..\..\driver\common\dt181\dt181_crypto.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="..\..\..\driver\common\dt181\dt181_ts.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\host\devices\dth11_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="..\..\..\host\devices\dt181_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\ut100b\ut100b_core.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\driver\common\asie5606\asie5606_stream.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="..\..\..\host\devices\ut100b_device.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
