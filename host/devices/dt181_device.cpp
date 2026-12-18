@@ -67,7 +67,12 @@ Dt181Device::Dt181Device(const std::wstring &path,
 			 const DeviceDefinition &definition,
 			 std::uintptr_t index,
 			 ReceiverManager &receiver_manager)
-	: DeviceBase(path, definition, index, receiver_manager)
+	: DeviceBase(path, definition, index, receiver_manager),
+	  card_link_([this](const std::uint8_t *apdu, std::size_t apdu_len,
+			    std::uint8_t *response, std::size_t response_capacity,
+			    std::size_t &response_len) {
+		  return RelayCardApdu(apdu, apdu_len, response, response_capacity, response_len);
+	  })
 {
 	if (definition.receivers.size() != 1 || definition.receivers[0].index != 0 ||
 	    definition.receivers[0].systems != SystemType::ISDB_T)
@@ -263,6 +268,8 @@ void Dt181Device::Term()
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
 		StopStream();
+		/* カードのエミュレーション状態 (連番、組み立て中 APDU、応答保持) も一括して破棄する */
+		card_link_.ResetEmulation();
 		if (buffer_started_ && buffer_)
 			buffer_->Stop();
 		buffer_started_ = false;
@@ -305,6 +312,7 @@ void Dt181Device::SetAvailability(bool available)
 		if (!available) {
 			/* 切断時は受信を止め、電源を落として、セッションの状態を一括して破棄する (再接続後に古い鍵を使わない) */
 			StopStream();
+			card_link_.ResetEmulation();
 			if (powered_) {
 				std::lock_guard<std::mutex> control_lock(control_mutex_);
 				dt181_shutdown(&core_);
@@ -326,6 +334,89 @@ ReceiverBase *Dt181Device::GetReceiver(int id) const
 	if (id != 0)
 		throw std::out_of_range("receiver id out of range");
 	return receiver_.get();
+}
+
+/*
+ * カードのリレー実体。セッションはデバイスが所有し、利用者が個別に張ることはない。
+ * 共通層の呼び出しはすべて control_mutex_ の下で行う (取得順は card_link_ の
+ * mutex_ の後に control_mutex_)。受信中のリレーは実機で TS への影響が無いことを
+ * 確認済みで、制御側の経路だけで完結させる。
+ */
+int Dt181Device::RelayCardApdu(const std::uint8_t *apdu, std::size_t apdu_len,
+			       std::uint8_t *response, std::size_t response_capacity,
+			       std::size_t &response_len)
+{
+	std::lock_guard<std::mutex> control_lock(control_mutex_);
+	if (!available_ || !session_)
+		return -ENODEV;
+	std::size_t out_len = 0;
+	const int ret = dt181_bcas_relay(&core_, apdu, apdu_len, response,
+					 response_capacity, &out_len);
+	if (ret)
+		return ret;
+	response_len = out_len;
+	return 0;
+}
+
+int Dt181Device::OpenCard()
+{
+	/* セッションが確立しているときだけカードを開ける。セッション自体は閉じない */
+	if (!available_ || !session_)
+		return -ENODEV;
+	return card_link_.OpenCard();
+}
+
+void Dt181Device::CloseCard()
+{
+	/* セッションはデバイスの所有のため、ここではエミュレーションの状態だけを閉じる */
+	card_link_.CloseCard();
+}
+
+int Dt181Device::DetectCard(bool &detected)
+{
+	if (!available_ || !session_)
+		return -ENODEV;
+	bool present = false;
+	u8 status[9] = {};
+	{
+		std::lock_guard<std::mutex> control_lock(control_mutex_);
+		if (dt181_status(&core_, status, &present)) {
+			/* 状態取得に失敗したときは Init() で得た挿入状態を返す */
+			detected = card_present_;
+			return 0;
+		}
+	}
+	card_present_ = present;
+	detected = present;
+	return 0;
+}
+
+int Dt181Device::ResetCard()
+{
+	if (!available_ || !session_)
+		return -ENODEV;
+	return card_link_.ResetCard();
+}
+
+int Dt181Device::SetCardBaudrate(std::uint32_t)
+{
+	/* 物理リンクの速度は FPGA が管理し、ホストから設定する手段は無いため、切り替えは不要で成功にする */
+	return 0;
+}
+
+int Dt181Device::IsCardDataReady(bool &ready)
+{
+	return card_link_.IsCardDataReady(ready);
+}
+
+int Dt181Device::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
+{
+	return card_link_.ReadCardData(buf, len);
+}
+
+int Dt181Device::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
+{
+	return card_link_.WriteCardData(buf, len);
 }
 
 int Dt181Device::BulkOutCallback(void *context, u8 endpoint, const void *buffer,

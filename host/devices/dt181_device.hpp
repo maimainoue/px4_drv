@@ -13,6 +13,7 @@
 
 #include "device_base.hpp"
 #include "itedtv_bus.h"
+#include "dt181_card_link.hpp"
 #include "dt181_core.h"
 #include "dt181_ts.h"
 
@@ -25,8 +26,11 @@ namespace px4 {
  * ファームウェアは利用者が fwtool で公式アプリから抽出した dt181.bin (P181A1 形式) を
  * 実行ファイルと同じディレクトリへ置く (リポジトリには含まれない)。
  * 段階 3 の範囲は通常受信 (Dt181StreamMode=device) だけ。raw と raw_fix は INI の値としては
- * 受け付けるが未実装として Init() が失敗し、内蔵カードの提供 (CardServer) も段階 4 のため
- * HasCardReader() は偽。設計と検証の範囲は docs/20261218_dt181_design.md を参照。
+ * 受け付けるが未実装として Init() が失敗する。段階 4a で内蔵カードの提供 (CardServer) を
+ * 実装し、HasCardReader() は真。カード経路は APDU リレー (op 0x14) しかないため、T=1 の
+ * 終端エミュレーション (Dt181CardLink) を介して SmartCard へ接続する。raw と raw_fix は
+ * 段階 4b のため、モードの扱いは変えない。設計と検証の範囲は
+ * docs/20261218_dt181_design.md を参照。
  */
 class Dt181Device final : public DeviceBase {
 public:
@@ -38,7 +42,15 @@ public:
 	void Term() override;
 	void SetAvailability(bool available) override;
 	ReceiverBase *GetReceiver(int id) const override;
-	bool HasCardReader() const noexcept override { return false; }
+	bool HasCardReader() const noexcept override { return true; }
+	int OpenCard() override;
+	void CloseCard() override;
+	int DetectCard(bool &detected) override;
+	int ResetCard() override;
+	int SetCardBaudrate(std::uint32_t baudrate) override;
+	int IsCardDataReady(bool &ready) override;
+	int ReadCardData(std::uint8_t *buf, std::uint8_t &len) override;
+	int WriteCardData(const std::uint8_t *buf, std::uint8_t len) override;
 
 private:
 	class Receiver;
@@ -56,6 +68,10 @@ private:
 
 	int Bulk(bool in, u8 endpoint, void *buffer, std::size_t length, unsigned int timeout_ms);
 	int LoadFirmware();
+	/* カードのリレー実体。Dt181CardLink から呼ばれ、control_mutex_ の下で dt181_bcas_relay() を呼ぶ。 */
+	int RelayCardApdu(const std::uint8_t *apdu, std::size_t apdu_len,
+			  std::uint8_t *response, std::size_t response_capacity,
+			  std::size_t &response_len);
 	/* 受信を始める: dt181_start で context を得て復号器を作り、EP 0x82 の読み出しを始める。mutex_ を保持して呼ぶ。 */
 	int StartStream();
 	/* 受信を止める: certify のスレッドを止め、読み出しを止めてから dt181_stop を送る。mutex_ を保持して呼ぶ。 */
@@ -82,6 +98,12 @@ private:
 	std::array<u8, 16> bootstrap_ = {};
 	std::array<u8, 64> validation_ = {};
 	bool card_present_ = false;
+	/*
+	 * カード提供の T=1 終端エミュレーション。状態はこのクラス自身の mutex_ で守られ、
+	 * リレーの呼び出しは RelayCardApdu() 経由で control_mutex_ を取る。
+	 * 取得順は card_link_ の mutex_ の後に control_mutex_ で、逆順は作らない。
+	 */
+	Dt181CardLink card_link_;
 	/* certify のスレッドが間隔を測る。StartStream() で受信開始時に戻す。 */
 	std::chrono::steady_clock::time_point last_certify_{};
 	std::thread certify_thread_;

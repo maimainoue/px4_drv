@@ -323,6 +323,7 @@
     <ClCompile Include="..\..\..\host\devices\hz2w_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\dth11_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\dt181_device.cpp" />
+    <ClCompile Include="..\..\..\host\devices\dt181_card_link.cpp" />
     <ClCompile Include="..\..\..\host\devices\ut100b_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\t2hybrid_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\tbs5530_device.cpp" />
@@ -411,6 +412,7 @@
     <ClInclude Include="..\..\..\driver\common\dt181\dt181_ts.h" />
     <ClInclude Include="..\..\..\host\devices\dth11_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\dt181_device.hpp" />
+    <ClInclude Include="..\..\..\host\devices\dt181_card_link.hpp" />
     <ClInclude Include="..\..\..\driver\common\ut100b\ut100b_core.h" />
     <ClInclude Include="..\..\..\driver\common\asie5606\asie5606_stream.h" />
     <ClInclude Include="..\..\..\host\devices\ut100b_device.hpp" />
