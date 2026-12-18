@@ -37,6 +37,13 @@ typedef int32_t s32;
 typedef int64_t s64;
 #endif
 
+/* ENOKEY は Linux 固有の errno で、MSVC の <errno.h> には無い。鍵表に無い鍵 ID を
+ * 指すマーカーを受けたときの戻り値 (dt181_ts.c) に使うため、無い環境では
+ * Linux と同じ値で補う。 */
+#ifndef ENOKEY
+#define ENOKEY 126
+#endif
+
 #define DT181_USB_VENDOR 0x06b8
 #define DT181_USB_PRODUCT 0x102b
 
