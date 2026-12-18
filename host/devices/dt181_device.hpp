@@ -74,10 +74,13 @@ private:
 			  std::size_t &response_len);
 	/* 受信を始める: dt181_start で context を得て復号器を作り、EP 0x82 の読み出しを始める。mutex_ を保持して呼ぶ。 */
 	int StartStream();
-	/* 受信を止める: certify のスレッドを止め、読み出しを止めてから dt181_stop を送る。mutex_ を保持して呼ぶ。 */
+	/* 受信を止める: 読み出しを止めてから dt181_stop を送る。mutex_ を保持して呼ぶ。 */
 	int StopStream();
 	void FailStream();
-	/* セッション維持 (certify) のスレッド本体。受信の間だけ動く。 */
+	/* セッション維持 (certify) のスレッドの開始と停止。停止はスレッドの終了まで待つ。 */
+	void StartCertifyThread();
+	void StopCertifyThread();
+	/* セッション維持 (certify) のスレッド本体。セッションが生きている間ずっと動く。 */
 	void CertifyLoop();
 
 	mutable std::recursive_mutex mutex_;
@@ -104,7 +107,7 @@ private:
 	 * 取得順は card_link_ の mutex_ の後に control_mutex_ で、逆順は作らない。
 	 */
 	Dt181CardLink card_link_;
-	/* certify のスレッドが間隔を測る。StartStream() で受信開始時に戻す。 */
+	/* certify のスレッドが間隔を測る。Init() でセッション確立時に戻す。 */
 	std::chrono::steady_clock::time_point last_certify_{};
 	std::thread certify_thread_;
 	std::atomic_bool certify_stop_{false};
@@ -117,7 +120,8 @@ private:
 	bool powered_ = false;	/* dt181_power が完了した (FPGA 投入済み) */
 	bool session_ = false;	/* セッション確立とチューナー初期化が完了した */
 	bool bus_initialized_ = false;
-	bool streaming_ = false;
+	/* certify のスレッドからも読むため atomic にする */
+	std::atomic_bool streaming_{false};
 	bool receiver_open_ = false;
 	/* クライアントが Open した受信機を、まだ Close していない。機材の抜去の後も、Close が戻るまで受信機を破棄しない。 */
 	bool client_open_ = false;

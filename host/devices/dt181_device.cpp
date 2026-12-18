@@ -256,7 +256,23 @@ int Dt181Device::Init()
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
 		   "DT181 ready: host_index=%s usb_serial=%ls mode=device\n",
 		   dev_.device_name, usb_serial_number_.c_str());
+	/* セッションは放置すると失効する (下記の CertifyLoop の注記) ため、維持はここから始める */
+	last_certify_ = std::chrono::steady_clock::now();
+	StartCertifyThread();
 	return 0;
+}
+
+void Dt181Device::StartCertifyThread()
+{
+	certify_stop_ = false;
+	certify_thread_ = std::thread(&Dt181Device::CertifyLoop, this);
+}
+
+void Dt181Device::StopCertifyThread()
+{
+	certify_stop_ = true;
+	if (certify_thread_.joinable())
+		certify_thread_.join();
 }
 
 void Dt181Device::Term()
@@ -267,6 +283,7 @@ void Dt181Device::Term()
 	std::unique_ptr<Receiver> receiver;
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		StopCertifyThread();
 		StopStream();
 		/* カードのエミュレーション状態 (連番、組み立て中 APDU、応答保持) も一括して破棄する */
 		card_link_.ResetEmulation();
@@ -311,6 +328,7 @@ void Dt181Device::SetAvailability(bool available)
 		available_ = available;
 		if (!available) {
 			/* 切断時は受信を止め、電源を落として、セッションの状態を一括して破棄する (再接続後に古い鍵を使わない) */
+			StopCertifyThread();
 			StopStream();
 			card_link_.ResetEmulation();
 			if (powered_) {
@@ -564,11 +582,15 @@ int Dt181Device::StreamHandler(void *context, void *data, u32 size)
 }
 
 /*
- * セッション維持 (certify) のスレッド。受信中は約 1 秒ごとに certify を送る (公式の作法で、
- * recpixy の録画ループと同じ間隔)。受信の処理の中から送ると libusb の転送コールバックの中での
- * 同期転送になり、実機で LIBUSB_ERROR_BUSY になることを確認したため、専用のスレッドから送る。
+ * セッション維持 (certify) のスレッド。セッションが生きている間は、受信の有無によらず
+ * 約 1 秒ごとに certify を送る (公式の作法で、recpixy の録画ループと同じ間隔)。
+ * 実機確認では、無通信のまま放置するとセッションが失効する (50 秒ではカードリレーが通り、
+ * 100 秒ではリレーも録画開始も失敗した) ため、維持は受信中だけに限らない。
+ * 受信の処理の中から送ると libusb の転送コールバックの中での同期転送になり、実機で
+ * LIBUSB_ERROR_BUSY になることを確認したため、専用のスレッドから送る。
  * 共通層の呼び出しは control_mutex_ の下で行い、このスレッドは mutex_ を取らない (取得順は
- * mutex_ の後に control_mutex_)。失敗は受信の失敗として通知する。
+ * mutex_ の後に control_mutex_)。失敗したらセッションは失われたものとしてスレッドを終え、
+ * 受信中なら受信の失敗としても通知する。以後の操作は各自の呼び出しで明示的に失敗する。
  */
 void Dt181Device::CertifyLoop()
 {
@@ -587,7 +609,8 @@ void Dt181Device::CertifyLoop()
 		}
 		if (ret) {
 			msg_err("dt181: certify failed (%d)\n", ret);
-			FailStream();
+			if (streaming_)
+				FailStream();
 			return;
 		}
 	}
@@ -631,20 +654,13 @@ int Dt181Device::StartStream()
 		dt181_stop(&core_);
 		return ret;
 	}
-	last_certify_ = std::chrono::steady_clock::now();
 	streaming_ = true;
-	certify_stop_ = false;
-	certify_thread_ = std::thread(&Dt181Device::CertifyLoop, this);
 	return 0;
 }
 
 int Dt181Device::StopStream()
 {
 	int ret = 0;
-	/* certify のスレッドを先に止める (実行中の certify が終わるまで待つ) */
-	certify_stop_ = true;
-	if (certify_thread_.joinable())
-		certify_thread_.join();
 	if (bus_initialized_ && streaming_)
 		ret = itedtv_bus_stop_streaming(&stream_bus_);
 	streaming_ = false;
