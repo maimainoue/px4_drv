@@ -1,0 +1,37 @@
+; PIXELA PIX-DT181-PU0 (06B8:102B)
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=12/18/2026,26.12.18.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=DT181_WinUSB,ntx86,ntamd64,ntarm64
+
+[DT181_WinUSB.ntx86]
+%DT181.DeviceDesc%=DT181.DeviceInstall,USB\VID_06B8&PID_102B
+[DT181_WinUSB.ntamd64]
+%DT181.DeviceDesc%=DT181.DeviceInstall,USB\VID_06B8&PID_102B
+[DT181_WinUSB.ntarm64]
+%DT181.DeviceDesc%=DT181.DeviceInstall,USB\VID_06B8&PID_102B
+
+[DT181.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=DT181.DeviceSetup.AddProperty
+[DT181.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[DT181.DeviceInstall.HW]
+AddReg=DT181.DeviceSetup.AddReg
+[DT181.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{C22B6E38-7DCB-4E32-A64E-03CD9E6B3854}"
+
+[DT181.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+DT181.DeviceDesc="PIXELA PIX-DT181-PU0 ISDB-T Receiver (WinUSB)"

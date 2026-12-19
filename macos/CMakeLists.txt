@@ -91,6 +91,7 @@ include_directories(
     "${DRIVER_DIR}/common/asv5211"
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/dth11"
+    "${DRIVER_DIR}/common/dt181"
     "${DRIVER_DIR}/common/tbs5530"
     "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
@@ -163,6 +164,9 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
     "${HOST_SRC}/devices/dth11_device.cpp"
+    "${HOST_SRC}/devices/dt181_device.cpp"
+    "${HOST_SRC}/devices/dt181_card_link.cpp"
+    "${HOST_SRC}/devices/dt181_parity_fix.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
@@ -211,6 +215,9 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dth11/dth11_appkeys.c"
     "${DRIVER_DIR}/common/dth11/dth11_cepm.c"
     "${DRIVER_DIR}/common/dth11/dth11_psi.c"
+    "${DRIVER_DIR}/common/dt181/dt181_core.c"
+    "${DRIVER_DIR}/common/dt181/dt181_crypto.c"
+    "${DRIVER_DIR}/common/dt181/dt181_ts.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
     "${DRIVER_DIR}/common/bridge/cx23102.c"
     "${DRIVER_DIR}/common/tuner/r828d.c"
@@ -443,6 +450,15 @@ if(BUILD_TESTING)
     target_include_directories(hz2w_rx_test PRIVATE "${REPO_ROOT}/tests" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME hz2w_rx_test COMMAND hz2w_rx_test)
 
+    # PIX-DT181 の fwtool 側バンドル組み立て (合成フィクスチャ) の自動試験。
+    add_executable(dt181_fw_test
+        "${REPO_ROOT}/tests/dt181_fw_test.c"
+        "${REPO_ROOT}/fwtool/dt181fw.c"
+        "${REPO_ROOT}/fwtool/sha256.c"
+        "${REPO_ROOT}/fwtool/md5.c")
+    target_include_directories(dt181_fw_test PRIVATE "${REPO_ROOT}/fwtool")
+    add_test(NAME dt181_fw_test COMMAND dt181_fw_test)
+
     # Astrometa T2hybrid (CX23102) のブリッジ共通層 (模擬機材) の自動試験。
     add_executable(cx23102_test
         "${REPO_ROOT}/tests/cx23102_test.c"
@@ -531,6 +547,40 @@ if(BUILD_TESTING)
         "${DTH11_DIR}/dth11_psi.c")
     target_include_directories(dth11_psi_test PRIVATE "${DTH11_DIR}")
     add_test(NAME dth11_psi_test COMMAND dth11_psi_test)
+
+    # PIX-DT181-PU0 の共通層 (模擬機材) と暗号部品の自動試験。AES は dth11_crypto を再利用する。
+    set(DT181_DIR "${DRIVER_DIR}/common/dt181")
+    add_executable(dt181_core_test
+        "${REPO_ROOT}/tests/dt181_core_test.c"
+        "${DT181_DIR}/dt181_core.c"
+        "${DT181_DIR}/dt181_crypto.c"
+        "${DT181_DIR}/dt181_ts.c"
+        "${DTH11_DIR}/dth11_crypto.c")
+    target_include_directories(dt181_core_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
+    add_test(NAME dt181_core_test COMMAND dt181_core_test)
+    add_executable(dt181_crypto_test
+        "${REPO_ROOT}/tests/dt181_crypto_test.c"
+        "${DT181_DIR}/dt181_crypto.c"
+        "${DTH11_DIR}/dth11_crypto.c")
+    target_include_directories(dt181_crypto_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
+    add_test(NAME dt181_crypto_test COMMAND dt181_crypto_test)
+
+    # DT181 のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
+    add_executable(dt181_card_link_test
+        "${REPO_ROOT}/tests/dt181_card_link_test.cpp"
+        "${HOST_SRC}/devices/dt181_card_link.cpp"
+        "${HOST_SRC}/core/smart_card.cpp")
+    target_include_directories(dt181_card_link_test PRIVATE "${DT181_DIR}")
+    add_test(NAME dt181_card_link_test COMMAND dt181_card_link_test)
+
+    # DT181 の raw_fix 用 parity 補正器の合成素材試験。合成素材の暗号化には b25 の multi2 を使う。
+    add_executable(dt181_parity_fix_test
+        "${REPO_ROOT}/tests/dt181_parity_fix_test.cpp"
+        "${HOST_SRC}/devices/dt181_parity_fix.cpp"
+        "${MACOS_SRC}/tools/b25/multi2.c")
+    target_include_directories(dt181_parity_fix_test PRIVATE
+        "${DT181_DIR}" "${MACOS_SRC}/tools/b25")
+    add_test(NAME dt181_parity_fix_test COMMAND dt181_parity_fix_test)
 
     # 全機種共通の ATR / T=1 状態機械の模擬 I/O 回帰試験。
     add_executable(smart_card_state_test

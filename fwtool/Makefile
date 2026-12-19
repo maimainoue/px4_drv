@@ -2,7 +2,7 @@ CC := gcc
 CFLAGS := -O2 -Wall
 
 TARGET := fwtool
-OBJS := fwtool.o tsv.o crc32.o
+OBJS := fwtool.o tsv.o crc32.o dt181fw.o sha256.o md5.o
 ASV5211FW := asv5211fw
 
 all: $(TARGET) $(ASV5211FW)
