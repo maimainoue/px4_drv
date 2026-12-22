@@ -398,6 +398,13 @@ int dt181_certify(struct dt181_dev *dev)
 	return 0;
 }
 
+bool dt181_certify_may_retry(int rc, u64 since_ok_ms)
+{
+	if (rc != -ETIMEDOUT && rc != -EIO && rc != -EPROTO)
+		return false;
+	return since_ok_ms < DT181_CERTIFY_GRACE_MS;
+}
+
 int dt181_session(struct dt181_dev *dev, const u8 *bootstrap, const u8 *validation)
 {
 	u8 p[228];

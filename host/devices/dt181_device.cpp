@@ -707,11 +707,17 @@ int Dt181Device::StreamHandler(void *context, void *data, u32 size)
  * 受信の処理の中から送ると libusb の転送コールバックの中での同期転送になり、実機で
  * LIBUSB_ERROR_BUSY になることを確認したため、専用のスレッドから送る。
  * 共通層の呼び出しは control_mutex_ の下で行い、このスレッドは mutex_ を取らない (取得順は
- * mutex_ の後に control_mutex_)。失敗したらセッションは失われたものとしてスレッドを終え、
- * 受信中なら受信の失敗としても通知する。以後の操作は各自の呼び出しで明示的に失敗する。
+ * mutex_ の後に control_mutex_)。
+ * 1 回の失敗でセッションを失ったとは限らない (転送の一時的な失敗や、遅れて届いた古い応答)。
+ * 再実行して安全な失敗は、最後の成功から DT181_CERTIFY_GRACE_MS の間だけ次の周期で
+ * 再試行し、その間も受信は止めない。猶予を過ぎるか、再試行しても回復しない失敗 (切断など)
+ * では、セッションは失われたものとしてスレッドを終え、受信中なら受信の失敗としても通知する。
+ * 以後の操作は各自の呼び出しで明示的に失敗する。
  */
 void Dt181Device::CertifyLoop()
 {
+	auto last_ok = std::chrono::steady_clock::now();
+	bool retrying = false;
 	while (!certify_stop_) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		if (certify_stop_)
@@ -725,12 +731,25 @@ void Dt181Device::CertifyLoop()
 			std::lock_guard<std::mutex> control_lock(control_mutex_);
 			ret = dt181_certify(&core_);
 		}
-		if (ret) {
-			msg_err("dt181: certify failed (%d)\n", ret);
-			if (streaming_)
-				FailStream();
-			return;
+		if (!ret) {
+			if (retrying)
+				msg_info("dt181: certify recovered\n");
+			retrying = false;
+			last_ok = now;
+			continue;
 		}
+		const auto since_ok = std::chrono::duration_cast<std::chrono::milliseconds>(
+			now - last_ok).count();
+		if (dt181_certify_may_retry(ret, static_cast<u64>(since_ok))) {
+			msg_err("dt181: certify failed (%d), retrying (%lld ms since last success)\n",
+				ret, static_cast<long long>(since_ok));
+			retrying = true;
+			continue;
+		}
+		msg_err("dt181: certify failed (%d), session lost\n", ret);
+		if (streaming_)
+			FailStream();
+		return;
 	}
 }
 
