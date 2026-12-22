@@ -481,6 +481,18 @@ int Dt181Device::Bulk(bool in, u8 endpoint, void *buffer, std::size_t length,
 		return -EIO;
 	return transferred;
 #else
+	/*
+	 * WinUSB の転送は、パイプの timeout を設定しないと無期限に待つ (既定は 0 = 無期限)。
+	 * 機器が応答しないとき control_mutex_ を持ったまま戻らず、certify も終了処理の join も
+	 * 止まるため、呼び出し側が渡した timeout_ms を転送ごとに設定する。
+	 * 設定に失敗したまま転送すると無期限待ちに戻るので、転送せず失敗にする。
+	 */
+	{
+		ULONG pipe_timeout = timeout_ms;
+		if (!WinUsb_SetPipePolicy(usb_dev_.winusb, endpoint, PIPE_TRANSFER_TIMEOUT,
+					  sizeof(pipe_timeout), &pipe_timeout))
+			return -EIO;
+	}
 	if (in) {
 		ULONG transferred = 0;
 		if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
