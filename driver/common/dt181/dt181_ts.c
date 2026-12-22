@@ -41,6 +41,7 @@ static int ts_marker(struct dt181_tsdec *dec, const u8 *p)
 		int index = be16(p + 26);
 		int last = be16(p + 28);
 		int total, count, i;
+		u32 count_raw;
 		u8 kk[16];
 		struct dt181_ctr ctr;
 		int rc;
@@ -58,9 +59,15 @@ static int ts_marker(struct dt181_tsdec *dec, const u8 *p)
 		if (index != last)
 			return 0;
 		total = (last + 1) * 158;
-		count = (int)be32(dec->table);
-		if (count > DT181_TS_KEY_LIMIT || 36 + count * 32 > total)
+		/*
+		 * count は機器から届く値。符号付きで受けると 0x80000000 以上が負になり、
+		 * 下の上限の検査を両方すり抜けて、CTR の長さ ((size_t)count * 32) が巨大になる。
+		 * 符号なしのまま範囲を確かめてから int へ移す。
+		 */
+		count_raw = be32(dec->table);
+		if (count_raw > (u32)DT181_TS_KEY_LIMIT || 36 + count_raw * 32 > (u32)total)
 			return -EPROTO;
+		count = (int)count_raw;
 		/* kk = encrypted_kk をテーブル先頭側の鍵で復号したもの */
 		dt181_aes_decrypt_block(dec->table + 4, dec->encrypted_kk, kk);
 		rc = dt181_ctr_init(&ctr, kk, dec->table + 20, 16);
