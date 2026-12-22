@@ -330,6 +330,8 @@ New-Item -ItemType Directory dist/BonDriver_HZ2W_32bit
 New-Item -ItemType Directory dist/BonDriver_HZ2W_64bit
 New-Item -ItemType Directory dist/BonDriver_DT295_32bit
 New-Item -ItemType Directory dist/BonDriver_DT295_64bit
+New-Item -ItemType Directory dist/BonDriver_DT181_32bit
+New-Item -ItemType Directory dist/BonDriver_DT181_64bit
 New-Item -ItemType Directory dist/BonDriver_T2hybrid_32bit
 New-Item -ItemType Directory dist/BonDriver_T2hybrid_64bit
 New-Item -ItemType Directory dist/BonDriver_TBS5530_32bit
@@ -607,6 +609,19 @@ Copy-Item pkg/BonDriver_PX4/BonDriver_DT295-T.ChSet.txt dist/BonDriver_DT295_64b
 Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_DT295_64bit/BonDriver_DT295.dll
 Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_DT295_64bit/DriverHost_PX4.exe
 Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DT295_64bit/DriverHost_PX4.ini
+
+# PIX-DT181-PU0 のファームウェア (dt181.bin) は配布物に含めない。利用者が fwtool で公式アプリから作り、DriverHost_PX4.exe と同じフォルダへ置く
+Copy-Item pkg/BonDriver_PX4/BonDriver_DT181.ini dist/BonDriver_DT181_32bit/BonDriver_DT181.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_DT181-T.ChSet.txt dist/BonDriver_DT181_32bit/BonDriver_DT181-T.ChSet.txt
+Copy-Item build/x86/Release-static/BonDriver_PX4.dll dist/BonDriver_DT181_32bit/BonDriver_DT181.dll
+Copy-Item build/x86/Release-static/DriverHost_PX4.exe dist/BonDriver_DT181_32bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DT181_32bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_DT181.ini dist/BonDriver_DT181_64bit/BonDriver_DT181.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_DT181-T.ChSet.txt dist/BonDriver_DT181_64bit/BonDriver_DT181-T.ChSet.txt
+Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_DT181_64bit/BonDriver_DT181.dll
+Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_DT181_64bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_DT181_64bit/DriverHost_PX4.ini
 
 # TBS 5530 のファームウェア (dvb-usb-id5530.fw) は配布物に含めない。利用者が DriverHost_PX4.exe と同じフォルダへ置く
 Copy-Item pkg/BonDriver_PX4/BonDriver_TBS5530.ini dist/BonDriver_TBS5530_32bit/BonDriver_TBS5530.ini
