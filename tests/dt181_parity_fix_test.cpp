@@ -466,6 +466,54 @@ void TestRelayError()
 	CHECK(st.uncertain == 2);
 }
 
+/*
+ * 2 パケットにまたがる ECM の末尾が、次のパケットの pointer_field の範囲に入る場合。
+ * その範囲を読み捨てると前の ECM が完結せず、鍵の問い合わせが 1 件欠ける。
+ * 同じパケットの pointer_field の後ろに続く別の ECM も、あわせて受け取れること。
+ */
+void TestSectionTailInPointerField()
+{
+	cc_counter.clear();
+	std::vector<std::uint8_t> long_content(190);
+	for (std::size_t i = 0; i < long_content.size(); i++)
+		long_content[i] = static_cast<std::uint8_t>('a' + (i % 26));
+	const std::vector<std::uint8_t> short_content = { 'E', 'C', 'M', '-', 'N', 'E', 'X', 'T' };
+	const std::vector<std::uint8_t> ecm_long = EcmSection(long_content);
+	const std::vector<std::uint8_t> ecm_next = EcmSection(short_content);
+	CHECK(ecm_long.size() > 183 && ecm_long.size() < 183 + 184);
+
+	FakeRelay fake;
+	fake.keys[std::string(long_content.begin(), long_content.end())] = { kOddA, kEvenA };
+	fake.keys[std::string(short_content.begin(), short_content.end())] = { kOddB, kEvenA };
+	std::vector<std::uint8_t> out;
+	auto fixer = MakeFixer(fake, out);
+
+	/* 1 パケット目: ポインタ 0 で、ECM の先頭 183 バイト */
+	std::vector<std::uint8_t> p1 = { 0x00 };
+	p1.insert(p1.end(), ecm_long.begin(), ecm_long.begin() + 183);
+	/* 2 パケット目: ポインタ = ECM の残り。続けて次の ECM が先頭から始まる */
+	const std::size_t rest = ecm_long.size() - 183;
+	std::vector<std::uint8_t> p2 = { static_cast<std::uint8_t>(rest) };
+	p2.insert(p2.end(), ecm_long.begin() + 183, ecm_long.end());
+	p2.insert(p2.end(), ecm_next.begin(), ecm_next.end());
+
+	std::vector<std::vector<std::uint8_t>> in;
+	in.push_back(SectionPacket(0, PatSection()));
+	in.push_back(SectionPacket(kPmtPid, PmtSection()));
+	in.push_back(Packet(kEcmPid, true, p1));
+	in.push_back(Packet(kEcmPid, true, p2));
+	in.push_back(ScrambledPacket(kVideoPid, true, PesPayload(0xe0, 3), 3, kOddA, kEvenA));
+	in.push_back(ScrambledPacket(kVideoPid, false, PesPayload(0x00, 4), 3, kOddA, kEvenA));
+	for (const auto &pkt : in)
+		CHECK(fixer.Feed(pkt.data(), pkt.size()) == 0);
+	CHECK(fixer.Close() == 0);
+	CHECK(out.size() == in.size() * 188);
+	const px4::Dt181ParityFixer::Stats st = fixer.GetStats();
+	CHECK(fake.calls == 2);
+	CHECK(st.relay_ok == 2);
+	CHECK(st.relay_ng == 0);
+}
+
 /* INT の応答の読み取り (recpixy の ParseINT と同じ切り方と却下条件) */
 void TestParseCardInit()
 {
@@ -500,6 +548,7 @@ int main()
 	TestUnitsBeforeFirstEcmStayUncertain();
 	TestHoldCapFlush();
 	TestRelayError();
+	TestSectionTailInPointerField();
 	TestParseCardInit();
 	if (failures) {
 		std::printf("dt181_parity_fix_test: %d failure(s)\n", failures);
