@@ -747,6 +747,23 @@ static void test_expand_chunk(void)
 	CHECK(!memcmp(out, want2, 16));
 }
 
+/* certify の失敗後の再試行の可否 (猶予の中だけ、再実行して安全な失敗に限る) */
+static void test_certify_retry_policy(void)
+{
+	CHECK(dt181_certify_may_retry(-ETIMEDOUT, 0));
+	CHECK(dt181_certify_may_retry(-EIO, 1000));
+	CHECK(dt181_certify_may_retry(-EPROTO, DT181_CERTIFY_GRACE_MS - 1));
+	/* 猶予の境界ちょうどと、それを過ぎた失敗は再試行しない */
+	CHECK(!dt181_certify_may_retry(-ETIMEDOUT, DT181_CERTIFY_GRACE_MS));
+	CHECK(!dt181_certify_may_retry(-EIO, 60000));
+	/* 切断や引数の誤りは、時間が経っていなくても回復しない */
+	CHECK(!dt181_certify_may_retry(-ENODEV, 0));
+	CHECK(!dt181_certify_may_retry(-EINVAL, 0));
+	CHECK(!dt181_certify_may_retry(-ENOSPC, 0));
+	/* 実機で通った無通信の 50 秒より、猶予は短い */
+	CHECK(DT181_CERTIFY_GRACE_MS < 50000);
+}
+
 int main(void)
 {
 	test_expand_chunk();
@@ -757,6 +774,7 @@ int main(void)
 	test_ts_synthetic();
 	test_ts_key_count_range();
 	test_ts_resync();
+	test_certify_retry_policy();
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }
