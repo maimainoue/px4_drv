@@ -873,6 +873,27 @@ static void test_tune_deadline(void)
 	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 3000) == -ETIMEDOUT);
 	deadline_writes = M.write_calls;
 	CHECK(deadline_writes * 2 < full_writes);
+
+	/*
+	 * レジスタ設定の途中でも期限で打ち切る。1 回の転送が長く掛かる状況を、
+	 * 呼び出しごとに 2 秒進む時計で模擬する。期限 3 秒なら、設定手順 (十数回の転送) を
+	 * 最後まで進めず、数回の転送で終わる。
+	 */
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 3000) == -ETIMEDOUT);
+	CHECK(M.write_calls <= 4);
+	/* 期限なしでは、同じ時計でも設定手順を最後まで進める */
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 0) == -ETIMEDOUT);
+	CHECK(M.write_calls > 10);
 }
 
 int main(void)

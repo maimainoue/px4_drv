@@ -63,6 +63,8 @@ private:
 	Dt181Device &parent_;
 	/* TuneOverride が受けた要求期限 (ms)。SetFrequency が消費する。0 は期限なし */
 	std::uint32_t tune_timeout_ms_ = 0;
+	/* TuneOverride が要求を受けた時刻。受信の停止などで消費した分を、期限から差し引く */
+	std::uint64_t tune_begin_ms_ = 0;
 };
 
 Dt181Device::Dt181Device(const std::wstring &path,
@@ -1008,8 +1010,22 @@ int Dt181Device::Receiver::SetFrequency()
 		const std::uint32_t timeout_ms = tune_timeout_ms_;
 		tune_timeout_ms_ = 0;
 		std::lock_guard<std::mutex> control_lock(parent_.control_mutex_);
-		ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false,
-					     timeout_ms);
+		/*
+		 * 要求期限は操作全体の絶対期限として扱う。受信の停止や制御ロックの待ちで
+		 * 使った分を引いた残りを共通層へ渡す。0 は期限なしを表すため、使い切った
+		 * 場合は選局を始めずに打ち切る。
+		 */
+		std::uint32_t remaining_ms = timeout_ms;
+		if (timeout_ms) {
+			const std::uint64_t elapsed_ms = msg_now_ms() - tune_begin_ms_;
+			if (elapsed_ms >= timeout_ms)
+				ret = -ETIMEDOUT;
+			else
+				remaining_ms = timeout_ms - static_cast<std::uint32_t>(elapsed_ms);
+		}
+		if (!ret)
+			ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false,
+						     remaining_ms);
 		if (!ret)
 			parent_.locked_ = true;
 	}
@@ -1079,6 +1095,7 @@ bool Dt181Device::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	/* 要求期限は SetFrequency 経由で共通層の選局のロック待ちへ渡す */
 	tune_timeout_ms_ = timeout;
 	const std::uint64_t tune_start_ms = msg_now_ms();
+	tune_begin_ms_ = tune_start_ms;
 	int ret = PrepareTune();
 	if (!ret)
 		ret = SetFrequency();
