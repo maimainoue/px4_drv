@@ -6,6 +6,7 @@
 #include <string.h>
 #if defined(_WIN32) || defined(_WIN64)
 #include <io.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -288,7 +289,11 @@ static int output_firmware(struct fwinfo *fi, const uint8_t *buf, unsigned long 
 		return -1;
 	}
 
-	fclose(fp);
+	/* 閉じるときの失敗も書き込みの失敗として扱う */
+	if (fclose(fp)) {
+		fprintf(stderr, "Failed to write to file '%s'.\n", path);
+		return -1;
+	}
 
 	return 0;
 }
@@ -301,12 +306,17 @@ static void usage()
 
 /* dt181 ターゲットは入力がアプリのディレクトリで、validation が
  * アプリ全体のファイルから決まるため、fwinfo.tsv の照合は使わない。
- * 束の検証がすべて済んでから出力ファイルを作る。 */
+ * 束の検証がすべて済んでから出力ファイルを作る。出力は同じディレクトリの
+ * 一時ファイルへ書き切ってから置き換える。出力先へ直接書くと、書き込みの
+ * 失敗で配置済みの束まで失われるため。 */
 static int output_dt181(const char *app_dir, const char *path)
 {
 	uint8_t *bundle = NULL;
 	size_t bundle_len = 0;
 	FILE *fp;
+	char *tmp_path;
+	size_t path_len;
+	int failed = 0;
 
 	if (dt181_build_bundle(app_dir, &bundle, &bundle_len)) {
 		fprintf(stderr, "Failed to build the DT181 firmware bundle.\n");
@@ -315,26 +325,52 @@ static int output_dt181(const char *app_dir, const char *path)
 
 	fprintf(stderr, "Firmware length: %zu %s\n", bundle_len, (bundle_len == 1) ? "byte" : "bytes");
 
+	path_len = strlen(path);
+	tmp_path = malloc(path_len + 5);
+	if (!tmp_path) {
+		free(bundle);
+		return -1;
+	}
+	memcpy(tmp_path, path, path_len);
+	memcpy(tmp_path + path_len, ".tmp", 5);
+
 #if defined(_WIN32) || defined(_WIN64)
-	if (fopen_s(&fp, path, "wb") || !fp) {
+	if (fopen_s(&fp, tmp_path, "wb") || !fp) {
 #else
-	fp = fopen(path, "wb");
+	fp = fopen(tmp_path, "wb");
 	if (!fp) {
 #endif
-		fprintf(stderr, "Couldn't open file '%s' to write.\n", path);
+		fprintf(stderr, "Couldn't open file '%s' to write.\n", tmp_path);
+		free(tmp_path);
 		free(bundle);
 		return -1;
 	}
 
-	if (fwrite(bundle, bundle_len, 1, fp) < 1) {
-		fprintf(stderr, "Failed to write to file '%s'.\n", path);
-		fclose(fp);
-		remove(path);
+	if (fwrite(bundle, bundle_len, 1, fp) < 1)
+		failed = 1;
+	/* 閉じるときに初めて出る書き込みの失敗 (バッファの吐き出し) も失敗として扱う */
+	if (fclose(fp))
+		failed = 1;
+	if (failed) {
+		fprintf(stderr, "Failed to write to file '%s'.\n", tmp_path);
+		remove(tmp_path);
+		free(tmp_path);
 		free(bundle);
 		return -1;
 	}
 
-	fclose(fp);
+#if defined(_WIN32) || defined(_WIN64)
+	if (!MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING)) {
+#else
+	if (rename(tmp_path, path)) {
+#endif
+		fprintf(stderr, "Failed to replace file '%s'.\n", path);
+		remove(tmp_path);
+		free(tmp_path);
+		free(bundle);
+		return -1;
+	}
+	free(tmp_path);
 	free(bundle);
 
 	return 0;
