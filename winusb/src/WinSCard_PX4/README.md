@@ -195,6 +195,7 @@ Windows の標準の WinSCard も、複数のリーダーのうち開いてい�
 Windows の標準の WinSCard も、外付けリーダーでカードだけを抜くと同じ値を返し、同じ位置へカードを差し直しても、`SCardReconnect` が成功するまでそのハンドルの操作は同じ値で失敗します。  
 差し直した別のカードへ古い状態で通信しないため、ハンドルは抜去を検出した時点で REMOVED_CARD の状態に入り、`SCardReconnect` が成功したときに戻ります。  
 カードが無い間の `SCardReconnect` は `SCARD_E_NO_SMARTCARD` で失敗し、ハンドルの状態は変わりません。  
+カードの無いリーダーへの `SCardConnect` は、標準と同じく `SCARD_W_REMOVED_CARD` で失敗します。  
 通信中に抜かれて TIMEOUT や通信形式の不一致で失敗した場合も、その直後にカードの有無を確認し、不在なら `SCARD_W_REMOVED_CARD` を返します。
 
 TVTest などの上位アプリケーションがカード接続や復号器を保持する場合、物理的な再挿入だけでは復号が再開されないことがあります。  

@@ -620,7 +620,14 @@ LONG ConnectCard(SCARDCONTEXT context_handle, const ReaderChar *reader_name,
 	result = QueryStatus(*client, reader, present, initialized, atr);
 	if (result != SCARD_S_SUCCESS || !present || !initialized) {
 		disconnect();
-		return result == SCARD_S_SUCCESS ? SCARD_E_NO_SMARTCARD : result;
+		if (result != SCARD_S_SUCCESS)
+			return result;
+		/*
+		 * カードの無いリーダーへの接続は、Windows の標準が SCARD_W_REMOVED_CARD で失敗する
+		 * (Reconnect は SCARD_E_NO_SMARTCARD)。差し込み済みで ATR が未確定の間は、
+		 * 標準の値を測っていないため、従来どおり SCARD_E_NO_SMARTCARD を返す。
+		 */
+		return present ? SCARD_E_NO_SMARTCARD : SCARD_W_REMOVED_CARD;
 	}
 
 	try {
