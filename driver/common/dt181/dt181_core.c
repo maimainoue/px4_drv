@@ -719,6 +719,17 @@ u32 dt181_uhf_freq_hz(int channel)
 	return (u32)(473142857 + (channel - 13) * 6000000);
 }
 
+/*
+ * 呼び出し側の期限 (timeout_ms、0 は期限なし) を過ぎたか。選局は転送ごとに最大で
+ * 転送のタイムアウトまで待つため、レジスタ設定の途中でも各手順の後に確認し、
+ * 全体を期限で打ち切る。
+ */
+static bool tune_expired(struct dt181_dev *dev, u64 start_ms, u32 timeout_ms)
+{
+	return timeout_ms && dev->ops->now_ms &&
+	       dev->ops->now_ms(dev->priv) - start_ms >= timeout_ms;
+}
+
 int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_ms)
 {
 	static const u8 th1[2] = { 15, 0 };
@@ -738,40 +749,62 @@ int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_
 	rc = tuner_wr(dev, 24, 0x0f, 0x1c);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 25, 0x1c, 0xaa);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 25, 0x1f, 0xaa);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 24, 0x1e, 0xa2);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 24, 0x1f, 8);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_rd(dev, 24, 0x1c, &cur, 1);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	lna_val = lna ? 32 : 48;
 	rc = tuner_wr(dev, 24, 0x1c, (u8)((cur & 12) | lna_val));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	/* 周波数ワードは確認済み実装の 64 ビット演算の写し */
 	word = (u32)(((u64)274877907 * (u64)(hz + 500)) >> 32) & 536870848;
 	word = (u32)((((u64)274877907 * (u64)(word + 500)) >> 32) >> 6) & 65535;
 	rc = tuner_wr(dev, 24, 37, 0);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 24, 35, 77);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_through(dev, 24, th1, sizeof(th1));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_through(dev, 24, th2, sizeof(th2));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	th4[0] = 13;
 	th4[1] = (u8)(word & 255);
 	th4[2] = 14;
@@ -779,23 +812,35 @@ int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_
 	rc = tuner_through(dev, 24, th4, sizeof(th4));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_through(dev, 24, th3, sizeof(th3));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	th6[0] = 128;
 	th6[1] = word >= 21312 ? 65 : 1;
 	rc = tuner_through(dev, 24, th6, sizeof(th6));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_through(dev, 24, th5, sizeof(th5));
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 24, 1, 64);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	rc = tuner_wr(dev, 24, 35, 76);
 	if (rc)
 		return rc;
+	if (tune_expired(dev, start_ms, timeout_ms))
+		return -ETIMEDOUT;
 	for (i = 0; i < 30; i++) {
 		u8 a = 0, b = 0;
 
@@ -814,8 +859,7 @@ int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_
 		 * 呼び出し側の期限。選局はホストのロックを保持したまま待つため、
 		 * 期限を超えたら回数上限を待たずに打ち切る。
 		 */
-		if (timeout_ms && dev->ops->now_ms &&
-		    dev->ops->now_ms(dev->priv) - start_ms >= timeout_ms)
+		if (tune_expired(dev, start_ms, timeout_ms))
 			return -ETIMEDOUT;
 	}
 	return -ETIMEDOUT;
