@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "dt181_core.h"
+#include "ts_sync.h"
 
 namespace px4 {
 namespace {
@@ -285,7 +286,7 @@ void PacketParts(const std::uint8_t *pkt, int &pid, bool &pusi,
 	pusi = false;
 	payload = nullptr;
 	payload_len = 0;
-	if (pkt[0] != 0x47)
+	if (!px4_ts_has_plain_sync(pkt[0]))
 		return;
 	pusi = (pkt[1] & 0x40) != 0;
 	pid = ((pkt[1] & 0x1f) << 8) | pkt[2];
@@ -381,6 +382,8 @@ public:
 	std::function<void(int ecm_pid, const std::vector<std::uint8_t> &section)> on_ecm;
 
 	const std::map<int, Program> &Programs() const { return programs_; }
+	/* PMT を取り込むたびに増える。ES の増減を下流へ伝えるために使う */
+	std::uint64_t PmtGeneration() const { return pmt_generation_; }
 
 	void FeedPacket(const std::uint8_t *pkt)
 	{
@@ -409,6 +412,7 @@ public:
 					ecms_.try_emplace(ecm_pid);
 				for (const auto &e : es_list)
 					prog.es[e.pid] = e.stream_type;
+				pmt_generation_++;
 			}
 			return;
 		}
@@ -433,6 +437,7 @@ private:
 	std::map<int, SectionAssembler> ecms_;
 	std::map<int, std::vector<std::uint8_t>> last_ecm_;
 	std::map<int, Program> programs_;
+	std::uint64_t pmt_generation_ = 0;
 };
 
 /* ---------- ECM の APDU と応答 (recpixy の internal/bcas の移し) ---------- */
@@ -523,6 +528,7 @@ struct Dt181ParityFixer::Impl final {
 	std::vector<std::uint8_t> leftover;		/* パケットに満たない端数 */
 	int active_ecm_pid = -1;	/* 対象番組の ECM の PID。-1 は未定 */
 	std::map<int, bool> scrambled;
+	std::uint64_t seen_pmt_generation_ = 0;	/* 反映済みの PMT の世代 */
 	bool anchored = false;
 	int cur_pair = -1;	/* pairs[active_ecm_pid] の添字 */
 	int cur_parity = 0;	/* 2=even、3=odd */
@@ -577,11 +583,33 @@ struct Dt181ParityFixer::Impl final {
 		}
 	}
 
+	/*
+	 * PMT の更新で対象番組の ES が増減したら、出力対象の集合へ反映する。
+	 * scrambled は anchor と parity の切り替わりでしか作り直しておらず、
+	 * 放送中の PMT 変更 (ES の追加など) が出力へ届かなかった。
+	 */
+	void RefreshScrambled()
+	{
+		if (!anchored || active_ecm_pid < 0)
+			return;
+		for (const auto &entry : tracker.Programs()) {
+			const Program &prog = entry.second;
+			if (!prog.ecm_pids.empty() && prog.ecm_pids[0] == active_ecm_pid) {
+				scrambled = EsSet(prog);
+				return;
+			}
+		}
+	}
+
 	int FeedPacket(const std::uint8_t *pkt)
 	{
 		/* 追跡 (PAT/PMT/ECM) と試し復号のためにコピーを取る */
 		std::vector<std::uint8_t> cp(pkt, pkt + kPacketSize);
 		tracker.FeedPacket(cp.data());
+		if (tracker.PmtGeneration() != seen_pmt_generation_) {
+			seen_pmt_generation_ = tracker.PmtGeneration();
+			RefreshScrambled();
+		}
 		int pid = 0;
 		bool pusi = false;
 		const std::uint8_t *payload = nullptr;

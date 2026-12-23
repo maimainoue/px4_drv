@@ -514,6 +514,108 @@ void TestSectionTailInPointerField()
 	CHECK(st.relay_ng == 0);
 }
 
+constexpr int kAudio2Pid = 0x0111;
+
+/* PMT の第 2 版: 音声 ES を 1 つ追加したもの */
+std::vector<std::uint8_t> PmtSectionV2()
+{
+	std::vector<std::uint8_t> body = { 0x00, 0x01, 0xc1, 0x00, 0x00 };
+	body.push_back(static_cast<std::uint8_t>(0xe0 | ((kVideoPid >> 8) & 0x1f)));
+	body.push_back(static_cast<std::uint8_t>(kVideoPid & 0xff));	/* PCR PID */
+	const std::vector<std::uint8_t> ca_desc = {
+		0x09, 0x04, 0x00, 0x05,
+		static_cast<std::uint8_t>(0xe0 | ((kEcmPid >> 8) & 0x1f)),
+		static_cast<std::uint8_t>(kEcmPid & 0xff),
+	};
+	body.push_back(static_cast<std::uint8_t>(ca_desc.size() >> 8));
+	body.push_back(static_cast<std::uint8_t>(ca_desc.size()));
+	body.insert(body.end(), ca_desc.begin(), ca_desc.end());
+	body.push_back(0x1b);
+	body.push_back(static_cast<std::uint8_t>(0xe0 | ((kVideoPid >> 8) & 0x1f)));
+	body.push_back(static_cast<std::uint8_t>(kVideoPid & 0xff));
+	body.push_back(0x00);
+	body.push_back(0x00);
+	body.push_back(0x0f);
+	body.push_back(static_cast<std::uint8_t>(0xe0 | ((kAudioPid >> 8) & 0x1f)));
+	body.push_back(static_cast<std::uint8_t>(kAudioPid & 0xff));
+	body.push_back(0x00);
+	body.push_back(0x00);
+	/* 追加される音声 ES */
+	body.push_back(0x0f);
+	body.push_back(static_cast<std::uint8_t>(0xe0 | ((kAudio2Pid >> 8) & 0x1f)));
+	body.push_back(static_cast<std::uint8_t>(kAudio2Pid & 0xff));
+	body.push_back(0x00);
+	body.push_back(0x00);
+	return Section(0x02, body);
+}
+
+/*
+ * PMT の更新で追加された ES も、出力対象の集合へ反映される。
+ * anchor 時の集合の写しだけでは、追加された ES のパケットに
+ * parity が付かない。
+ */
+void TestPmtEsAdditionReflected()
+{
+	cc_counter.clear();
+	const std::vector<std::uint8_t> ecm0_content = {
+		'E', 'C', 'M', '-', 'C', 'O', 'N', 'T', 'E', 'N', 'T', '-',
+		'0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 'A',
+	};
+	const std::vector<std::uint8_t> ecm1_content = {
+		'E', 'C', 'M', '-', 'C', 'O', 'N', 'T', 'E', 'N', 'T', '-',
+		'0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 'B',
+	};
+	FakeRelay fake;
+	fake.keys[std::string(ecm0_content.begin(), ecm0_content.end())] = { kOddA, kEvenA };
+	fake.keys[std::string(ecm1_content.begin(), ecm1_content.end())] = { kOddB, kEvenA };
+	std::vector<std::uint8_t> out;
+	auto fixer = MakeFixer(fake, out);
+
+	std::vector<std::vector<std::uint8_t>> in;
+	std::map<int, int> want;
+	const auto add = [&](const std::vector<std::uint8_t> &pkt, int tsc) {
+		if (tsc >= 0)
+			want[static_cast<int>(in.size())] = tsc;
+		in.push_back(pkt);
+	};
+	const auto unit = [&](int pid, std::uint8_t sid, int tsc,
+			      const std::array<std::uint8_t, 8> &odd,
+			      const std::array<std::uint8_t, 8> &even, int seed) {
+		add(ScrambledPacket(pid, true, PesPayload(sid, seed), tsc, odd, even), tsc);
+		add(ScrambledPacket(pid, false, PesPayload(0x00, seed + 1), tsc, odd, even), tsc);
+	};
+
+	add(SectionPacket(0, PatSection()), -1);
+	add(SectionPacket(kPmtPid, PmtSection()), -1);
+	add(SectionPacket(kEcmPid, EcmSection(ecm0_content)), -1);
+	/* 期間 1 (odd) で anchor する */
+	unit(kVideoPid, 0xe0, 3, kOddA, kEvenA, 0);
+	unit(kVideoPid, 0xe0, 3, kOddA, kEvenA, 1);
+	/* PMT が音声 ES を追加する。その ES のパケットも同じ期間の parity が付く */
+	add(SectionPacket(kPmtPid, PmtSectionV2()), -1);
+	unit(kAudio2Pid, 0xc0, 3, kOddA, kEvenA, 40);
+	unit(kVideoPid, 0xe0, 3, kOddA, kEvenA, 2);
+	/* 期間 2 (even) の開始で期間 1 が書き出される */
+	add(SectionPacket(kEcmPid, EcmSection(ecm1_content)), -1);
+	unit(kVideoPid, 0xe0, 2, kOddA, kEvenA, 10);
+
+	for (const auto &pkt : in)
+		CHECK(fixer.Feed(pkt.data(), pkt.size()) == 0);
+	CHECK(fixer.Close() == 0);
+	CHECK(out.size() == in.size() * 188);
+	if (out.size() != in.size() * 188)
+		return;
+	for (std::size_t i = 0; i < in.size(); i++) {
+		const auto w = want.find(static_cast<int>(i));
+		const int want_tsc = (w == want.end()) ? 0 : w->second;
+		CHECK(TscOf(out, i) == want_tsc);
+	}
+	const px4::Dt181ParityFixer::Stats st = fixer.GetStats();
+	CHECK(st.anchored);
+	CHECK(st.relay_ok == 2);
+	CHECK(st.relay_ng == 0);
+}
+
 /* INT の応答の読み取り (recpixy の ParseINT と同じ切り方と却下条件) */
 void TestParseCardInit()
 {
@@ -549,6 +651,7 @@ int main()
 	TestHoldCapFlush();
 	TestRelayError();
 	TestSectionTailInPointerField();
+	TestPmtEsAdditionReflected();
 	TestParseCardInit();
 	if (failures) {
 		std::printf("dt181_parity_fix_test: %d failure(s)\n", failures);
