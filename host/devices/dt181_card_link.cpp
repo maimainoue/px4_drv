@@ -74,6 +74,18 @@ void Dt181CardLink::CloseCard() noexcept
 	/* セッションはデバイス側が持ち続けるため、閉じるのはエミュレーションの状態だけ */
 	ClearSessionLocked();
 	atr_pending_.clear();
+	io_deadline_set_ = false;
+}
+
+int Dt181CardLink::SetIoTimeout(std::uint32_t timeout_ms)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (!open_)
+		return -ENODEV;
+	io_deadline_ = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(timeout_ms);
+	io_deadline_set_ = true;
+	return 0;
 }
 
 int Dt181CardLink::ResetCard()
@@ -329,6 +341,11 @@ int Dt181CardLink::HandleIBlockLocked(std::uint8_t pcb, const std::uint8_t *inf,
 
 int Dt181CardLink::RelayApduLocked()
 {
+	/* 期限を過ぎていたら、リレーへ送らずに失敗させる (組み立て済み APDU の消費は下と同じ) */
+	if (io_deadline_set_ && std::chrono::steady_clock::now() > io_deadline_) {
+		assembly_.clear();
+		return -ETIMEDOUT;
+	}
 	std::vector<std::uint8_t> response(kRelayBufferSize);
 	std::size_t response_len = 0;
 	const int ret = relay_ ? relay_(assembly_.data(), assembly_.size(),

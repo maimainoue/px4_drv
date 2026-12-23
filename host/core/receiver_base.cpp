@@ -358,6 +358,17 @@ void ReceiverBase::StreamBuffer::NotifyStreamFailure() noexcept
 	return;
 }
 
+void ReceiverBase::StreamBuffer::ClearStreamFailure() noexcept
+{
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		stream_failed_ = false;
+	}
+	cond_.notify_all();
+
+	return;
+}
+
 void ReceiverBase::StreamBuffer::ResetInputPacketCount() noexcept
 {
 	input_packet_count_.store(0, std::memory_order_relaxed);

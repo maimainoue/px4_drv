@@ -66,6 +66,9 @@ public:
 		/* USB ストリームを共有する全受信機へ、転送層が受信を続けられないことを知らせる。
 		 * Start() で解除する。 */
 		void NotifyStreamFailure() noexcept;
+		/* 失敗状態だけを解除する。キャプチャを維持したまま受信を再開する経路
+		 * (再選局など、Start() を通らない再開) で、新しい受信世代の開始に使う。 */
+		void ClearStreamFailure() noexcept;
 		/* USB から受け取った TS パケット数 (TSMF の選別より前)。 */
 		void ResetInputPacketCount() noexcept;
 		std::uint64_t GetInputPacketCount() const noexcept;

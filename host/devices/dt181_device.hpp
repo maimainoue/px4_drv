@@ -52,6 +52,7 @@ public:
 	int DetectCard(bool &detected) override;
 	int ResetCard() override;
 	int SetCardBaudrate(std::uint32_t baudrate) override;
+	int SetCardIoTimeout(std::uint32_t timeout_ms) override;
 	int IsCardDataReady(bool &ready) override;
 	int ReadCardData(std::uint8_t *buf, std::uint8_t &len) override;
 	int WriteCardData(const std::uint8_t *buf, std::uint8_t len) override;
@@ -105,6 +106,13 @@ private:
 	 * コールバック側では取らない。取得順は mutex_ の後に control_mutex_ で統一する。
 	 */
 	std::mutex control_mutex_;
+	/*
+	 * 復号器 (decoder_) の初期化と、受信コールバックからの読み書きを直列化する。
+	 * 転送の投入 (itedtv_bus_start_streaming) の直後からコールバックが走るため、
+	 * dt181_ts_init が終わる前に届いた塊が、初期化途中の復号器へ触れないようにする。
+	 * 保持するのは 1 回の feed と初期化の間だけで、待ちはどちらも短い。
+	 */
+	std::mutex decoder_mutex_;
 	std::unique_ptr<Receiver> receiver_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
 	struct dt181_dev core_ = {};

@@ -347,7 +347,10 @@ void Dt181Device::SetAvailability(bool available)
 			session_ = false;
 			capture_ = false;
 			locked_ = false;
-			std::memset(&decoder_, 0, sizeof(decoder_));
+			{
+				std::lock_guard<std::mutex> decoder_lock(decoder_mutex_);
+				std::memset(&decoder_, 0, sizeof(decoder_));
+			}
 			failed_buffer = buffer_;
 		}
 	}
@@ -406,11 +409,13 @@ int Dt181Device::DetectCard(bool &detected)
 	u8 status[9] = {};
 	{
 		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		if (dt181_status(&core_, status, &present)) {
-			/* 状態取得に失敗したときは Init() で得た挿入状態を返す */
-			detected = card_present_;
-			return 0;
-		}
+		/*
+		 * 状態取得の失敗は失敗として返す。以前の挿入状態を成功として返すと、
+		 * SmartCard が通信失敗に気づけず、古い ATR と T=1 状態を保持し続ける。
+		 */
+		const int ret = dt181_status(&core_, status, &present);
+		if (ret)
+			return ret;
 	}
 	card_present_ = present;
 	detected = present;
@@ -428,6 +433,12 @@ int Dt181Device::SetCardBaudrate(std::uint32_t)
 {
 	/* 物理リンクの速度は FPGA が管理し、ホストから設定する手段は無いため、切り替えは不要で成功にする */
 	return 0;
+}
+
+int Dt181Device::SetCardIoTimeout(std::uint32_t timeout_ms)
+{
+	/* 期限の適用はカードリンクのリレー直前で行う (リレーは同期転送 1 回で完結する) */
+	return card_link_.SetIoTimeout(timeout_ms);
 }
 
 int Dt181Device::IsCardDataReady(bool &ready)
@@ -638,6 +649,16 @@ void Dt181Device::StopFixerThread()
  */
 void Dt181Device::FixerLoop()
 {
+	/*
+	 * ECM リレーの失敗は補正器が数えるだけで、従来は停止時の統計まで表に出なかった。
+	 * 録画中にカードが抜けたりセッションが失効したりすると、parity の付かない TS が
+	 * 出続けるため、失敗の開始と回復はその時点でログへ出す。統計の確認は
+	 * 1024 パケットごとで、補正の経路に負荷を掛けない。
+	 */
+	std::uint64_t fed = 0;
+	int last_relay_ng = 0;
+	int relay_ok_at_alert = 0;
+	bool relay_alerted = false;
 	for (;;) {
 		std::array<std::uint8_t, 188> packet;
 		{
@@ -655,6 +676,23 @@ void Dt181Device::FixerLoop()
 			msg_err("dt181: raw_fix fixer failed (%d)\n", ret);
 			FailStream();
 			return;
+		}
+		if (++fed % 1024 == 0) {
+			const Dt181ParityFixer::Stats stats = fixer_->GetStats();
+			if (stats.relay_ng > last_relay_ng) {
+				if (!relay_alerted) {
+					msg_err("dt181: raw_fix ECM relay is failing (ng=%d); "
+						"output continues without parity labels\n",
+						stats.relay_ng);
+					relay_alerted = true;
+					relay_ok_at_alert = stats.relay_ok;
+				}
+				last_relay_ng = stats.relay_ng;
+			}
+			if (relay_alerted && stats.relay_ok > relay_ok_at_alert) {
+				msg_info("dt181: raw_fix ECM relay recovered\n");
+				relay_alerted = false;
+			}
 		}
 	}
 	const int ret = fixer_->Close();
@@ -692,6 +730,7 @@ int Dt181Device::StreamHandler(void *context, void *data, u32 size)
 	}
 	if (!device.buffer_ || !device.available_)
 		return -ENODEV;
+	std::lock_guard<std::mutex> decoder_lock(device.decoder_mutex_);
 	const int ret = dt181_ts_feed(&device.decoder_, static_cast<const u8 *>(data), size);
 	if (ret) {
 		msg_err("dt181: TS decoder failed (%d)\n", ret);
@@ -762,6 +801,13 @@ int Dt181Device::StartStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/*
+	 * バッファ側の失敗状態も合わせて解除する。再選局後の再開は SetCapture を
+	 * 通らないため、ここで解除しないと、バッファが空になった時点で読み出しが
+	 * 再び失敗を返し続ける。
+	 */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/*
 	 * 前のセッションの残りが TS 側 FIFO にあると、受信の先頭がパケットの途中から
 	 * 始まり、復号器が鍵テーブルの途中へ合流して失敗する。開始前に FIFO を空にし、
@@ -843,7 +889,11 @@ int Dt181Device::StartStream()
 		StopFixerThread();
 		return ret;
 	}
-	ret = dt181_ts_init(&decoder_, context, sizeof(context), &Dt181Device::TsSink, this);
+	{
+		/* 初期化の完了まで、受信コールバックは decoder_mutex_ の向こうで待つ */
+		std::lock_guard<std::mutex> decoder_lock(decoder_mutex_);
+		ret = dt181_ts_init(&decoder_, context, sizeof(context), &Dt181Device::TsSink, this);
+	}
 	if (ret) {
 		itedtv_bus_stop_streaming(&stream_bus_);
 		{
