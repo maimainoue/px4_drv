@@ -61,6 +61,8 @@ protected:
 
 private:
 	Dt181Device &parent_;
+	/* TuneOverride が受けた要求期限 (ms)。SetFrequency が消費する。0 は期限なし */
+	std::uint32_t tune_timeout_ms_ = 0;
 };
 
 Dt181Device::Dt181Device(const std::wstring &path,
@@ -941,9 +943,13 @@ int Dt181Device::Receiver::SetFrequency()
 		/*
 		 * 地上波は LNA なし (recpixy の選局と同じ。公式の既定は地上波が LNA なし、衛星があり)。
 		 * ロックの確認は共通層の選局が内部で最大約 3 秒待つため、CheckLock はこの結果を返す。
+		 * 呼び出し側の要求期限があるときは、ロック待ちはその期限で打ち切る。
 		 */
+		const std::uint32_t timeout_ms = tune_timeout_ms_;
+		tune_timeout_ms_ = 0;
 		std::lock_guard<std::mutex> control_lock(parent_.control_mutex_);
-		ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false);
+		ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false,
+					     timeout_ms);
 		if (!ret)
 			parent_.locked_ = true;
 	}
@@ -1010,7 +1016,8 @@ bool Dt181Device::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
 	result = false;
-	(void)timeout; /* ロックまでの待ちは共通層の選局が持ち、要求期限での打ち切りはしない */
+	/* 要求期限は SetFrequency 経由で共通層の選局のロック待ちへ渡す */
+	tune_timeout_ms_ = timeout;
 	const std::uint64_t tune_start_ms = msg_now_ms();
 	int ret = PrepareTune();
 	if (!ret)
