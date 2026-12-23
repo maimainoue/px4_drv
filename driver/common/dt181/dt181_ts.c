@@ -5,6 +5,8 @@
 
 #include "dt181_ts.h"
 
+#include "ts_sync.h"
+
 /* マーカーパケットの目印 (先頭 7 バイトと、その直後の 16 バイト) */
 static const u8 marker_head[7] = { 0x47, 0x00, 0x00, 0x20, 0xb7, 0x02, 0xb5 };
 static const u8 ts_magic[16] = { 0x61, 0xdd, 0x3c, 0x35, 0xee, 0xd8, 0x46, 0xb9,
@@ -130,7 +132,7 @@ static int ts_feed_part(struct dt181_tsdec *dec, const u8 *data, size_t len)
 	while (dec->buffer_len - off >= DT181_TS_PACKET_SIZE) {
 		u8 *packet = dec->buffer + off;
 
-		if (packet[0] != 0x47) {
+		if (!px4_ts_has_plain_sync(packet[0])) {
 			/*
 			 * 同期の取り直し: 残り全体の中で、188 間隔で 0x47 が
 			 * 3 つ並ぶ場所を探す。走査は残り全体に対して行う。
@@ -143,7 +145,9 @@ static int ts_feed_part(struct dt181_tsdec *dec, const u8 *data, size_t len)
 			size_t i = 1;
 
 			while (i + 376 < rest_len) {
-				if (rest[i] == 0x47 && rest[i + 188] == 0x47 && rest[i + 376] == 0x47)
+				if (px4_ts_has_plain_sync(rest[i]) &&
+				    px4_ts_has_plain_sync(rest[i + 188]) &&
+				    px4_ts_has_plain_sync(rest[i + 376]))
 					break;
 				i++;
 			}

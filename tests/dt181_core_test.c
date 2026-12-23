@@ -65,6 +65,9 @@ struct mock {
 	u8 gpio[2];
 	/* FPGA コマンドの失敗注入: EP8 への投入書き込みを失敗させる */
 	bool fail_fpga_upload;
+	/* 模擬時計: now_ms が返す値と、呼び出しごとの進み幅 */
+	u64 now_value;
+	u64 now_step;
 
 	/* FPGA 役のシミュレータ (セッション試験用) */
 	bool sim_armed;
@@ -93,6 +96,7 @@ static void mock_reset(struct mock *m)
 
 	memset(m, 0, sizeof(*m));
 	m->rand_s = s ? s : 0x2545F4914F6CDD1DULL;
+	m->now_value = 1700000000000ULL;
 }
 
 static void queue_resp(struct mock *m, const u8 *data, int len)
@@ -231,6 +235,13 @@ static void sim_command(struct mock *m, const u8 *w, int len)
 		rpayload[4] = 0x00;
 		rlen = 5;
 		break;
+	case 0x10:	/* 受信開始: context 32 バイトを返す */
+		memset(rpayload, 0, 32);
+		rlen = 32;
+		break;
+	case 0x11:	/* 受信停止: ペイロードなし */
+		rlen = 0;
+		break;
 	default:
 		m->sim_error = 1;
 		return;
@@ -327,8 +338,11 @@ static void m_sleep(void *priv, unsigned int ms)
 
 static u64 m_now(void *priv)
 {
-	(void)priv;
-	return 1700000000000ULL;
+	struct mock *m = priv;
+	const u64 v = m->now_value;
+
+	m->now_value += m->now_step;
+	return v;
 }
 
 static int m_rand(void *priv, void *buf, size_t len)
@@ -764,6 +778,103 @@ static void test_certify_retry_policy(void)
 	CHECK(DT181_CERTIFY_GRACE_MS < 50000);
 }
 
+static int all_zero(const void *p, size_t n)
+{
+	const u8 *b = p;
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (b[i])
+			return 0;
+	return 1;
+}
+
+/*
+ * shutdown は、機器へ届かない経路でもセッション状態を破棄する。
+ * 切断時は gpio_read が失敗する側を通るため、鍵が残ると次回へ持ち越す。
+ */
+static void test_shutdown_wipes_session(void)
+{
+	/* 給電中、gpio_read の失敗 (自動応答なしで読みがタイムアウトする) */
+	mock_reset(&M);
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	memset(DEV.key, 0xa5, sizeof(DEV.key));
+	memset(DEV.tx, 0xa5, sizeof(DEV.tx));
+	memset(DEV.rx, 0xa5, sizeof(DEV.rx));
+	memset(DEV.token, 0xa5, sizeof(DEV.token));
+	CHECK(dt181_shutdown(&DEV) != 0);
+	CHECK(all_zero(DEV.key, sizeof(DEV.key)));
+	CHECK(all_zero(DEV.tx, sizeof(DEV.tx)));
+	CHECK(all_zero(DEV.rx, sizeof(DEV.rx)));
+	CHECK(all_zero(DEV.token, sizeof(DEV.token)));
+
+	/* 未給電でも破棄される */
+	mock_reset(&M);
+	dt181_dev_init(&DEV, &OPS, &M);
+	memset(DEV.key, 0xa5, sizeof(DEV.key));
+	memset(DEV.token, 0xa5, sizeof(DEV.token));
+	CHECK(dt181_shutdown(&DEV) == 0);
+	CHECK(all_zero(DEV.key, sizeof(DEV.key)));
+	CHECK(all_zero(DEV.token, sizeof(DEV.token)));
+}
+
+/* 停止要求を送れなかったときは streaming を下ろさない */
+static void test_stop_streaming_flag(void)
+{
+	static const u8 bootstrap[16] = { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+					  0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f };
+	u8 validation[64];
+	u8 context[32];
+
+	memset(validation, 0x55, sizeof(validation));
+	memset(FW, 0x5a, sizeof(FW));
+	mock_reset(&M);
+	M.auto_fx = true;
+	dt181_dev_init(&DEV, &OPS, &M);
+	CHECK(dt181_power(&DEV, FW, sizeof(FW)) == 0);
+	memcpy(M.sim_key, bootstrap, 16);
+	M.sim_armed = true;
+	CHECK(dt181_session(&DEV, bootstrap, validation) == 0);
+
+	/* 開始と停止が通れば streaming は対になる */
+	CHECK(dt181_start(&DEV, context) == 0);
+	CHECK(DEV.streaming);
+	CHECK(dt181_stop(&DEV) == 0);
+	CHECK(!DEV.streaming);
+
+	/* 応答が無い (sim を外す) と停止は失敗し、streaming は残る */
+	CHECK(dt181_start(&DEV, context) == 0);
+	M.sim_armed = false;
+	CHECK(dt181_stop(&DEV) != 0);
+	CHECK(DEV.streaming);
+}
+
+/*
+ * 選局のロック待ちは、呼び出し側の期限で打ち切る。
+ * 模擬機材のチューナーは常にロックしない値を返し、時計は呼び出しごとに進む。
+ */
+static void test_tune_deadline(void)
+{
+	long full_writes, deadline_writes;
+
+	mock_reset(&M);
+	M.auto_fx = true;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 0) == -ETIMEDOUT);
+	full_writes = M.write_calls;
+
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 3000) == -ETIMEDOUT);
+	deadline_writes = M.write_calls;
+	CHECK(deadline_writes * 2 < full_writes);
+}
+
 int main(void)
 {
 	test_expand_chunk();
@@ -775,6 +886,9 @@ int main(void)
 	test_ts_key_count_range();
 	test_ts_resync();
 	test_certify_retry_policy();
+	test_shutdown_wipes_session();
+	test_stop_streaming_flag();
+	test_tune_deadline();
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }

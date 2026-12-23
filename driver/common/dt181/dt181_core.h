@@ -168,8 +168,13 @@ int dt181_fifo_clear(struct dt181_dev *dev);
 
 /* 復調器とチューナーの初期化列 (地上波側と衛星側の両方の表を含む固定列) */
 int dt181_tuner_init(struct dt181_dev *dev);
-/* 地上波の選局。hz は中心周波数 (Hz)、lna は LNA の指定。ロックを最大約 3 秒待つ */
-int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna);
+/*
+ * 地上波の選局。hz は中心周波数 (Hz)、lna は LNA の指定。ロックは最大約 3 秒待つ。
+ * timeout_ms が 0 でないときは、呼び出し側の期限としてロック待ちをその時間で
+ * 打ち切る (前段の初期化列は途中で放棄せず、期限の判定はロック待ちで行う)。
+ * 0 は期限なしで、内部の回数上限だけが歯止めになる。
+ */
+int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_ms);
 /* UHF のチャンネル番号 (13..62) から中心周波数 (Hz)。範囲外は 0 */
 u32 dt181_uhf_freq_hz(int channel);
 /*

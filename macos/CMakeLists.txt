@@ -556,7 +556,8 @@ if(BUILD_TESTING)
         "${DT181_DIR}/dt181_crypto.c"
         "${DT181_DIR}/dt181_ts.c"
         "${DTH11_DIR}/dth11_crypto.c")
-    target_include_directories(dt181_core_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
+    target_include_directories(dt181_core_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}"
+        "${DRIVER_DIR}/common/ts")
     add_test(NAME dt181_core_test COMMAND dt181_core_test)
     add_executable(dt181_crypto_test
         "${REPO_ROOT}/tests/dt181_crypto_test.c"

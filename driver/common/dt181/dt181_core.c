@@ -221,6 +221,16 @@ int dt181_power(struct dt181_dev *dev, const u8 *fw, size_t len)
 	return 0;
 }
 
+/* セッション鍵と連番、CTR の状態、トークンを一括して破棄する (ローカル側の状態のみ) */
+static void dt181_wipe_session(struct dt181_dev *dev)
+{
+	memset(dev->key, 0, sizeof(dev->key));
+	memset(dev->tx, 0, sizeof(dev->tx));
+	memset(dev->rx, 0, sizeof(dev->rx));
+	memset(dev->token, 0, sizeof(dev->token));
+	dev->streaming = false;
+}
+
 int dt181_shutdown(struct dt181_dev *dev)
 {
 	static const u8 zero1[1] = { 0 };
@@ -233,12 +243,21 @@ int dt181_shutdown(struct dt181_dev *dev)
 		if (grc)
 			rc = grc;
 	}
-	if (!dev->powered)
+	if (!dev->powered) {
+		dt181_wipe_session(dev);
 		return rc;
+	}
 	dev->powered = false;
 	grc = gpio_read(dev, g);
-	if (grc)
+	if (grc) {
+		/*
+		 * 機器へ届かなくても、セッション鍵などのローカル状態は破棄する。
+		 * 切断時は SetAvailability(false) が先に進むため、ここを通らないと
+		 * 鍵が残り続ける。戻り値は元のエラーを保持する。
+		 */
+		dt181_wipe_session(dev);
 		return grc;
+	}
 	for (i = 0; i < 3; i++) {
 		g[1] &= masks[i];
 		grc = gpio_write(dev, g);
@@ -258,12 +277,7 @@ int dt181_shutdown(struct dt181_dev *dev)
 	grc = fx_simple(dev, 12, 1, zero1, 1);
 	if (grc)
 		rc = grc;
-	/* セッション鍵と連番、CTR の状態、トークンを一括して破棄する */
-	memset(dev->key, 0, sizeof(dev->key));
-	memset(dev->tx, 0, sizeof(dev->tx));
-	memset(dev->rx, 0, sizeof(dev->rx));
-	memset(dev->token, 0, sizeof(dev->token));
-	dev->streaming = false;
+	dt181_wipe_session(dev);
 	return rc;
 }
 
@@ -512,11 +526,19 @@ int dt181_stop(struct dt181_dev *dev)
 {
 	u8 out[16];
 	size_t rlen = 0;
+	int rc;
 
 	if (!dev->streaming)
 		return 0;
+	/*
+	 * 停止要求を送れたときだけ streaming を下ろす。乱数の失敗などで送信前に
+	 * 失敗した場合は機器が受信を続けており、先に下ろすと状態が食い違う。
+	 */
+	rc = dt181_command(dev, 0x11, NULL, 0, DT181_CMD_FLAGS_SESSION, out, sizeof(out), &rlen);
+	if (rc)
+		return rc;
 	dev->streaming = false;
-	return dt181_command(dev, 0x11, NULL, 0, DT181_CMD_FLAGS_SESSION, out, sizeof(out), &rlen);
+	return 0;
 }
 
 int dt181_fifo_clear(struct dt181_dev *dev)
@@ -697,7 +719,7 @@ u32 dt181_uhf_freq_hz(int channel)
 	return (u32)(473142857 + (channel - 13) * 6000000);
 }
 
-int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna)
+int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_ms)
 {
 	static const u8 th1[2] = { 15, 0 };
 	static const u8 th2[2] = { 12, 21 };
@@ -707,7 +729,11 @@ int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna)
 	u8 th6[2];
 	u8 cur = 0, lna_val;
 	u32 word;
+	u64 start_ms = 0;
 	int rc, i;
+
+	if (timeout_ms && dev->ops->now_ms)
+		start_ms = dev->ops->now_ms(dev->priv);
 
 	rc = tuner_wr(dev, 24, 0x0f, 0x1c);
 	if (rc)
@@ -784,6 +810,13 @@ int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna)
 			return 0;
 		if (a & 128)
 			break;
+		/*
+		 * 呼び出し側の期限。選局はホストのロックを保持したまま待つため、
+		 * 期限を超えたら回数上限を待たずに打ち切る。
+		 */
+		if (timeout_ms && dev->ops->now_ms &&
+		    dev->ops->now_ms(dev->priv) - start_ms >= timeout_ms)
+			return -ETIMEDOUT;
 	}
 	return -ETIMEDOUT;
 }
