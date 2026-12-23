@@ -678,6 +678,47 @@ void TestCapFlushFitsReceiverBuffer()
 	CHECK(max_write == kBufferPackets + 1);
 }
 
+/*
+ * 一度 parity を確定した後にリレーが失敗し続けても、上限での書き出しは
+ * 確定済みの parity を推測で付けず、フラグ 0 で出す
+ */
+void TestCapFlushAfterAnchorKeepsFlagZero()
+{
+	cc_counter.clear();
+	const std::vector<std::uint8_t> ecm0_content = {
+		'E', 'C', 'M', '-', 'C', 'O', 'N', 'T', 'E', 'N', 'T', '-',
+		'0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 'A',
+	};
+	FakeRelay fake;
+	fake.keys[std::string(ecm0_content.begin(), ecm0_content.end())] = { kOddA, kEvenA };
+	std::vector<std::uint8_t> out;
+	auto fixer = MakeFixer(fake, out);
+
+	std::vector<std::vector<std::uint8_t>> in;
+	in.push_back(SectionPacket(0, PatSection()));
+	in.push_back(SectionPacket(kPmtPid, PmtSection()));
+	in.push_back(SectionPacket(kEcmPid, EcmSection(ecm0_content)));
+	in.push_back(ScrambledPacket(kVideoPid, true, PesPayload(0xe0, 3), 3, kOddA, kEvenA));
+	in.push_back(ScrambledPacket(kVideoPid, false, PesPayload(0x00, 4), 3, kOddA, kEvenA));
+	for (const auto &pkt : in)
+		CHECK(fixer.Feed(pkt.data(), pkt.size()) == 0);
+	CHECK(fixer.GetStats().anchored);
+
+	/* カードが使えなくなる。以降の ECM の変化は中継できない */
+	fake.error = -EIO;
+	const std::size_t before = out.size() / 188;
+	const std::vector<std::uint8_t> video = Packet(kVideoPid, false, PesPayload(0x00, 7));
+	constexpr int kVideoPackets = 20000;
+	for (int i = 0; i < kVideoPackets; i++)
+		CHECK(fixer.Feed(video.data(), video.size()) == 0);
+	const std::size_t after = out.size() / 188;
+	/* 上限を超えた分が既に出ていて、その tsc は 0 のまま */
+	CHECK(after > before);
+	for (std::size_t i = before; i < after; i++)
+		CHECK(TscOf(out, i) == 0);
+	CHECK(fixer.GetStats().uncertain >= after - before);
+}
+
 /* INT の応答の読み取り (recpixy の ParseINT と同じ切り方と却下条件) */
 void TestParseCardInit()
 {
@@ -714,6 +755,7 @@ int main()
 	TestRelayError();
 	TestSectionTailInPointerField();
 	TestCapFlushFitsReceiverBuffer();
+	TestCapFlushAfterAnchorKeepsFlagZero();
 	TestPmtEsAdditionReflected();
 	TestParseCardInit();
 	if (failures) {

@@ -764,7 +764,13 @@ struct Dt181ParityFixer::Impl final {
 			stats.max_pending = pending.size();
 		if (pending.size() <= max_pending)
 			return 0;
-		return Flush(anchored ? cur_parity : 0);
+		/*
+		 * 上限での書き出しは、ECM のリレーが失敗するなどで区間の終わりを
+		 * 確認できないまま溜まった分に当たる。この間に parity が切り替わって
+		 * いても検出できないため、確定済みの cur_parity を推測で付けず、
+		 * フラグ 0 のまま出す (uncertain に数える)。
+		 */
+		return Flush(0);
 	}
 
 	/* ES の PID から、それを含む番組を返す */
