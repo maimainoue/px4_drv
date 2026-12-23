@@ -53,6 +53,12 @@ struct Card final {
 	SCARDHANDLE native_handle = 0;
 	std::vector<std::uint8_t> atr;
 	DWORD transmit_count = 0;
+	/*
+	 * カードの抜去を検出した接続。Windows の標準は、抜去後のハンドルが SCardReconnect
+	 * に成功するまで SCARD_W_REMOVED_CARD を返し続ける (同じ位置へカードを差し直しても
+	 * 自動では復帰しない)。差し直した別のカードへ古い状態で通信しないため、これに合わせる。
+	 */
+	bool removed = false;
 	std::mutex mutex;
 };
 
@@ -675,6 +681,11 @@ LONG CardStatus(SCARDHANDLE card_handle, Char *reader_names,
 	}
 	if ((reader_names && !reader_length) || (atr_buffer && !atr_length))
 		return SCARD_E_INVALID_PARAMETER;
+	if (card->removed) {
+		if (state)
+			*state = SCARD_UNKNOWN;
+		return SCARD_W_REMOVED_CARD;
+	}
 
 	bool present = false;
 	bool initialized = false;
@@ -682,6 +693,13 @@ LONG CardStatus(SCARDHANDLE card_handle, Char *reader_names,
 	LONG result = QueryStatus(*card->client, card->reader, present, initialized, atr);
 	if (result != SCARD_S_SUCCESS)
 		return result;
+	if (!present) {
+		/* リーダーが残ったままカードだけが抜かれた。標準は状態を不明にして REMOVED_CARD を返す */
+		card->removed = true;
+		if (state)
+			*state = SCARD_UNKNOWN;
+		return SCARD_W_REMOVED_CARD;
+	}
 	card->atr = atr;
 
 	if (reader_length) {
@@ -1090,6 +1108,16 @@ LONG WINAPI SCardReconnect(SCARDHANDLE card_handle, DWORD share_mode,
 	if (initialization == SCARD_UNPOWER_CARD || initialization == SCARD_EJECT_CARD)
 		return SCARD_E_UNSUPPORTED_FEATURE;
 	std::lock_guard<std::mutex> lock(card->mutex);
+	/* カードが無い間は、再接続しても通信できないため、状態を変えずに失敗させる */
+	bool present = false;
+	bool initialized = false;
+	std::vector<std::uint8_t> status_atr;
+	LONG status_result = QueryStatus(*card->client, card->reader, present, initialized,
+		status_atr);
+	if (status_result != SCARD_S_SUCCESS)
+		return status_result;
+	if (!present || !initialized)
+		return SCARD_E_NO_SMARTCARD;
 	px4::card_command::Command reconnect = {};
 	reconnect.code = px4::card_command::Code::RECONNECT;
 	reconnect.share_mode = share_mode == SCARD_SHARE_EXCLUSIVE
@@ -1105,7 +1133,11 @@ LONG WINAPI SCardReconnect(SCARDHANDLE card_handle, DWORD share_mode,
 		if (result != SCARD_S_SUCCESS)
 			return result;
 		card->atr.assign(command.atr, command.atr + command.atr_length);
+	} else {
+		/* 差し直した別のカードの ATR へ更新する */
+		card->atr = status_atr;
 	}
+	card->removed = false;
 	*active_protocol = SCARD_PROTOCOL_T1;
 	return SCARD_S_SUCCESS;
 }
@@ -1260,6 +1292,8 @@ LONG WINAPI SCardTransmit(SCARDHANDLE card_handle,
 		return SCARD_E_INVALID_PARAMETER;
 
 	std::lock_guard<std::mutex> lock(card->mutex);
+	if (card->removed)
+		return SCARD_W_REMOVED_CARD;
 	px4::card_command::Command command = {};
 	command.code = px4::card_command::Code::TRANSMIT;
 	command.data_length = send_length;
@@ -1270,6 +1304,24 @@ LONG WINAPI SCardTransmit(SCARDHANDLE card_handle,
 	if (result != SCARD_S_SUCCESS) {
 		if (result == SCARD_E_INSUFFICIENT_BUFFER)
 			*recv_length = command.data_length;
+		/*
+		 * 通信中に抜かれると、カードの応答が無く TIMEOUT や通信形式の不一致で失敗する。
+		 * 失敗の理由がカードの不在かを確かめ、抜去なら標準と同じく REMOVED_CARD にする。
+		 */
+		if (result == SCARD_E_NO_SMARTCARD) {
+			card->removed = true;
+			return SCARD_W_REMOVED_CARD;
+		}
+		if (result == SCARD_E_TIMEOUT || result == SCARD_E_NOT_TRANSACTED) {
+			bool present = true;
+			bool initialized = false;
+			std::vector<std::uint8_t> atr;
+			if (QueryStatus(*card->client, card->reader, present, initialized, atr) ==
+				SCARD_S_SUCCESS && !present) {
+				card->removed = true;
+				return SCARD_W_REMOVED_CARD;
+			}
+		}
 		return result;
 	}
 	if (*recv_length < command.data_length) {
