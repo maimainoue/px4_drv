@@ -274,8 +274,9 @@ void CardServer::CardConnection::Worker() noexcept
 
 			case card_command::Code::RECONNECT:
 			{
+				/* 接続していないのはデバイスの切断ではなく、呼び出しの誤り */
 				if (!card_) {
-					SetError(command, -ENODEV);
+					SetError(command, -EINVAL);
 					break;
 				}
 				auto requested_mode =
@@ -345,8 +346,9 @@ void CardServer::CardConnection::Worker() noexcept
 
 			case card_command::Code::RESET:
 			{
+				/* 接続していないのはデバイスの切断ではなく、呼び出しの誤り */
 				if (!card_) {
-					SetError(command, -ENODEV);
+					SetError(command, -EINVAL);
 					break;
 				}
 				std::vector<std::uint8_t> atr;
