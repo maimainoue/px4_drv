@@ -189,6 +189,7 @@ DriverHost_PX4 は、カードリーダー名ごとに `SharedCard` を共有し
 USB 切断後に、切断前から開いているハンドルで操作すると `SCARD_E_READER_UNAVAILABLE` が返ります。  
 Windows の標準の WinSCard も、複数のリーダーのうち開いている 1 台を抜くと、`SCardStatus`、`SCardTransmit`、`SCardReconnect`、`SCardBeginTransaction` がこの値で失敗します。  
 `SCARD_W_REMOVED_CARD` は、リーダーが残ったままカードだけが抜かれた場合の値で、切断を同じ値で返すとアプリケーションが「カードの抜き差し」と「リーダーの喪失」を区別できません。  
+リーダーを抜いた場合、抜去前のハンドルは差し直した後も `SCARD_E_READER_UNAVAILABLE` のままなので、`SCardDisconnect` で閉じて接続し直します。
 
 TVTest などの上位アプリケーションがカード接続や復号器を保持する場合、物理的な再挿入だけでは復号が再開されないことがあります。  
 ドライバ側は再挿入を検出して新しいセッションを開始できますが、上位層が再接続や ECM の再処理を行うかどうかは別の状態管理です。
