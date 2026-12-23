@@ -116,7 +116,14 @@ LONG MapError(px4::card_command::Error error)
 	case px4::card_command::Error::BUSY:
 		return SCARD_E_SHARING_VIOLATION;
 	case px4::card_command::Error::REMOVED:
-		return SCARD_W_REMOVED_CARD;
+		/*
+		 * REMOVED はカードではなくデバイスが利用できないこと (USB 切断) を表し、
+		 * macOS の IFD ハンドラーも IFD_NO_SUCH_DEVICE へ対応させている。
+		 * Windows の標準は、リーダーが消えると開いているハンドルの操作が
+		 * SCARD_E_READER_UNAVAILABLE で失敗し、SCARD_W_REMOVED_CARD は
+		 * リーダーが残ったままカードだけが抜かれた場合の値なので、区別して返す。
+		 */
+		return SCARD_E_READER_UNAVAILABLE;
 	case px4::card_command::Error::TIMEOUT:
 		return SCARD_E_TIMEOUT;
 	case px4::card_command::Error::PROTOCOL:

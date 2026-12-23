@@ -144,6 +144,13 @@ void CardServer::CardConnection::ReleaseCard() noexcept
 	share_mode_ = card_command::ShareMode::UNDEFINED;
 }
 
+bool CardServer::CardConnection::IsReaderCurrent() const
+{
+	auto current = card_parent_.device_manager_.FindCardReader(
+		card_->device->GetCardReaderName());
+	return current && current == card_->device;
+}
+
 void CardServer::CardConnection::SetError(card_command::Command &command,
 					  int error) const noexcept
 {
@@ -274,7 +281,17 @@ void CardServer::CardConnection::Worker() noexcept
 
 			case card_command::Code::RECONNECT:
 			{
+				/* 接続していないのはデバイスの切断ではなく、呼び出しの誤り */
 				if (!card_) {
+					SetError(command, -EINVAL);
+					break;
+				}
+				/*
+				 * 切断前から開いている接続では、共有モードの変更だけが成功して、
+				 * 再接続できたように見える。切断したデバイスは使えないまま
+				 * なので、Windows の標準と同じく利用できないものとして失敗させる。
+				 */
+				if (!IsReaderCurrent()) {
 					SetError(command, -ENODEV);
 					break;
 				}
@@ -345,8 +362,9 @@ void CardServer::CardConnection::Worker() noexcept
 
 			case card_command::Code::RESET:
 			{
+				/* 接続していないのはデバイスの切断ではなく、呼び出しの誤り */
 				if (!card_) {
-					SetError(command, -ENODEV);
+					SetError(command, -EINVAL);
 					break;
 				}
 				std::vector<std::uint8_t> atr;
@@ -387,6 +405,11 @@ void CardServer::CardConnection::Worker() noexcept
 			case card_command::Code::BEGIN_TRANSACTION:
 				if (!card_ || transaction_) {
 					SetError(command, -EINVAL);
+					break;
+				}
+				/* 切断したデバイスの排他区間は始めない (RECONNECT と同じ理由) */
+				if (!IsReaderCurrent()) {
+					SetError(command, -ENODEV);
 					break;
 				}
 				card_->io_mutex.lock();
