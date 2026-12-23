@@ -668,6 +668,41 @@ static void test_ts_synthetic(void)
 	CHECK(DEC.stats.output == 2 && DEC.stats.key_tables == 1 && DEC.stats.iv_updates == 1);
 }
 
+/*
+ * 鍵テーブルの count が範囲外の値のとき、-EPROTO で拒否し、鍵の状態を変えない。
+ * count を符号付きで受けていたころは、0x80000000 以上が負になって上限の検査をすり抜け、
+ * CTR の長さが巨大になって範囲外へ書き込んだ (0xffffffff でクラッシュした)。
+ */
+static void test_ts_key_count_range(void)
+{
+	static const u32 counts[] = { 0xffffffffu, 0x80000000u, 0x80000001u, 0x7fffffffu,
+				      0x00000101u, 0x00000200u, 5u };
+	static const u8 marker_head[7] = { 0x47, 0x00, 0x00, 0x20, 0xb7, 0x02, 0xb5 };
+	static const u8 magic[16] = { 0x61, 0xdd, 0x3c, 0x35, 0xee, 0xd8, 0x46, 0xb9,
+				      0x87, 0x12, 0xd6, 0xdd, 0x21, 0x08, 0xbe, 0xb3 };
+	u8 context[32], frag[188];
+	size_t n;
+
+	for (n = 0; n < sizeof(context); n++)
+		context[n] = (u8)(0x40 + n);
+	for (n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+		memset(&OUTB, 0, sizeof(OUTB));
+		CHECK(dt181_ts_init(&DEC, context, sizeof(context), sink_append, &OUTB) == 0);
+		memset(frag, 0, sizeof(frag));
+		memcpy(frag, marker_head, 7);
+		frag[7] = 0xf0;
+		memcpy(frag + 8, magic, 16);
+		/* index と last は 0 (フラグメント 1 個で完結)。table の先頭 4 バイトが count (BE32) */
+		frag[30] = (u8)(counts[n] >> 24);
+		frag[31] = (u8)(counts[n] >> 16);
+		frag[32] = (u8)(counts[n] >> 8);
+		frag[33] = (u8)counts[n];
+		/* 5 は上限の中だが、1 フラグメント (158 バイト) に収まる 36 + 5 * 32 = 196 を超える */
+		CHECK(dt181_ts_feed(&DEC, frag, sizeof(frag)) == -EPROTO);
+		CHECK(DEC.key_count == 0 && DEC.stats.key_tables == 0);
+	}
+}
+
 /* recpixy の TestTSDecoderResyncNoPanic (再同期の回帰) */
 static void test_ts_resync(void)
 {
@@ -720,6 +755,7 @@ int main(void)
 	test_session_end_to_end();
 	test_power_ordering();
 	test_ts_synthetic();
+	test_ts_key_count_range();
 	test_ts_resync();
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;

@@ -220,6 +220,16 @@ public:
 			const std::size_t ptr = payload[0];
 			if (ptr + 1 > payload_len)
 				return out;
+			/*
+			 * pointer_field の範囲は、直前のセクションの末尾。ここを読み捨てると、
+			 * 前のパケットから続いたセクションが完結せず、ECM などが 1 つ欠ける。
+			 * 続きを足して取り出してから、新しいセクションを先頭から組み直す。
+			 */
+			if (ptr > 0 && !buf_.empty() &&
+			    buf_.size() + ptr <= kMaxBuffered) {
+				buf_.insert(buf_.end(), payload + 1, payload + 1 + ptr);
+				Drain(out);
+			}
 			payload += 1 + ptr;
 			payload_len -= 1 + ptr;
 			buf_.clear();
@@ -228,12 +238,22 @@ public:
 		if (!payload_len)
 			return out;
 		buf_.insert(buf_.end(), payload, payload + payload_len);
-		if (buf_.size() > 8192) {
+		if (buf_.size() > kMaxBuffered) {
 			/* セクションにならないものを溜め込まないよう捨てる */
 			buf_.clear();
 			want_ = 0;
 			return out;
 		}
+		Drain(out);
+		return out;
+	}
+
+private:
+	static constexpr std::size_t kMaxBuffered = 8192;
+
+	/* buf_ の先頭から、完結したセクションを順に取り出す */
+	void Drain(std::vector<std::vector<std::uint8_t>> &out)
+	{
 		for (;;) {
 			if (!want_) {
 				if (buf_.size() < 3)
@@ -248,10 +268,8 @@ public:
 			if (SectionOk(section))
 				out.push_back(std::move(section));
 		}
-		return out;
 	}
 
-private:
 	std::vector<std::uint8_t> buf_;
 	std::size_t want_ = 0;	/* 集めたい長さ。0 なら見出し待ち */
 };
