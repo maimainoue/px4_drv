@@ -16,11 +16,6 @@ namespace px4 {
 namespace {
 
 constexpr std::size_t kPacketSize = 188;
-/*
- * parity 未確定のまま溜めるパケットの上限 (recpixy の maxPending と同じ)。
- * これを超えたら未確定のまま書き出す (メモリと遅延の歯止め)。
- */
-constexpr std::size_t kMaxPending = 16384;
 /* ECM の PID ごとに保持する鍵ペアの数 (recpixy の keepPairs と同じ) */
 constexpr std::size_t kKeepPairs = 4;
 /* リレーの 1 回の応答が入り切る大きさ (共通層のパケット上限、カードリンクと同じ) */
@@ -533,9 +528,16 @@ struct Dt181ParityFixer::Impl final {
 	int cur_pair = -1;	/* pairs[active_ecm_pid] の添字 */
 	int cur_parity = 0;	/* 2=even、3=odd */
 	Stats stats;
+	/*
+	 * parity 未確定のまま溜めるパケットの上限。これを超えたら、溜めた分を未確定のまま
+	 * 1 回で書き出す (メモリと遅延の歯止め)。既定は recpixy の maxPending と同じ 16384。
+	 */
+	std::size_t max_pending;
 
-	Impl(const Dt181CardInit &card_init, RelayFunction relay_fn, WriteFunction write_fn)
-		: init(card_init), relay(std::move(relay_fn)), write(std::move(write_fn))
+	Impl(const Dt181CardInit &card_init, RelayFunction relay_fn, WriteFunction write_fn,
+	     std::size_t max_pending_packets)
+		: init(card_init), relay(std::move(relay_fn)), write(std::move(write_fn)),
+		  max_pending(max_pending_packets ? max_pending_packets : kDefaultMaxPending)
 	{
 		tracker.on_ecm = [this](int ecm_pid, const std::vector<std::uint8_t> &section) {
 			OnEcm(ecm_pid, section);
@@ -758,9 +760,17 @@ struct Dt181ParityFixer::Impl final {
 
 	int MaybeCapFlush()
 	{
-		if (pending.size() <= kMaxPending)
+		if (pending.size() > stats.max_pending)
+			stats.max_pending = pending.size();
+		if (pending.size() <= max_pending)
 			return 0;
-		return Flush(anchored ? cur_parity : 0);
+		/*
+		 * 上限での書き出しは、ECM のリレーが失敗するなどで区間の終わりを
+		 * 確認できないまま溜まった分に当たる。この間に parity が切り替わって
+		 * いても検出できないため、確定済みの cur_parity を推測で付けず、
+		 * フラグ 0 のまま出す (uncertain に数える)。
+		 */
+		return Flush(0);
 	}
 
 	/* ES の PID から、それを含む番組を返す */
@@ -782,8 +792,8 @@ struct Dt181ParityFixer::Impl final {
 };
 
 Dt181ParityFixer::Dt181ParityFixer(const Dt181CardInit &init, RelayFunction relay,
-				   WriteFunction write)
-	: impl_(new Impl(init, std::move(relay), std::move(write)))
+				   WriteFunction write, std::size_t max_pending)
+	: impl_(new Impl(init, std::move(relay), std::move(write), max_pending))
 {
 }
 

@@ -704,13 +704,13 @@ void Dt181Device::FixerLoop()
 	const Dt181ParityFixer::Stats stats = fixer_->GetStats();
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
 		   "DT181 raw_fix: anchored=%d flips=%llu relabeled=%llu passed=%llu "
-		   "uncertain=%llu relay_ok=%d relay_ng=%d\n",
+		   "uncertain=%llu relay_ok=%d relay_ng=%d max_pending=%zu\n",
 		   stats.anchored ? 1 : 0,
 		   static_cast<unsigned long long>(stats.flips),
 		   static_cast<unsigned long long>(stats.relabeled),
 		   static_cast<unsigned long long>(stats.passed),
 		   static_cast<unsigned long long>(stats.uncertain),
-		   stats.relay_ok, stats.relay_ng);
+		   stats.relay_ok, stats.relay_ng, stats.max_pending);
 }
 
 /*
@@ -852,6 +852,16 @@ int Dt181Device::StartStream()
 			msg_err("DT181: INT response for raw_fix is invalid: %d\n", ret);
 			return ret;
 		}
+		/*
+		 * 未確定のまま溜める上限は、受信機のバッファの半分までにする。ECM のリレーが
+		 * 失敗し続けると、溜めた分を 1 回でまとめて書き出す。バッファと同じ大きさでは
+		 * そこへ収まらず、書き出しが失敗して受信全体が止まる (カードの抜去で実機確認)。
+		 * 通常時に溜まる最大は、実機 (ch27、raw_fix、3 分) で 2,960 パケットだったため、
+		 * 既定のバッファ 16,384 パケットの半分 8,192 は、通常の処理を切らない余裕がある。
+		 */
+		const std::size_t fixer_max_pending = (std::min)(
+			Dt181ParityFixer::kDefaultMaxPending,
+			static_cast<std::size_t>(receiver_packets_) / 2);
 		try {
 			fixer_.reset(new Dt181ParityFixer(card_init,
 				[this](const std::uint8_t *apdu, std::size_t apdu_len,
@@ -868,7 +878,7 @@ int Dt181Device::StartStream()
 						return -ENOBUFS;
 					buffer_->NotifyWrite();
 					return 0;
-				}));
+				}, fixer_max_pending));
 		} catch (const std::bad_alloc &) {
 			return -ENOMEM;
 		}

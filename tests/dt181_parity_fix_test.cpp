@@ -616,6 +616,109 @@ void TestPmtEsAdditionReflected()
 	CHECK(st.relay_ng == 0);
 }
 
+/*
+ * 受信機のバッファへ収まらない大きさの書き出しは失敗する (-ENOBUFS)。ECM のリレーが
+ * 失敗し続けて parity が確定しない間も、上限での書き出しがバッファへ収まり、
+ * 受信が続くこと。上限が書き出し先のバッファと同じ大きさだと、1 回の書き出しが
+ * バッファを超えて失敗し、受信全体が止まる (カードの抜去で実機確認)。
+ */
+void TestCapFlushFitsReceiverBuffer()
+{
+	constexpr std::size_t kBufferPackets = 64;
+	const auto run = [&](std::size_t max_pending, int &fail_ret, std::size_t &max_write,
+			     std::uint64_t &peak) {
+		cc_counter.clear();
+		FakeRelay fake;
+		fake.error = -EIO;	/* リレーが失敗し続ける (カードの抜去など) */
+		std::size_t total = 0;
+		max_write = 0;
+		px4::Dt181CardInit init;
+		init.system_key = kSysKey;
+		init.cbc_init = kCbcInit;
+		px4::Dt181ParityFixer fixer(init,
+			[&fake](const std::uint8_t *apdu, std::size_t apdu_len,
+				std::uint8_t *response, std::size_t capacity,
+				std::size_t &response_len) {
+				return fake.Relay(apdu, apdu_len, response, capacity, response_len);
+			},
+			[&](const std::uint8_t *, std::size_t length) {
+				const std::size_t packets = length / 188;
+				max_write = (std::max)(max_write, packets);
+				if (packets > kBufferPackets)
+					return -ENOBUFS;
+				total += packets;
+				return 0;
+			},
+			max_pending);
+		fail_ret = 0;
+		const std::vector<std::uint8_t> pat = SectionPacket(0, PatSection());
+		const std::vector<std::uint8_t> pmt = SectionPacket(kPmtPid, PmtSection());
+		fixer.Feed(pat.data(), pat.size());
+		fixer.Feed(pmt.data(), pmt.size());
+		const std::vector<std::uint8_t> video = Packet(kVideoPid, false, PesPayload(0x00, 7));
+		for (int i = 0; i < 1000 && !fail_ret; i++)
+			fail_ret = fixer.Feed(video.data(), video.size());
+		if (!fail_ret)
+			fail_ret = fixer.Close();
+		peak = fixer.GetStats().max_pending;
+		return total;
+	};
+	int ret = 0;
+	std::size_t max_write = 0;
+	std::uint64_t peak = 0;
+	/* 上限がバッファの 1/4: 何度書き出しても収まり、全パケットが出る */
+	std::size_t total = run(kBufferPackets / 4, ret, max_write, peak);
+	CHECK(ret == 0);
+	CHECK(max_write <= kBufferPackets / 4 + 1);
+	CHECK(total == 1002);
+	CHECK(peak == kBufferPackets / 4 + 1);
+	/* 上限がバッファと同じ: 1 回の書き出しがバッファを超えて失敗する (修正前の再現) */
+	run(kBufferPackets, ret, max_write, peak);
+	CHECK(ret == -ENOBUFS);
+	CHECK(max_write == kBufferPackets + 1);
+}
+
+/*
+ * 一度 parity を確定した後にリレーが失敗し続けても、上限での書き出しは
+ * 確定済みの parity を推測で付けず、フラグ 0 で出す
+ */
+void TestCapFlushAfterAnchorKeepsFlagZero()
+{
+	cc_counter.clear();
+	const std::vector<std::uint8_t> ecm0_content = {
+		'E', 'C', 'M', '-', 'C', 'O', 'N', 'T', 'E', 'N', 'T', '-',
+		'0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 'A',
+	};
+	FakeRelay fake;
+	fake.keys[std::string(ecm0_content.begin(), ecm0_content.end())] = { kOddA, kEvenA };
+	std::vector<std::uint8_t> out;
+	auto fixer = MakeFixer(fake, out);
+
+	std::vector<std::vector<std::uint8_t>> in;
+	in.push_back(SectionPacket(0, PatSection()));
+	in.push_back(SectionPacket(kPmtPid, PmtSection()));
+	in.push_back(SectionPacket(kEcmPid, EcmSection(ecm0_content)));
+	in.push_back(ScrambledPacket(kVideoPid, true, PesPayload(0xe0, 3), 3, kOddA, kEvenA));
+	in.push_back(ScrambledPacket(kVideoPid, false, PesPayload(0x00, 4), 3, kOddA, kEvenA));
+	for (const auto &pkt : in)
+		CHECK(fixer.Feed(pkt.data(), pkt.size()) == 0);
+	CHECK(fixer.GetStats().anchored);
+
+	/* カードが使えなくなる。以降の ECM の変化は中継できない */
+	fake.error = -EIO;
+	const std::size_t before = out.size() / 188;
+	const std::vector<std::uint8_t> video = Packet(kVideoPid, false, PesPayload(0x00, 7));
+	constexpr int kVideoPackets = 20000;
+	for (int i = 0; i < kVideoPackets; i++)
+		CHECK(fixer.Feed(video.data(), video.size()) == 0);
+	const std::size_t after = out.size() / 188;
+	/* 上限を超えた分が既に出ていて、その tsc は 0 のまま */
+	CHECK(after > before);
+	for (std::size_t i = before; i < after; i++)
+		CHECK(TscOf(out, i) == 0);
+	CHECK(fixer.GetStats().uncertain >= after - before);
+}
+
 /* INT の応答の読み取り (recpixy の ParseINT と同じ切り方と却下条件) */
 void TestParseCardInit()
 {
@@ -651,6 +754,8 @@ int main()
 	TestHoldCapFlush();
 	TestRelayError();
 	TestSectionTailInPointerField();
+	TestCapFlushFitsReceiverBuffer();
+	TestCapFlushAfterAnchorKeepsFlagZero();
 	TestPmtEsAdditionReflected();
 	TestParseCardInit();
 	if (failures) {
