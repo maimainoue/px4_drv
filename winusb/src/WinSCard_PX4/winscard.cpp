@@ -38,6 +38,13 @@ struct Context final {
 	/* System32 へ直接転送中の待機だけをネイティブ SCardCancel() の対象にする */
 	std::atomic<unsigned int> native_wait_count{ 0 };
 	SCARDCONTEXT native_context = 0;
+	/*
+	 * このコンテキストの SCardGetStatusChange() が列挙した PX4 リーダー名。
+	 * Windows の標準は、監視中のリーダーが取り外されると SCARD_E_NO_READERS_AVAILABLE
+	 * を返し、一度も存在しない名前の SCARD_E_UNKNOWN_READER とは区別する。
+	 */
+	std::mutex seen_mutex;
+	std::set<std::wstring> seen_px4_readers;
 };
 
 enum class CardBackend {
@@ -352,6 +359,17 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 		/* リーダー0台でも接続を保持し、同じ DriverHost で後から追加された機器を検出する */
 		px4_readers.clear();
 	}
+	{
+		std::lock_guard<std::mutex> lock(context->seen_mutex);
+		context->seen_px4_readers.insert(px4_readers.begin(), px4_readers.end());
+	}
+	/* 以前は列挙できたが今は存在しない PX4 リーダー (USB 抜去) */
+	const auto is_removed_px4_reader = [&](const std::wstring &name) {
+		if (std::find(px4_readers.begin(), px4_readers.end(), name) != px4_readers.end())
+			return false;
+		std::lock_guard<std::mutex> lock(context->seen_mutex);
+		return context->seen_px4_readers.count(name) != 0;
+	};
 
 	/* PX4 を含まない監視は Windows 標準へ一括転送し、待機精度と状態値をそのまま維持する */
 	bool requires_combined_wait = false;
@@ -366,6 +384,8 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 			reader = ToWide(states[index].szReader);
 		else
 			reader = states[index].szReader;
+		if (is_removed_px4_reader(reader))
+			return SCARD_E_NO_READERS_AVAILABLE;
 		if (reader == px4::winscard::PNP_NOTIFICATION ||
 			std::find(px4_readers.begin(), px4_readers.end(), reader) !=
 			px4_readers.end()) {
@@ -442,9 +462,9 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 				std::vector<std::uint8_t> atr;
 				LONG result = QueryStatus(*px4_client, reader, present, initialized, atr);
 				DWORD event_state;
-				/* Windows は不明なリーダーを以後の監視対象から外す */
+				/* 待機中に DriverHost の一覧から消えたリーダーは、取り外しとして通知する */
 				if (result == SCARD_E_UNKNOWN_READER)
-					event_state = SCARD_STATE_UNKNOWN | SCARD_STATE_IGNORE;
+					return SCARD_E_NO_READERS_AVAILABLE;
 				else if (result != SCARD_S_SUCCESS)
 					return result;
 				else
