@@ -36,6 +36,7 @@
 #include "ut100b_device.h"
 #include "hz2w_device.h"
 #include "t2hybrid_device.h"
+#include "fsusb2n_device.h"
 
 /*
  * fallthrough は Linux 5.4 で追加されたため、それより古いカーネルでは 5.4 と同じ定義を置く
@@ -133,6 +134,11 @@
 #endif
 #define SIANO_USB_MAX_CHRDEV	(SIANO_USB_MAX_DEVICE * SIANO_CHRDEV_NUM)
 
+#ifndef FSUSB2N_USB_MAX_DEVICE
+#define FSUSB2N_USB_MAX_DEVICE	16
+#endif
+#define FSUSB2N_USB_MAX_CHRDEV	(FSUSB2N_USB_MAX_DEVICE * FSUSB2N_CHRDEV_NUM)
+
 
 struct px4_usb_context {
 	enum px4_usb_device_type type;
@@ -153,6 +159,7 @@ struct px4_usb_context {
 		struct ut100b_device ut100b;
 		struct hz2w_device hz2w;
 		struct t2hybrid_device t2hybrid;
+		struct fsusb2n_device fsusb2n;
 	} ctx;
 };
 
@@ -375,6 +382,14 @@ static int px4_usb_probe(struct usb_interface *intf,
 						&ctx->quit_completion);
 			break;
 
+		case USB_PID_KEIAN_KTV_FSUSB2N:
+			/* EM2874 のブリッジ。IT930x ではないため、px4_usb_init_bridge は使わない */
+			ctx->type = FSUSB2N_USB_DEVICE;
+			ret = fsusb2n_device_init(&ctx->ctx.fsusb2n, dev, intf,
+						  px4_usb_chrdev_ctx[FSUSB2N_USB_DEVICE],
+						  &ctx->quit_completion);
+			break;
+
 		default:
 			ret = -EINVAL;
 			break;
@@ -592,6 +607,11 @@ static void px4_usb_disconnect(struct usb_interface *intf)
 		wait_for_completion(&ctx->quit_completion);
 		break;
 
+	case FSUSB2N_USB_DEVICE:
+		fsusb2n_device_term(&ctx->ctx.fsusb2n);
+		wait_for_completion(&ctx->quit_completion);
+		break;
+
 	default:
 		/* unknown device */
 		break;
@@ -648,6 +668,8 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_SIANO, USB_PID_QUIXUN_QRS_UT100B, 0) },
 	/* 複合デバイスのうち、TS の isochronous エンドポイントを持つインターフェース 2 だけを受け持つ */
 	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_ASTROMETA, USB_PID_ASTROMETA_T2HYBRID, 2) },
+	/* 慶安 KTV-FSUSB2N / KTV-FSPCIE。TS のインターフェース 0 だけを受け持つ */
+	{ USB_DEVICE_INTERFACE_NUMBER(0x0511, USB_PID_KEIAN_KTV_FSUSB2N, 0) },
 	{ 0 }
 };
 
@@ -810,6 +832,14 @@ int px4_usb_register(void)
 		goto fail_siano;
 	}
 
+	ret = ptx_chrdev_context_create("fsusb2n", "fsusb2nvideo",
+					FSUSB2N_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[FSUSB2N_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"fsusb2n\") failed.\n");
+		goto fail_fsusb2n;
+	}
+
 	ret = usb_register(&px4_usb_driver);
 	if (ret) {
 		pr_err("px4_usb_register: usb_register() failed.\n");
@@ -819,6 +849,9 @@ int px4_usb_register(void)
 	return 0;
 
 fail_usb:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[FSUSB2N_USB_DEVICE]);
+
+fail_fsusb2n:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
 
 fail_siano:
@@ -873,6 +906,7 @@ fail:
 void px4_usb_unregister(void)
 {
 	usb_deregister(&px4_usb_driver);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[FSUSB2N_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);

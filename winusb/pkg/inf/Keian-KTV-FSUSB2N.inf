@@ -1,0 +1,38 @@
+; Keian KTV-FSUSB2N / KTV-FSPCIE: USB 0511:0029 (Empia EM2874)
+; The device is bound to WinUSB itself. The same USB ID is not claimed by any other INF in this package.
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=12/06/2026,26.12.06.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=FSUSB2N_WinUSB,ntx86,ntamd64,ntarm64
+
+[FSUSB2N_WinUSB.ntx86]
+%FSUSB2N.DeviceDesc%=FSUSB2N.DeviceInstall,USB\VID_0511&PID_0029
+[FSUSB2N_WinUSB.ntamd64]
+%FSUSB2N.DeviceDesc%=FSUSB2N.DeviceInstall,USB\VID_0511&PID_0029
+[FSUSB2N_WinUSB.ntarm64]
+%FSUSB2N.DeviceDesc%=FSUSB2N.DeviceInstall,USB\VID_0511&PID_0029
+
+[FSUSB2N.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=FSUSB2N.DeviceSetup.AddProperty
+[FSUSB2N.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[FSUSB2N.DeviceInstall.HW]
+AddReg=FSUSB2N.DeviceSetup.AddReg
+[FSUSB2N.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{1E72FF25-5D21-4C8D-9C95-D6DC752DB026}"
+
+[FSUSB2N.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+FSUSB2N.DeviceDesc="Keian KTV-FSUSB2N/FSPCIE ISDB-T Receiver (WinUSB)"

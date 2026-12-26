@@ -131,6 +131,9 @@ extern "C" RESPONSECODE IFDHCreateChannelByName(DWORD Lun, LPSTR DeviceName)
 			if (power_on_failed)
 				power_on_retried = true;
 			if (!power_on_failed) {
+				/* 最大ブロックの照会は電源投入の後に失敗するため、切断 (-ENODEV) でも登録待ちとして再試行せず、失敗した操作名を保つ */
+				if (ret && std::strcmp(failed_operation, "PX4_CARD_GET_MAX_BLOCK") == 0)
+					break;
 				if (ret != -ENODEV && ret != -ENOENT && ret != -EACCES)
 					break;
 				if (DeviceName[0] == '/')
