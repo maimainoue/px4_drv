@@ -186,6 +186,22 @@ DriverHost_PX4 は、カードリーダー名ごとに `SharedCard` を共有し
 この処理は ATR、IFSC、CRC 設定、T=1 の送受信連番をすべて初期値へ戻します。  
 次の APDU はカードの再検出とリセットから始まるため、壊れたセッションの続きが送られることはありません。
 
+USB 切断後に、切断前から開いているハンドルで操作すると `SCARD_E_READER_UNAVAILABLE` が返ります。  
+Windows の標準の WinSCard も、複数のリーダーのうち開いている 1 台を抜くと、`SCardStatus`、`SCardTransmit`、`SCardReconnect`、`SCardBeginTransaction` がこの値で失敗します。  
+`SCARD_W_REMOVED_CARD` は、リーダーが残ったままカードだけが抜かれた場合の値で、切断を同じ値で返すとアプリケーションが「カードの抜き差し」と「リーダーの喪失」を区別できません。  
+リーダーを抜いた場合、抜去前のハンドルは差し直した後も `SCARD_E_READER_UNAVAILABLE` のままなので、`SCardDisconnect` で閉じて接続し直します。
+
+リーダーが残ったままカードだけを抜くと、`SCardStatus`、`SCardState`、`SCardTransmit` が `SCARD_W_REMOVED_CARD` で失敗します。  
+Windows の標準の WinSCard も、外付けリーダーでカードだけを抜くと同じ値を返し、同じ位置へカードを差し直しても、`SCardReconnect` が成功するまでそのハンドルの操作は同じ値で失敗します。  
+差し直した別のカードへ古い状態で通信しないため、ハンドルは抜去を検出した時点で REMOVED_CARD の状態に入り、`SCardReconnect` が成功したときに戻ります。  
+カードが無い間の `SCardReconnect` は `SCARD_E_NO_SMARTCARD` で失敗し、ハンドルの状態は変わりません。  
+カードの無いリーダーへの `SCardConnect` は、標準と同じく `SCARD_W_REMOVED_CARD` で失敗します。  
+通信中に抜かれて TIMEOUT や通信形式の不一致で失敗した場合も、その直後にカードの有無を確認し、不在なら `SCARD_W_REMOVED_CARD` を返します。  
+
+監視中のリーダーが USB 切断で一覧から消えた後の `SCardGetStatusChange*()` は、標準と同じく `SCARD_E_NO_READERS_AVAILABLE` で失敗します。  
+同じコンテキストで一度も列挙されていない名前は、従来どおり `SCARD_E_UNKNOWN_READER` の扱いです。  
+標準は最後の 1 台を抜くと `SCARD_E_SERVICE_STOPPED` を返しますが、PX4 にはサービス停止に当たる状態が無いため、台数にかかわらず `SCARD_E_NO_READERS_AVAILABLE` です。
+
 TVTest などの上位アプリケーションがカード接続や復号器を保持する場合、物理的な再挿入だけでは復号が再開されないことがあります。  
 ドライバ側は再挿入を検出して新しいセッションを開始できますが、上位層が再接続や ECM の再処理を行うかどうかは別の状態管理です。
 
