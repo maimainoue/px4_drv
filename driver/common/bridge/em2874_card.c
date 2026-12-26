@@ -43,6 +43,14 @@ static int em2874_card_wait_ready(struct em2874 *dev, u64 deadline, u32 first_wa
 		u8 status;
 		int ret = em2874_reg_read_dl(dev, deadline, EM2874_REG_CARD_STATUS, &status);
 
+		/*
+		 * 状態の読み出し (0x70) は、WinUSB の制御転送が、まれに ERROR_GEN_FAILURE (-EIO) で失敗する。
+		 * 実機 (Windows、受信とカードの同時負荷) では、約 1 万回の往復に 1 回の割合で出て、直後の読み出しは成功した。
+		 * 読み出しは何度繰り返しても機器の状態を変えないため、1 回だけ読み直す。再試行は期限の内に限り (読み出しが期限を確かめる)、
+		 * 書き込みと他のエラー (-EPIPE を含む。回復は未確認) には広げない。
+		 */
+		if (ret == -EIO)
+			ret = em2874_reg_read_dl(dev, deadline, EM2874_REG_CARD_STATUS, &status);
 		if (ret)
 			return ret;
 		if (status == EM2874_CARD_STATUS_READY)

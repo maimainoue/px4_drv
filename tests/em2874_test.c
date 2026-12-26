@@ -55,6 +55,8 @@ struct mock {
 	/* calls が fail_at (0 起点) に達した転送で、fail_ret を返す。-1 は注入しない。 */
 	int fail_at;
 	int fail_ret;
+	/* fail_at から連続して失敗させる転送の数 (既定 1) */
+	int fail_n;
 	/* calls が short_at に達した転送で、長さを 1 バイト短く返す。-1 は注入しない。 */
 	int short_at;
 
@@ -108,7 +110,7 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 		if (!in)
 			memcpy(x->data, buf, len < sizeof(x->data) ? len : sizeof(x->data));
 	}
-	if (m->fail_at >= 0 && n == (unsigned int)m->fail_at)
+	if (m->fail_at >= 0 && n >= (unsigned int)m->fail_at && n < (unsigned int)(m->fail_at + m->fail_n))
 		return m->fail_ret;
 
 	if (m->expect) {
@@ -203,6 +205,7 @@ static void mock_reset(struct mock *m)
 {
 	memset(m, 0, sizeof(*m));
 	m->fail_at = -1;
+	m->fail_n = 1;
 	m->short_at = -1;
 	m->chip_id = EM2874_CHIP_ID_EM2874;
 	m->now = 1000;
@@ -765,6 +768,48 @@ static void test_i2c_done_rechecks_deadline(void)
 	CHECK(em2874_i2c_read(&dev, 0xa0, d, 1) == 0 && d[0] == 0x55);
 }
 
+static void test_card_status_read_retries_once(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	static const u8 ifs_req[] = { 0x00, 0xc1, 0x01, 0xfe, 0x3e };
+	static const u8 ifs_resp[] = { 0x00, 0xe1, 0x01, 0xfe, 0x1e };
+	unsigned int base;
+
+	/* 状態の読み出しが -EIO で 1 回失敗しても、読み直して往復が成功する */
+	setup_ready(&m, &dev);
+	memcpy(m.card_rx, ifs_resp, sizeof(ifs_resp));
+	m.card_len = sizeof(ifs_resp);
+	base = m.calls;
+	m.fail_at = (int)base;	/* 往復の最初の転送が、前の完了を確かめる状態の読み出し */
+	m.fail_ret = -EIO;
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == 0);
+	CHECK(m.log[base].request == 0x00 && m.log[base].index == EM2874_REG_CARD_STATUS &&
+	      m.log[base + 1].request == 0x00 && m.log[base + 1].index == EM2874_REG_CARD_STATUS);
+
+	/* 続けて 2 回失敗したときは、2 回目を返す (再試行は 1 回だけ) */
+	setup_ready(&m, &dev);
+	m.fail_at = (int)m.calls;
+	m.fail_n = 2;
+	m.fail_ret = -EIO;
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == -EIO);
+	CHECK(m.calls == (unsigned int)m.fail_at + 2);
+
+	/* -EPIPE と -ETIMEDOUT は再試行しない */
+	setup_ready(&m, &dev);
+	m.fail_at = (int)m.calls;
+	m.fail_ret = -EPIPE;
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == -EPIPE);
+	CHECK(m.calls == (unsigned int)m.fail_at + 1);
+
+	/* 書き込みの失敗は再試行しない (完了の確認の後の、0x72 への書き込みが失敗する) */
+	setup_ready(&m, &dev);
+	m.fail_at = (int)m.calls + 1;
+	m.fail_ret = -EIO;
+	CHECK(em2874_card_write(&dev, ifs_req, sizeof(ifs_req)) == -EIO);
+	CHECK(m.calls == (unsigned int)m.fail_at + 1);
+}
+
 static void test_card_success_rechecks_deadline(void)
 {
 	struct mock m;
@@ -1192,6 +1237,7 @@ int main(void)
 	test_card_reset_error_status_is_eio();
 	test_card_reset_atr_timeout();
 	test_card_success_rechecks_deadline();
+	test_card_status_read_retries_once();
 	test_i2c_done_rechecks_deadline();
 	test_card_reset_length_errors();
 	test_card_reset_discards_old_response();
