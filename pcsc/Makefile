@@ -14,7 +14,7 @@ MACOS_INFO := $(MACOS_BUNDLE)/Info.plist
 # SIP が有効な macOS では /usr/libexec 配下へ書き込めないため、/usr/local 配下を既定にする。
 MACOS_IFD_DIR ?= /usr/local/libexec/SmartCardServices/drivers
 MACOS_BUNDLE_DIR := $(BUILD)/ifd-px4.bundle
-MACOS_SOURCES := ifdhandler_macos.cpp
+MACOS_SOURCES := ifdhandler_socket.cpp
 MACOS_HEADERS := $(ROOT)/host/common/card_command.hpp vendor/ifdhandler.h
 
 CPPFLAGS += -I$(ROOT)/host/common -Ivendor -I$(MACOS_PCSC_HEADERS) -I.
@@ -61,14 +61,20 @@ CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -pthread
 SOURCES := ifdhandler.cpp linux_card_device.cpp $(SHARED)/smart_card.cpp
 HEADERS := linux_card_device.hpp $(SHARED)/card_device.hpp $(SHARED)/smart_card.hpp $(ROOT)/include/px4_card_ioctl.h
+SOCK_SOURCES := ifdhandler_socket.cpp
+SOCK_HEADERS := $(ROOT)/host/common/card_command.hpp
 
-all: $(BUILD)/libifd-px4.so
+all: $(BUILD)/libifd-px4.so $(BUILD)/libifd-px4-sock.so
 
 $(BUILD):
 	mkdir -p $@
 
 $(BUILD)/libifd-px4.so: $(SOURCES) $(HEADERS) exports.map | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -shared $(SOURCES) $(LDFLAGS) -Wl,--version-script=exports.map -o $@
+
+# ソケット方式はカードパイプの IPC 定義 (host/common) を使うため、include パスを足す
+$(BUILD)/libifd-px4-sock.so: $(SOCK_SOURCES) $(SOCK_HEADERS) exports.map | $(BUILD)
+	$(CXX) $(CPPFLAGS) -I$(ROOT)/host/common $(CXXFLAGS) -fPIC -shared $(SOCK_SOURCES) $(LDFLAGS) -Wl,--version-script=exports.map -o $@
 
 $(BUILD)/smart_card_state_test: $(ROOT)/winusb/tests/smart_card_state_test.cpp $(SHARED)/smart_card.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(SHARED)/smart_card.cpp $(LDFLAGS) -o $@
@@ -94,6 +100,8 @@ install: all
 	test -n "$(USBDROPDIR)"
 	install -D -m 0755 $(BUILD)/libifd-px4.so $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux/libifd-px4.so
 	install -D -m 0644 Info.plist $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Info.plist
+	install -D -m 0755 $(BUILD)/libifd-px4-sock.so $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents/Linux/libifd-px4-sock.so
+	install -D -m 0644 Info-sock.plist $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents/Info.plist
 
 # USBDROPDIR には他の IFD ハンドラーも配置されるため、install で作成したファイルとバンドルのディレクトリだけを削除する
 uninstall:
@@ -101,6 +109,10 @@ uninstall:
 	rm -f $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux/libifd-px4.so $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Info.plist
 	if [ -d $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle ]; then \
 	rmdir $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle; \
+	fi
+	rm -f $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents/Linux/libifd-px4-sock.so $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents/Info.plist
+	if [ -d $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle ]; then \
+	rmdir $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents/Linux $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle/Contents $(DESTDIR)$(USBDROPDIR)/ifd-px4-sock.bundle; \
 	fi
 
 .PHONY: all check install integration-build uninstall
