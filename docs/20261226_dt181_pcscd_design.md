@@ -1,0 +1,77 @@
+# PIX-DT181-PU0 の pcscd 経路 (ソケット方式 IFD ハンドラーの Linux 対応) 設計メモ
+
+Issue #2 への対応。構造を変える前に、方式と維持する契約をここへ記録する。
+
+## 背景
+
+PIX-DT181-PU0 はユーザー空間ホスト専用の機種で、カーネルモジュールは対応していない。
+このため、カーネルが作る `/dev/px4card/<ID>` を前提にした Linux 版 IFD ハンドラー
+(`pcsc/ifdhandler.cpp`) からは pcscd 経由で届かない。
+
+macOS 版の IFD ハンドラー (`pcsc/ifdhandler_macos.cpp`) は、起動中の DriverHost_PX4 の
+カードパイプ (Unix ソケット `px4_card_pipe.sock`) へ PC/SC の操作を委譲する方式で、
+IFD ハンドラー自体は機種非依存にできている。カードパイプのサーバー (CardServer) は
+Linux 版のユーザー空間ホストでも同じ契約で動くため、この方式を Linux で使えるように
+すれば、DT181 を含むユーザー空間専用の機種を pcscd 経由で扱える。
+
+## 決めたこと
+
+### D1. ソケット方式のソースは macOS / Linux で共有する
+
+`pcsc/ifdhandler_macos.cpp` を `pcsc/ifdhandler_socket.cpp` へ改名し、両 OS の
+ビルドで使う。OS 差は次の 4 点に閉じ込め、選択ロジックと IFD の状態遷移は共有する。
+
+- ヘッダー: macOS は Apple の PCSC フレームワークの宣言、Linux は pcsc-lite の
+  `<ifdhandler.h>` を使う。
+- SIGPIPE: macOS は `SO_NOSIGPIPE`、Linux は `send()` の `MSG_NOSIGNAL` で抑える。
+  どちらも、カードパイプの切断をシグナルではなく戻り値で扱うためのものである。
+- ログ: macOS は syslog、Linux は pcsc-lite の `Log*` (カーネル方式と同じ) を使う。
+- USB 機器の列挙: macOS は IOKit を使う。Linux の pcscd は
+  `IFDHCreateChannelByName` の DeviceName に USB のバス番号とデバイス番号を必ず
+  含める (`usb:<VID>/<PID>:libudev:<IF>:/dev/bus/usb/<BUS>/<DEV>`) ため、
+  機種名だけから個体を選ぶ分岐は Linux では使わない。Linux の選択は、
+  バス:アドレスのハッシュでの照合 → 候補が 1 台だけのときの選択 → 失敗、の順とする。
+  ホスト側のリーダー名の ID は libusb のデバイスパス (`<BUS>:<ADDRESS>`) の
+  FNV-1a ハッシュで、IFD 側の `HashDevicePath` と同じ計算であることを
+  `macos/src/DriverHost_PX4/device_base.cpp` で確認した。
+
+### D2. Linux ではバンドルを分ける
+
+pcscd は Info.plist の VID/PID が一致するバンドルの IFD ハンドラーを読み込む。
+DT181 の VID/PID をカーネル方式の `Info.plist` へ加えると、カーネル方式の
+ハンドラーが割り当てられて `/dev/px4card` を探し続け、登録に失敗する。
+そのため Linux ではソケット方式専用のバンドルを分ける。
+
+- バンドル: `ifd-px4-sock.bundle`、ライブラリは `libifd-px4-sock.so`、
+  登録は `pcsc/Info-sock.plist`。
+- `Info-sock.plist` へ登録するのは、ユーザー空間ホスト専用でカーネルモジュールが
+  対応していない機種だけとする。現時点では PIX-DT181-PU0 (06b8:102b) のみ。
+  カーネル方式と VID/PID が重なる登録は置かない (どちらのハンドラーが割り当て
+  られるか曖昧になるため)。
+- カーネル方式の `libifd-px4.so` と `Info.plist` には手を入れない。既存機種の
+  検証済みの経路を、この変更の影響範囲から外すためである。
+
+### D3. DT181 をリーダー登録へ加える
+
+- `Info-sock.plist` (Linux ソケット方式) と `Info-macos.plist` (macOS) の両方へ、
+  06b8:102b と `PIXELA PIX-DT181-PU0 Smart Card Reader` を加える。
+- ハンドラーの `READER_PREFIXES` と `MODEL_USB_IDS` へ DT181 を加える
+  (リーダー名の ID 抽出と、macOS の機種名分岐で必要)。
+- macOS の実機確認は今回の対象外で、登録とビルドまでを行う。確認範囲は
+  `docs/devices/dt181.md` の未確認へ残す。
+
+## 受け入れ条件 (Issue #2、VM 101 の実機)
+
+- pcscd に IFD ハンドラーを登録し、`pcsc_scan` でリーダーと ATR `3B 80 01 81`
+  (合成値) が見える。
+- `SCardTransmit` で `90 32` が SW `9000` とカード ID を返す。
+- pcscd がリーダーを開いている間も、受信中の TS にドロップが出ない
+  (`pcsc/README.md` の要件)。
+
+## 試験
+
+- `make -C pcsc` で両方式のハンドラーがビルドできること、`make -C pcsc check`
+  (既存の試験 + Info.plist 類の検査) が通ること。検査には、DT181 が
+  `Info-sock.plist` と `Info-macos.plist` にあり、カーネル方式の `Info.plist`
+  には無いことの確認を加える。
+- 実機確認は受け入れ条件の 3 点を VM 101 で行う。
