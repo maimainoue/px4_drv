@@ -508,19 +508,34 @@ int Dt181Device::Bulk(bool in, u8 endpoint, void *buffer, std::size_t length,
 					  sizeof(pipe_timeout), &pipe_timeout))
 			return -EIO;
 	}
+	/*
+	 * USB 抜去の直後は、SetAvailability(false) が反映される前に転送が先に失敗する。
+	 * この失敗を -EIO にすると、カードの要求が SCARD_F_INTERNAL_ERROR で返り、
+	 * 切断として扱われない。他の機種と同じく -ENODEV へ変換する。
+	 */
+	const auto transfer_error = [](DWORD error) {
+		if (error == ERROR_SEM_TIMEOUT)
+			return -ETIMEDOUT;
+		/* certify は -EIO だけを猶予時間内に再試行するため、切断と確定できる値だけを -ENODEV にする */
+		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE)
+			return -ENODEV;
+		return -EIO;
+	};
 	if (in) {
 		ULONG transferred = 0;
 		if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
 				     static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-				     &transferred, nullptr))
-			return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
+				     &transferred, nullptr)) {
+			return transfer_error(GetLastError());
+		}
 		return static_cast<int>(transferred);
 	}
 	ULONG transferred = 0;
 	if (!WinUsb_WritePipe(usb_dev_.winusb, endpoint,
 			      static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-			      &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
+			      &transferred, nullptr)) {
+		return transfer_error(GetLastError());
+	}
 	return static_cast<int>(transferred);
 #endif
 }
