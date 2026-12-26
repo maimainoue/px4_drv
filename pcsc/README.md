@@ -86,9 +86,18 @@ IFD ハンドラーは USB 切断以外の失敗ではその場で1回だけ検�
 
 `pcsc_scan` の表示だけでは APDU の成功や TS 受信への影響を確認できません。APDU と受信を同時に行い、応答、TS 同期、TEI、continuity counter、受信停止の有無を記録する実機試験が別途必要です。
 
+## Linux のソケット方式 IFD ハンドラー
+
+ユーザー空間ホスト専用でカーネルモジュールが対応していない機種 (PIX-DT181-PU0) は、`/dev/px4card/<ID>` が生えないため、カーネル方式の IFD ハンドラーからは届きません。  
+Linux でも macOS と同じソケット方式を使い、bundle を分けて `ifd-px4-sock.bundle` (`libifd-px4-sock.so`) として配置します。ソースは macOS と共通の `ifdhandler_socket.cpp` で、OS 差はヘッダー、SIGPIPE の抑え方 (`SO_NOSIGPIPE` / `MSG_NOSIGNAL`)、ログの出力先、USB 機器の列挙方法に閉じ込めています。  
+登録は `Info-sock.plist` で行い、ユーザー空間ホスト専用の機種だけを載せます。カーネル方式の `Info.plist` と VID/PID が重なる登録は置きません。重ねると、どちらのハンドラーが割り当てられるかが曖昧になるためです。
+
+Linux の pcscd は `IFDHCreateChannelByName` の DeviceName に USB のバス番号とデバイス番号を必ず含めるため、リーダーの選択はバス:アドレスのハッシュでの照合が主経路になります。機種名だけから個体を選ぶ分岐 (Apple の IFD ホスト向け) は Linux では使いません。  
+カードパイプの場所は、DriverHost_PX4 と同じ `PX4_RUNTIME_DIR` (未指定なら `/tmp`) の `px4_card_pipe.sock` です。pcscd の環境で `PX4_RUNTIME_DIR` を変える場合は、DriverHost_PX4 と同じディレクトリを指定してください。
+
 ## macOS の IFD ハンドラー
 
-macOS 用 bundle は `ifdhandler_macos.cpp` と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02) を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
+macOS 用 bundle は `ifdhandler_socket.cpp` (Linux のソケット方式と共通) と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02)、PIX-DT181-PU0 を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
 
 PC/SC の USB `DeviceName` からバス番号とデバイス番号を読み取れる場合は、DriverHost_PX4 が使う同じ `BUS:ADDRESS` から reader ID を照合します。同一機種が複数台あり、一意に照合できないときは誤ったカードへ接続せず IFD の登録を失敗させます。DeviceName からバス番号とデバイス番号を読み取れないか照合できず、DriverHost_PX4 が公開する内蔵カードリーダーが1台だけの場合は、その候補を選びます。
 
