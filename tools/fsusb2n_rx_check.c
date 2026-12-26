@@ -7,8 +7,9 @@
  * 内蔵カードは、ATR の取得と、T=1 の IFS、B-CAS の初期化条件設定 (90 30 00 00 00) の往復を行う。
  * 選局できるのは UHF 13〜62ch (fsusb2n_tuner.h)。--channels で周期ごとに切り替える。
  *
- * カーネルのドライバーがこの機器へ結び付いていないこと (em28xx は PID 0x0029 を持たない) と、
- * 他のプロセスが機器を開いていないことが前提。他のプロセスは止めない。
+ * カーネルのドライバー (px4_usb) がこの機器へ結び付いていないことと、他のプロセスが機器を開いていないことが前提。
+ * 他のプロセスは止めない。インターフェースの確保は、受信しない周期 (--seconds 0) でも行い、結び付いていれば失敗して戻る
+ * (制御転送だけでも、カーネルのドライバーが管理するブリッジの状態を初期化して停止するため)。
  *
  * build: cc -O2 -Wall -Wextra -I driver/common/bridge -I driver/common/fsusb2n tools/fsusb2n_rx_check.c \
  *            driver/common/fsusb2n/fsusb2n_rx.c driver/common/fsusb2n/fsusb2n_tuner.c driver/common/bridge/em2874.c driver/common/bridge/em2874_card.c \
@@ -945,12 +946,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "device %04x:%04x not found or not accessible\n", VID, PID);
 		return 2;
 	}
-	/* 制御転送だけの層は、インターフェースを持たなくても動く。TS の受信と SET_INTERFACE には要る。 */
-	if (o.seconds > 0 && libusb_claim_interface(c.h, TS_IFACE) < 0) {
+	/* px4_usb がこの機器へ結び付いていると、制御転送だけでもカーネルのドライバーの状態を壊す。受信しない周期でも、確保で排他を確かめる */
+	if (libusb_claim_interface(c.h, TS_IFACE) < 0) {
 		fprintf(stderr, "claim_interface failed\n");
 		return 2;
 	}
-	c.claimed = o.seconds > 0;
+	c.claimed = true;
 	em2874_init(&dev, &ops, &c, 0);
 	for (i = 0; i < o.cycles; i++) {
 		struct cycle_result r;

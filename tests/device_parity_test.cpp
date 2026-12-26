@@ -42,7 +42,8 @@ struct Device {
 	 * 本番のローダー (DeviceDefinitionSet) と同じ規則: ReceiverN のセクションを N=0 から連続して読み、最初に無い番号で止める。
 	 * Index は各セクションの Index キー (無ければ -1)、System はそのセクションの System キー。
 	 */
-	std::map<int, long> receiver_index;
+	/* Index は文字列で保持する。本番は読み込む受信機だけを数値にするため、読み込まれない受信機の値で試験を止めない */
+	std::map<int, std::string> receiver_index;
 	std::set<int> receiver_with_system;
 	std::map<int, std::set<std::string>> receiver_systems;
 	unsigned LoadedReceivers() const
@@ -122,9 +123,9 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.no_raw_io = Upper(value) == "TRUE" || value == "1";
 		}
 		if (receiver_no >= 0) {
-			auto &idx = d.receiver_index.try_emplace(receiver_no, -1).first->second;
+			auto &idx = d.receiver_index.try_emplace(receiver_no, "-1").first->second;
 			if (key == "Index")
-				idx = std::stol(value, nullptr, 10); /* 本番は std::stol(文字列) の 10 進。基数 0 では 08 が 0 になり、本番の 8 と食い違う */
+				idx = value;
 		}
 		if (section.find(".Receiver") != std::string::npos && key == "System") {
 			/* 本番が読み込む受信機 (連続した ReceiverN) だけを、後で数える。ここでは受信機ごとに記録する */
@@ -488,7 +489,8 @@ int main()
 			found_fsusb2n = true;
 			fsusb2n_guid[fsusb2n_os] = d.interface_guid;
 			/* 本番のローダーが読む受信機が 1 件で、Index が 0、System を持つこと (Receiver1 の追加や Index の変更を見逃さない) */
-			if (d.LoadedReceivers() != 1 || d.receiver_index.at(0) != 0 || !d.receiver_with_system.count(0) ||
+			if (d.LoadedReceivers() != 1 || /* 本番は std::stol(文字列) の 10 進。基数 0 では 08 が 0 になり、本番の 8 と食い違う */
+			    std::stol(d.receiver_index.at(0), nullptr, 10) != 0 || !d.receiver_with_system.count(0) ||
 			    d.receiver_count != 1 || d.systems != std::set<std::string>{"ISDB-T"}) {
 				std::fprintf(stderr, "%s FSUSB2N must expose one ISDB-T receiver\n", os_name);
 				ok = false;

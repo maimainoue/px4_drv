@@ -163,8 +163,12 @@ static int em2874_i2c_wait_done(struct em2874 *dev, u64 deadline)
 
 		if (ret)
 			return ret;
-		if (status == EM2874_I2C_DONE)
+		if (status == EM2874_I2C_DONE) {
+			/* 最後の転送の確認の後に中断されて期限を過ぎたときは、成功にしない (NACK は、期限にかかわらず機器の応答として返す) */
+			if (dev->ops->now_ms(dev->priv) >= deadline)
+				return -ETIMEDOUT;
 			return 0;
+		}
 		if (status == EM2874_I2C_NACK)
 			return -ENXIO;
 		if (dev->ops->now_ms(dev->priv) >= deadline)

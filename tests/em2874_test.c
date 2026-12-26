@@ -79,6 +79,8 @@ struct mock {
 	 * 1 回目は転送の完了後の期限の確認、2 回目は成功を確定する直前の確認 (その間に中断された状況を模す)。
 	 */
 	u64 late_jump;
+	/* late_jump を、カードの受信バッファの読み出しでなく、I2C の状態の読み出しの後に使う */
+	bool late_on_i2c;
 	unsigned int late_reads;
 	u32 sleeps[SLEEP_MAX];
 	/* 各待機を始めた時点の転送件数 (待機が、どの書き込みの間に入るかを調べる) */
@@ -132,6 +134,8 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 				break;
 			case EM2874_REG_I2C_STATUS:
 				v = m->i2c_status;
+				if (m->late_jump && m->late_on_i2c)
+					m->late_reads = 2;
 				break;
 			case EM2874_REG_CARD_STATUS:
 				if (!m->st70_n) {
@@ -157,7 +161,7 @@ static int mock_control(void *priv, u8 request_type, u8 request, u16 value, u16 
 			if ((unsigned int)index + len > sizeof(m->card_rx))
 				return -EINVAL;
 			memcpy(p, m->card_rx + index, len);
-			if (m->late_jump)
+			if (m->late_jump && !m->late_on_i2c)
 				m->late_reads = 2;
 		}
 	} else if (request == EM2874_REQ_REG) {
@@ -294,6 +298,8 @@ static void test_replay_boot_and_atr(void)
 		}
 		CHECK(ctrl1 < gpio && gpio < COUNT(observed_boot));
 		CHECK(m.sleep_at[0] >= ctrl1 + 1 && m.sleep_at[0] <= gpio);
+		/* 8 ms の待ちは、GPIO 0x7e の書き込みの直後 (最初の 0x70 の読み出しの前) にある */
+		CHECK(m.sleep_at[1] == gpio + 1);
 	}
 	CHECK(m.sleeps[1] == 8 && m.sleeps[2] == EM2874_CARD_POLL_MS &&
 	      m.sleeps[3] == EM2874_CARD_POLL_MS && m.sleeps[4] == EM2874_CARD_POLL_MS);
@@ -728,6 +734,37 @@ static void test_card_reset_error_status_is_eio(void)
 	CHECK(!dev.card.ready && dev.card.rx_len == 0);
 }
 
+static void test_i2c_done_rechecks_deadline(void)
+{
+	struct mock m;
+	struct em2874 dev;
+	u8 d[1] = { 0xaa };
+
+	/* DONE を読んだ後、成功を確定する前に期限を過ぎたときは、成功にせず、読み出した値も渡さない */
+	mock_reset(&m);
+	em2874_init(&dev, &mock_ops, &m, 0);
+	m.i2c_data[0] = 0x55;
+	m.late_jump = 1000;
+	m.late_on_i2c = true;
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_i2c_read(&dev, 0xa0, d, 1) == -ETIMEDOUT);
+	CHECK(d[0] == 0xaa);
+
+	mock_reset(&m);
+	em2874_init(&dev, &mock_ops, &m, 0);
+	m.late_jump = 1000;
+	m.late_on_i2c = true;
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_i2c_write(&dev, 0xa0, d, 1, true) == -ETIMEDOUT);
+
+	/* 期限内の DONE は成功のまま */
+	mock_reset(&m);
+	em2874_init(&dev, &mock_ops, &m, 0);
+	m.i2c_data[0] = 0x55;
+	em2874_set_deadline(&dev, m.now + 500);
+	CHECK(em2874_i2c_read(&dev, 0xa0, d, 1) == 0 && d[0] == 0x55);
+}
+
 static void test_card_success_rechecks_deadline(void)
 {
 	struct mock m;
@@ -841,6 +878,8 @@ static void test_card_exchange_flow(void)
 	CHECK(m.sleep_n == 3);
 	CHECK(m.sleeps[0] == EM2874_CARD_START_WAIT_MS && m.sleeps[1] == 8 &&
 	      m.sleeps[2] == EM2874_CARD_POLL_MS);
+	/* 8 ms の待ちは、LEN (0x71) の書き込み (流れの 6 件目) の直後、最初の 0x70 の読み出しの前にある。30 ms の待ちは、BUSY (0x70 の 0x80) の書き込みの直後 */
+	CHECK(m.sleep_at[0] == 5 && m.sleep_at[1] == 6);
 	{
 		const int r = em2874_card_read(&dev, out, &len);
 
@@ -1153,6 +1192,7 @@ int main(void)
 	test_card_reset_error_status_is_eio();
 	test_card_reset_atr_timeout();
 	test_card_success_rechecks_deadline();
+	test_i2c_done_rechecks_deadline();
 	test_card_reset_length_errors();
 	test_card_reset_discards_old_response();
 	test_card_exchange_flow();
