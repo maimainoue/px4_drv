@@ -710,10 +710,12 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 			chrdev->streaming = true;
 		} else {
 			/*
-			 * 開始に失敗したとき、上で消した境界 (選局が立てた旧チャンネルの捨て要求) の代わりに、未読の旧 TS も捨てる。
-			 * 残すと、同じ FD の次の read() が、境界の消えた旧チャンネルの TS を返す。この時点のリングは停止中である。
+			 * 開始に失敗したとき、上で消した境界 (選局が立てた旧チャンネルの捨て要求) を立て直す。
+			 * 残すと、同じ FD の次の read() が、境界の消えた旧チャンネルの TS を返す。
+			 * ここで ringbuffer_reset() はしない。同じ FD で並行する read() が、リセットの後に読み出し量を引き、
+			 * 読める量が負になる。境界は、次の read() が自分のスレッドで旧 TS を捨てる (次の START の成功は境界を消して初期化する)。
 			 */
-			ringbuffer_reset(chrdev->ringbuf);
+			ptx_chrdev_discard_pending(chrdev);
 		}
 
 		break;
