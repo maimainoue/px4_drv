@@ -243,6 +243,12 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 	 * 開けるのは 1 つの FD だけで、ここで読む者はいないため、前の利用者のデータは閉じるときに捨てる。
 	 */
 	ringbuffer_reset(chrdev->ringbuf);
+	/*
+	 * 再選局の境界 (stale_pending と stale_end) は、リングの累積の書き込み量で表す。リセットで累積量が 0 に戻るため、
+	 * 境界を残すと、次の FD の read() が、空のリングで届かない古い境界まで捨てようとして、戻れなくなる。
+	 */
+	atomic_set(&chrdev->stale_pending, 0);
+	atomic_long_set(&chrdev->stale_end, 0);
 
 	if (chrdev->ops && chrdev->ops->release)
 		ret = chrdev->ops->release(chrdev);

@@ -79,9 +79,8 @@ std::string Trim(std::string s)
 }
 
 /* first_wins が真なら、同じキーの重複は先頭を採る (WinUSB の Config::Load は emplace)。偽なら末尾 (macOS の Config は代入) */
-std::vector<Device> LoadIni(const std::string &path, bool first_wins)
+std::vector<Device> LoadIni(std::istream &in, bool first_wins)
 {
-	std::ifstream in(path, std::ios::binary);
 	std::map<std::string, Device> by_def;
 	std::string line, section;
 	std::set<std::string> sections;
@@ -201,6 +200,12 @@ std::vector<Device> LoadIni(const std::string &path, bool first_wins)
 	return out;
 }
 
+std::vector<Device> LoadIni(const std::string &path, bool first_wins)
+{
+	std::ifstream in(path, std::ios::binary);
+	return LoadIni(in, first_wins);
+}
+
 /* `#if 0` から対応する `#else` か `#endif` までを除く (入れ子の `#if` は数える)。無効なエントリーを、登録済みとして数えないため。 */
 std::string StripIfZero(const std::string &s)
 {
@@ -316,15 +321,11 @@ int main()
 	 * (`System=""` の後の ISDB-T を、WinUSB の本番は UNSPECIFIED として拒否する)。
 	 */
 	{
-		const std::string tmp = "device_parity_dup_system.ini";
-		{
-			std::ofstream o(tmp, std::ios::binary);
-			o << "[DeviceDefinition0]\nType=FSUSB2N\n[DeviceDefinition0.Receiver0]\nIndex=0\nSystem=\"\"\nSystem=ISDB-T\n";
-		}
-		const auto w = LoadIni(tmp, true), m = LoadIni(tmp, false);
+		const std::string ini = "[DeviceDefinition0]\nType=FSUSB2N\n[DeviceDefinition0.Receiver0]\nIndex=0\nSystem=\"\"\nSystem=ISDB-T\n";
+		std::istringstream win_in(ini), mac_in(ini);
+		const auto w = LoadIni(win_in, true), m = LoadIni(mac_in, false);
 		const bool w_ok = w.size() == 1 && w[0].systems == std::set<std::string>{"UNSPECIFIED"};
 		const bool m_ok = m.size() == 1 && m[0].systems == std::set<std::string>{"ISDB-T"};
-		std::remove(tmp.c_str());
 		if (!w_ok || !m_ok) {
 			std::fprintf(stderr, "duplicate System key rule mismatch (winusb first=%d, macos last=%d)\n", w_ok, m_ok);
 			ok = false;
