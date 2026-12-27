@@ -228,7 +228,7 @@ void TestOversizeApduRejected()
 	DrainAtr(link);
 
 	/*
-	 * FZ の中継の上限 (FZ_BCAS_APDU_MAX = 540) を超える APDU は、組み立ての
+	 * FZ の中継の上限 (FZ_BCAS_APDU_MAX = 268) を超える APDU は、組み立ての
 	 * 途中で -EMSGSIZE になり、中継へは渡らない。失敗したブロックの連番は
 	 * 進まないため、同じ連番の単独ブロックで組み立て直せる。
 	 */
@@ -247,7 +247,7 @@ void TestOversizeApduRejected()
 		sequence ^= 1;
 	}
 	CHECK(result == -EMSGSIZE);
-	CHECK(blocks == 16);	/* 32 バイト × 16 = 512 までは組み立てられる */
+	CHECK(blocks == 8);	/* 32 バイト × 8 = 256 までは組み立てられる */
 	CHECK(fake.apdus.empty());
 
 	/* 組み立ては破棄され、同じ連番から通常の APDU を送れる */

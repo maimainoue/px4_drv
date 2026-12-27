@@ -748,6 +748,14 @@ static void test_bcas_relay(void)
 	CHECK(!memcmp(resp + 50, id, 8));
 	CHECK(resp[58] == 0 && resp[59] == 0);
 
+	/* 上限ちょうどの APDU は送れる */
+	{
+		u8 max_apdu[FZ_BCAS_APDU_MAX];
+
+		memset(max_apdu, 0, sizeof(max_apdu));
+		CHECK(fz_bcas_send(&DEV, max_apdu, sizeof(max_apdu)) == 0);
+	}
+
 	/* 上限を超える APDU は送らずに失敗する */
 	{
 		u8 big[FZ_BCAS_APDU_MAX + 1];

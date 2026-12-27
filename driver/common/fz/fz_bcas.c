@@ -15,8 +15,9 @@
 
 #include "dth11_crypto.h"
 
-/* 作業バッファの大きさ。送信 APDU の上限 (FZ_BCAS_APDU_MAX) に先頭 4 バイトを足した分 */
-#define FZ_BCAS_WORK (FZ_BCAS_APDU_MAX + 4)
+/* 作業バッファの大きさ。2 バイトずつの入れ替えで、送信 APDU の上限
+ * (FZ_BCAS_APDU_MAX) に先頭 4 バイトを足した長さの 2 倍まで読み書きする */
+#define FZ_BCAS_WORK (2 * (FZ_BCAS_APDU_MAX + 4))
 
 static void aes_cbc(const u8 key[16], u8 *data, size_t len, bool encrypt)
 {
@@ -92,7 +93,7 @@ int fz_bcas_send(struct fz_dev *dev, const u8 *apdu, size_t len)
 
 	if (!dev->has_session_key)
 		return -ENOKEY;
-	if (len + 4 > FZ_BCAS_WORK)
+	if (len > FZ_BCAS_APDU_MAX)
 		return -EINVAL;
 	memset(buf, 0, sizeof(buf));
 	memset(temp, 0, sizeof(temp));

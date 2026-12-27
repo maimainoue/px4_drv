@@ -53,6 +53,8 @@ public:
 	void SetAvailability(bool available) override;
 	ReceiverBase *GetReceiver(int id) const override;
 	bool HasCardReader() const noexcept override { return true; }
+	/* セッションは電源投入ごとに 1 回だけのため、生きている間はホストを常駐させる */
+	bool RequiresResidentHost() const noexcept override { return SessionUsable(); }
 	int OpenCard() override;
 	void CloseCard() override;
 	int DetectCard(bool &detected) override;
@@ -89,6 +91,9 @@ private:
 	int InterruptIn(u8 endpoint, void *buffer, std::size_t length,
 			unsigned int timeout_ms);
 	int ClearHalt(u8 endpoint);
+#if !defined(__APPLE__) && !defined(PX4_USERLAND)
+	bool SetPipeTimeout(u8 endpoint, unsigned int timeout_ms);
+#endif
 	/* ファームウェア 1 本を読み、大きさとマジックを確かめて out へ入れる。 */
 	int LoadFirmwareFile(const wchar_t *config_key, const wchar_t *default_name,
 			     std::size_t expected_size, std::vector<std::uint8_t> &out);
@@ -153,7 +158,11 @@ private:
 	std::atomic_bool available_{true};
 	std::atomic_bool stream_failed_{false};
 	std::atomic_bool initialized_{false};
-	bool session_ = false;	/* Secure Auth が済み、終了処理 (解放) がまだの状態 */
+	std::atomic_bool session_{false};	/* Secure Auth が済み、終了処理 (解放) がまだの状態 */
+	/* 周期対の失敗などでセッションを失った状態。session_ は終了処理で解放を試みるために残す */
+	std::atomic_bool session_lost_{false};
+	/* 新しい操作を受け付けられるか */
+	bool SessionUsable() const noexcept { return available_ && session_ && !session_lost_; }
 	/* raw の経路の確認用: 受信の開始ごとに、スクランブルのかかった最初のパケットを 1 度だけログへ出す */
 	bool raw_scramble_logged_ = false;
 	/*
