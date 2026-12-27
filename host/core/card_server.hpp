@@ -35,6 +35,8 @@ private:
 		void Worker() noexcept override;
 		void SetError(card_command::Command &command, int error) const noexcept;
 		void ReleaseCard() noexcept;
+		/* 接続が持つデバイスが、今の同名デバイスと同じか。USB の切断や差し直しの後は偽になる */
+		bool IsReaderCurrent() const;
 
 		CardServer &card_parent_;
 		std::shared_ptr<SharedCard> card_;

@@ -47,6 +47,7 @@ enum class Error : std::uint32_t {
 	NO_READER,
 	NO_CARD,
 	BUSY,
+	/* デバイスが利用できない (USB 切断など)。カードの取り外しは NO_CARD で表す */
 	REMOVED,
 	TIMEOUT,
 	PROTOCOL,

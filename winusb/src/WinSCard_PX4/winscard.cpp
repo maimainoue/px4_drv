@@ -38,6 +38,13 @@ struct Context final {
 	/* System32 へ直接転送中の待機だけをネイティブ SCardCancel() の対象にする */
 	std::atomic<unsigned int> native_wait_count{ 0 };
 	SCARDCONTEXT native_context = 0;
+	/*
+	 * このコンテキストの SCardGetStatusChange() が列挙した PX4 リーダー名。
+	 * Windows の標準は、監視中のリーダーが取り外されると SCARD_E_NO_READERS_AVAILABLE
+	 * を返し、一度も存在しない名前の SCARD_E_UNKNOWN_READER とは区別する。
+	 */
+	std::mutex seen_mutex;
+	std::set<std::wstring> seen_px4_readers;
 };
 
 enum class CardBackend {
@@ -53,6 +60,12 @@ struct Card final {
 	SCARDHANDLE native_handle = 0;
 	std::vector<std::uint8_t> atr;
 	DWORD transmit_count = 0;
+	/*
+	 * カードの抜去を検出した接続。Windows の標準は、抜去後のハンドルが SCardReconnect
+	 * に成功するまで SCARD_W_REMOVED_CARD を返し続ける (同じ位置へカードを差し直しても
+	 * 自動では復帰しない)。差し直した別のカードへ古い状態で通信しないため、これに合わせる。
+	 */
+	bool removed = false;
 	std::mutex mutex;
 };
 
@@ -116,7 +129,14 @@ LONG MapError(px4::card_command::Error error)
 	case px4::card_command::Error::BUSY:
 		return SCARD_E_SHARING_VIOLATION;
 	case px4::card_command::Error::REMOVED:
-		return SCARD_W_REMOVED_CARD;
+		/*
+		 * REMOVED はカードではなくデバイスが利用できないこと (USB 切断) を表し、
+		 * macOS の IFD ハンドラーも IFD_NO_SUCH_DEVICE へ対応させている。
+		 * Windows の標準は、リーダーが消えると開いているハンドルの操作が
+		 * SCARD_E_READER_UNAVAILABLE で失敗し、SCARD_W_REMOVED_CARD は
+		 * リーダーが残ったままカードだけが抜かれた場合の値なので、区別して返す。
+		 */
+		return SCARD_E_READER_UNAVAILABLE;
 	case px4::card_command::Error::TIMEOUT:
 		return SCARD_E_TIMEOUT;
 	case px4::card_command::Error::PROTOCOL:
@@ -339,6 +359,17 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 		/* リーダー0台でも接続を保持し、同じ DriverHost で後から追加された機器を検出する */
 		px4_readers.clear();
 	}
+	{
+		std::lock_guard<std::mutex> lock(context->seen_mutex);
+		context->seen_px4_readers.insert(px4_readers.begin(), px4_readers.end());
+	}
+	/* 以前は列挙できたが今は存在しない PX4 リーダー (USB 抜去) */
+	const auto is_removed_px4_reader = [&](const std::wstring &name) {
+		if (std::find(px4_readers.begin(), px4_readers.end(), name) != px4_readers.end())
+			return false;
+		std::lock_guard<std::mutex> lock(context->seen_mutex);
+		return context->seen_px4_readers.count(name) != 0;
+	};
 
 	/* PX4 を含まない監視は Windows 標準へ一括転送し、待機精度と状態値をそのまま維持する */
 	bool requires_combined_wait = false;
@@ -353,6 +384,8 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 			reader = ToWide(states[index].szReader);
 		else
 			reader = states[index].szReader;
+		if (is_removed_px4_reader(reader))
+			return SCARD_E_NO_READERS_AVAILABLE;
 		if (reader == px4::winscard::PNP_NOTIFICATION ||
 			std::find(px4_readers.begin(), px4_readers.end(), reader) !=
 			px4_readers.end()) {
@@ -429,9 +462,9 @@ LONG GetStatusChange(SCARDCONTEXT context_handle, DWORD timeout,
 				std::vector<std::uint8_t> atr;
 				LONG result = QueryStatus(*px4_client, reader, present, initialized, atr);
 				DWORD event_state;
-				/* Windows は不明なリーダーを以後の監視対象から外す */
+				/* 待機中に DriverHost の一覧から消えたリーダーは、取り外しとして通知する */
 				if (result == SCARD_E_UNKNOWN_READER)
-					event_state = SCARD_STATE_UNKNOWN | SCARD_STATE_IGNORE;
+					return SCARD_E_NO_READERS_AVAILABLE;
 				else if (result != SCARD_S_SUCCESS)
 					return result;
 				else
@@ -607,7 +640,14 @@ LONG ConnectCard(SCARDCONTEXT context_handle, const ReaderChar *reader_name,
 	result = QueryStatus(*client, reader, present, initialized, atr);
 	if (result != SCARD_S_SUCCESS || !present || !initialized) {
 		disconnect();
-		return result == SCARD_S_SUCCESS ? SCARD_E_NO_SMARTCARD : result;
+		if (result != SCARD_S_SUCCESS)
+			return result;
+		/*
+		 * カードの無いリーダーへの接続は、Windows の標準が SCARD_W_REMOVED_CARD で失敗する
+		 * (Reconnect は SCARD_E_NO_SMARTCARD)。差し込み済みで ATR が未確定の間は、
+		 * 標準の値を測っていないため、従来どおり SCARD_E_NO_SMARTCARD を返す。
+		 */
+		return present ? SCARD_E_NO_SMARTCARD : SCARD_W_REMOVED_CARD;
 	}
 
 	try {
@@ -668,6 +708,11 @@ LONG CardStatus(SCARDHANDLE card_handle, Char *reader_names,
 	}
 	if ((reader_names && !reader_length) || (atr_buffer && !atr_length))
 		return SCARD_E_INVALID_PARAMETER;
+	if (card->removed) {
+		if (state)
+			*state = SCARD_UNKNOWN;
+		return SCARD_W_REMOVED_CARD;
+	}
 
 	bool present = false;
 	bool initialized = false;
@@ -675,6 +720,13 @@ LONG CardStatus(SCARDHANDLE card_handle, Char *reader_names,
 	LONG result = QueryStatus(*card->client, card->reader, present, initialized, atr);
 	if (result != SCARD_S_SUCCESS)
 		return result;
+	if (!present) {
+		/* リーダーが残ったままカードだけが抜かれた。標準は状態を不明にして REMOVED_CARD を返す */
+		card->removed = true;
+		if (state)
+			*state = SCARD_UNKNOWN;
+		return SCARD_W_REMOVED_CARD;
+	}
 	card->atr = atr;
 
 	if (reader_length) {
@@ -1083,6 +1135,16 @@ LONG WINAPI SCardReconnect(SCARDHANDLE card_handle, DWORD share_mode,
 	if (initialization == SCARD_UNPOWER_CARD || initialization == SCARD_EJECT_CARD)
 		return SCARD_E_UNSUPPORTED_FEATURE;
 	std::lock_guard<std::mutex> lock(card->mutex);
+	/* カードが無い間は、再接続しても通信できないため、状態を変えずに失敗させる */
+	bool present = false;
+	bool initialized = false;
+	std::vector<std::uint8_t> status_atr;
+	LONG status_result = QueryStatus(*card->client, card->reader, present, initialized,
+		status_atr);
+	if (status_result != SCARD_S_SUCCESS)
+		return status_result;
+	if (!present || !initialized)
+		return SCARD_E_NO_SMARTCARD;
 	px4::card_command::Command reconnect = {};
 	reconnect.code = px4::card_command::Code::RECONNECT;
 	reconnect.share_mode = share_mode == SCARD_SHARE_EXCLUSIVE
@@ -1098,7 +1160,11 @@ LONG WINAPI SCardReconnect(SCARDHANDLE card_handle, DWORD share_mode,
 		if (result != SCARD_S_SUCCESS)
 			return result;
 		card->atr.assign(command.atr, command.atr + command.atr_length);
+	} else {
+		/* 差し直した別のカードの ATR へ更新する */
+		card->atr = status_atr;
 	}
+	card->removed = false;
 	*active_protocol = SCARD_PROTOCOL_T1;
 	return SCARD_S_SUCCESS;
 }
@@ -1253,6 +1319,8 @@ LONG WINAPI SCardTransmit(SCARDHANDLE card_handle,
 		return SCARD_E_INVALID_PARAMETER;
 
 	std::lock_guard<std::mutex> lock(card->mutex);
+	if (card->removed)
+		return SCARD_W_REMOVED_CARD;
 	px4::card_command::Command command = {};
 	command.code = px4::card_command::Code::TRANSMIT;
 	command.data_length = send_length;
@@ -1263,6 +1331,24 @@ LONG WINAPI SCardTransmit(SCARDHANDLE card_handle,
 	if (result != SCARD_S_SUCCESS) {
 		if (result == SCARD_E_INSUFFICIENT_BUFFER)
 			*recv_length = command.data_length;
+		/*
+		 * 通信中に抜かれると、カードの応答が無く TIMEOUT や通信形式の不一致で失敗する。
+		 * 失敗の理由がカードの不在かを確かめ、抜去なら標準と同じく REMOVED_CARD にする。
+		 */
+		if (result == SCARD_E_NO_SMARTCARD) {
+			card->removed = true;
+			return SCARD_W_REMOVED_CARD;
+		}
+		if (result == SCARD_E_TIMEOUT || result == SCARD_E_NOT_TRANSACTED) {
+			bool present = true;
+			bool initialized = false;
+			std::vector<std::uint8_t> atr;
+			if (QueryStatus(*card->client, card->reader, present, initialized, atr) ==
+				SCARD_S_SUCCESS && !present) {
+				card->removed = true;
+				return SCARD_W_REMOVED_CARD;
+			}
+		}
 		return result;
 	}
 	if (*recv_length < command.data_length) {
