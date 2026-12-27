@@ -78,6 +78,12 @@ typedef int64_t s64;
 #define FZ_SECURE_BLOCK_SIZE 512
 #define FZ_FW_MAGIC "MB8AC018"
 
+/* ENOKEY は Linux 固有の errno で、MSVC の <errno.h> には無いため、
+ * 無い環境では Linux と同じ値で補う。 */
+#ifndef ENOKEY
+#define ENOKEY 126
+#endif
+
 /*
  * B-CAS 中継の大きさの上限。送信は作業バッファ (0x220 バイト) の先頭 4 バイト
  * (FF 00 FF 00) を除いた分まで、応答は応答窓から読む 512 バイトが上限。

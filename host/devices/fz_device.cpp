@@ -799,7 +799,7 @@ int FzDevice::BulkOut(u8 endpoint, const void *buffer, std::size_t length,
 		return -ENODEV;
 	if (length && !buffer)
 		return -EINVAL;
-	if (length > (std::numeric_limits<int>::max)())
+	if (length > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
 		return -EINVAL;
 	/* 方向はエンドポイントの向きで決まる。OUT のエンドポイント以外への書き込みは送らない。 */
 	if (endpoint & 0x80)
@@ -842,7 +842,7 @@ int FzDevice::InterruptIn(u8 endpoint, void *buffer, std::size_t length,
 		return -ENODEV;
 	if (length && !buffer)
 		return -EINVAL;
-	if (length > (std::numeric_limits<int>::max)())
+	if (length > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
 		return -EINVAL;
 	if (!(endpoint & 0x80))
 		return -EINVAL;

@@ -21,8 +21,12 @@ static int load_file(const char *path, uint8_t **buf, size_t *size)
 	long sz;
 	uint8_t *b;
 
+#if defined(_WIN32) || defined(_WIN64)
+	if (fopen_s(&fp, path, "rb") || !fp)
+#else
 	fp = fopen(path, "rb");
 	if (!fp)
+#endif
 		return -1;
 	if (fseek(fp, 0, SEEK_END) || (sz = ftell(fp)) < 0 || fseek(fp, 0, SEEK_SET)) {
 		fclose(fp);
