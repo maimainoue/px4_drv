@@ -37,6 +37,14 @@ fwtool fz <公式パッケージ> <出力ディレクトリ>
 `FzIdleFirmware` / `FzTrcFirmware` で指定します (既定は
 `gvmvpfz_idle.bin` / `gvmvpfz_trc.bin`)。
 
+## Windows の導入
+
+WinUSB ドライバーは `winusb/pkg/inf/I-ODATA-GV-MVP-FZ.inf` で 4 機種へ
+割り当てます。Zadig などで別の INF を割り当てた機器はインターフェース GUID が
+異なるためホストから見つからず、この INF への入れ替えが必要です。BonDriver は
+配布物の `BonDriver_FZ_32bit` / `BonDriver_FZ_64bit` を使います。
+ファームウェアの 2 ファイルは `DriverHost_PX4.exe` と同じ場所に置きます。
+
 ## 実装の構成
 
 | 層 | 場所 | 内容 |
@@ -147,12 +155,22 @@ Debian 12 の VM に USB パススルーし、Linux のユーザー空間のホ�
 - 終了処理の後、機器が健全な IDLE に残ることと、解放済み IDLE への
   接続が失敗することを確認しました
 
+### Windows の実機
+
+GV-MVP/FZ を Windows 11 に接続し、x64 の `DriverHost_PX4` と
+`BonDriver_PX4.dll` で、物理 27 チャンネルを device モードで受信しました。
+
+- 200 秒の受信: 2,115,584 パケット、同期エラー 0、TEI 0、連続性エラー 0、
+  スクランブルが残ったパケット 0
+- 45 秒の無接続の後、抜き挿しなしで再接続して 15 秒受信できました
+
 ### 未確認のこと
 
-- GV-MVP/FZ、GV-MVP/FZ/WH、GV-MVP/FZ-LO でのこのホストの実機動作
+- GV-MVP/FZ/WH、GV-MVP/FZ-LO でのこのホストの実機動作
   (プロトコルの共通性は Go の実装で確認済み)
 - EMM (`90 36`) の中継の実測 (受信したフィードの CAT に B-CAS の
   EMM 記述子が無く、機会がありませんでした)
 - カード提供だけを長時間続けた場合のセッション維持
-- 数時間の連続受信、Windows と macOS での挙動
+- 数時間の連続受信、macOS での挙動
+- Windows での選局の繰り返し、USB の抜去、内蔵カードリーダーの利用
 - 機種ごとの個体差 (確認は各機種 1 個体)

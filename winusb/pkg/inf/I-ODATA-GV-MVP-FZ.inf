@@ -1,0 +1,87 @@
+; I-O DATA GV-MVP/FZ (04BB:0533), GV-MVP/FZ/WH (04BB:0539), GV-MVP/FZ-LO (04BB:053E), GV-DTX051 (04BB:053D)
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=12/27/2026,26.12.27.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=FZ_WinUSB,ntx86,ntamd64,ntarm64
+
+[FZ_WinUSB.ntx86]
+%FZ_0533.DeviceDesc%=FZ_0533.DeviceInstall,USB\VID_04BB&PID_0533
+%FZ_0539.DeviceDesc%=FZ_0539.DeviceInstall,USB\VID_04BB&PID_0539
+%FZ_053E.DeviceDesc%=FZ_053E.DeviceInstall,USB\VID_04BB&PID_053E
+%FZ_053D.DeviceDesc%=FZ_053D.DeviceInstall,USB\VID_04BB&PID_053D
+
+[FZ_WinUSB.ntamd64]
+%FZ_0533.DeviceDesc%=FZ_0533.DeviceInstall,USB\VID_04BB&PID_0533
+%FZ_0539.DeviceDesc%=FZ_0539.DeviceInstall,USB\VID_04BB&PID_0539
+%FZ_053E.DeviceDesc%=FZ_053E.DeviceInstall,USB\VID_04BB&PID_053E
+%FZ_053D.DeviceDesc%=FZ_053D.DeviceInstall,USB\VID_04BB&PID_053D
+
+[FZ_WinUSB.ntarm64]
+%FZ_0533.DeviceDesc%=FZ_0533.DeviceInstall,USB\VID_04BB&PID_0533
+%FZ_0539.DeviceDesc%=FZ_0539.DeviceInstall,USB\VID_04BB&PID_0539
+%FZ_053E.DeviceDesc%=FZ_053E.DeviceInstall,USB\VID_04BB&PID_053E
+%FZ_053D.DeviceDesc%=FZ_053D.DeviceInstall,USB\VID_04BB&PID_053D
+
+[FZ_0533.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=FZ_WinUSB.DeviceSetup.AddProperty
+[FZ_0533.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[FZ_0533.DeviceInstall.HW]
+AddReg=FZ_0533.DeviceSetup.AddReg
+[FZ_0533.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{B90DD2F3-C97E-4107-9615-85611B49ABC9}"
+
+[FZ_0539.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=FZ_WinUSB.DeviceSetup.AddProperty
+[FZ_0539.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[FZ_0539.DeviceInstall.HW]
+AddReg=FZ_0539.DeviceSetup.AddReg
+[FZ_0539.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{B504C660-23DC-45A9-AA4B-C57DEE04D75C}"
+
+[FZ_053E.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=FZ_WinUSB.DeviceSetup.AddProperty
+[FZ_053E.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[FZ_053E.DeviceInstall.HW]
+AddReg=FZ_053E.DeviceSetup.AddReg
+[FZ_053E.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{7BBACDF4-07F3-4B31-A476-9730F21C069F}"
+
+[FZ_053D.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=FZ_WinUSB.DeviceSetup.AddProperty
+[FZ_053D.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[FZ_053D.DeviceInstall.HW]
+AddReg=FZ_053D.DeviceSetup.AddReg
+[FZ_053D.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{49C1DFB8-0D5D-4F92-8495-BFD572E705E6}"
+
+[FZ_WinUSB.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+FZ_0533.DeviceDesc="I-O DATA GV-MVP/FZ ISDB-T Receiver (WinUSB)"
+FZ_0539.DeviceDesc="I-O DATA GV-MVP/FZ/WH ISDB-T Receiver (WinUSB)"
+FZ_053E.DeviceDesc="I-O DATA GV-MVP/FZ-LO ISDB-T Receiver (WinUSB)"
+FZ_053D.DeviceDesc="I-O DATA GV-DTX051 ISDB-T Receiver (WinUSB)"
