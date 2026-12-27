@@ -19,6 +19,7 @@
 #include "ut100b_device.hpp"
 #include "dth11_device.hpp"
 #include "dt181_device.hpp"
+#include "fz_device.hpp"
 #if defined(__linux__) && defined(PX4_USERLAND)
 #include "xcode_card_device.hpp"
 #endif
@@ -49,6 +50,7 @@ constexpr TypeEntry kTypes[] = {
 	{ DeviceType::UT100B, L"UT100B" },
 	{ DeviceType::DTH11, L"DTH11" },
 	{ DeviceType::DT181, L"DT181" },
+	{ DeviceType::FZ, L"FZ" },
 	{ DeviceType::XCODE_CARD, L"XCODE_CARD" },
 	{ DeviceType::T2HYBRID, L"T2HYBRID" },
 };
@@ -130,6 +132,9 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 	case DeviceType::DT181:
 		/* 地上波 1 受信機。段階 3 は device モードだけ。ファームウェアは利用者が fwtool で抽出した dt181.bin を使う。 */
 		return Make<Dt181Device>(path, definition, index, receiver_manager);
+	case DeviceType::FZ:
+		/* 地上波 1 受信機と内蔵カード (提供は段階 4)。4 機種とも同じクラスを使う。ファームウェアは利用者が fwtool で抽出した 2 本を使う。 */
+		return Make<FzDevice>(path, definition, index, receiver_manager);
 	case DeviceType::XCODE_CARD:
 #if defined(__linux__) && defined(PX4_USERLAND)
 		/* VIXS XCode6 SoC内蔵のACAS/B-CASリーダー。Linuxユーザーランド版限定、Windows/macOSには存在しない。 */
