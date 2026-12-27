@@ -94,6 +94,11 @@ struct Reader {
 	bool connected = true;
 	bool card_connected = false;
 	bool powered = false;
+	/* 電源投入中に接続が切れ、pcscd へまだ伝わっていない状態。pcscd がカードの電源を入れ直すのは
+	 * IFDHICCPresence のエラーを受けた後だけのため、次の状態確認で一度だけエラーを返す。 */
+	bool power_lost = false;
+	/* IFD_POWER_DOWN で論理的に電源を切り、DriverHost_PX4 との接続は保っている状態。 */
+	bool idle_off = false;
 	DWORD protocol = SCARD_PROTOCOL_UNDEFINED;
 
 	~Reader()
@@ -188,6 +193,9 @@ bool ExchangeRaw(Reader &reader, px4::card_command::Command &command)
 			close(reader.fd);
 		reader.fd = -1;
 		reader.card_connected = false;
+		if (reader.powered)
+			reader.power_lost = true;
+		reader.idle_off = false;
 		reader.powered = false;
 		reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		reader.atr.clear();
@@ -691,13 +699,20 @@ extern "C" RESPONSECODE IFDHICCPresence(DWORD Lun)
 		auto command = MakeCommand(px4::card_command::Code::STATUS, reader);
 		if (!Exchange(reader, command)) {
 			reader.powered = false;
+			reader.power_lost = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
 			return MapError(command);
 		}
+		/* APDU が先に切断に当たると、状態確認は再接続に成功してしまい、pcscd は切断を知らないままになる */
+		if (reader.power_lost) {
+			reader.power_lost = false;
+			return IFD_COMMUNICATION_ERROR;
+		}
 		SaveAtr(reader, command);
 		if (!command.card_present) {
 			reader.powered = false;
+			reader.idle_off = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		}
 		return command.card_present ? IFD_ICC_PRESENT : IFD_ICC_NOT_PRESENT;
@@ -715,7 +730,9 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 	return WithReader(Lun, [&](Reader &reader) -> RESPONSECODE {
 		if (Action == IFD_POWER_DOWN) {
 			/* DriverHost の CONNECT を保ち、PC/SC の停止とカード参照の寿命を分ける。 */
+			reader.idle_off = reader.idle_off || reader.powered;
 			reader.powered = false;
+			reader.power_lost = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
 			return IFD_SUCCESS;
@@ -726,6 +743,8 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 		}
 		if (!Atr)
 			return IFD_COMMUNICATION_ERROR;
+		/* 電源投入に失敗した場合に、切る前の状態からのプロトコル設定を受け付けない */
+		reader.idle_off = false;
 		const bool newly_connected = !reader.card_connected;
 		if (newly_connected) {
 			auto connect = MakeCommand(px4::card_command::Code::CONNECT, reader);
@@ -757,6 +776,8 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 			return IFD_COMMUNICATION_ERROR;
 		SaveAtr(reader, command);
 		reader.powered = true;
+		reader.power_lost = false;
+		reader.idle_off = false;
 		reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		std::memcpy(Atr, reader.atr.data(), reader.atr.size());
 		*AtrLength = static_cast<DWORD>(reader.atr.size());
@@ -772,8 +793,12 @@ extern "C" RESPONSECODE IFDHSetProtocolParameters(DWORD Lun, DWORD Protocol,
 			return IFD_PROTOCOL_NOT_SUPPORTED;
 		if (Flags)
 			return IFD_ERROR_PTS_FAILURE;
-		if (!reader.powered || !reader.card_connected)
+		/* pcscd は、使われていないカードの電源を切った後も、開いたままのハンドルの SCardReconnect(LEAVE) では
+		 * 電源を入れずにこの関数を呼ぶ。ここで拒否すると、そのハンドルは閉じるまで通信を再開できない。 */
+		if ((!reader.powered && !reader.idle_off) || !reader.card_connected)
 			return IFD_COMMUNICATION_ERROR;
+		reader.powered = true;
+		reader.idle_off = false;
 		reader.protocol = Protocol;
 		return IFD_SUCCESS;
 	});

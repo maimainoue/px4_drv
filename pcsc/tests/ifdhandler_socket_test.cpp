@@ -276,6 +276,55 @@ int main()
 		&received) == IFD_SUCCESS);
 	assert(reply_length == 2 && reply[0] == 0x90);
 
+	/* 状態確認より先に APDU が切断に当たり、次の状態確認までにサーバーが戻る順序。
+	 * pcscd がカードの電源を入れ直すのは状態確認のエラーを受けた後だけなので、
+	 * 再接続できていても一度はエラーを返す。 */
+	server.Stop();
+	server.Start();
+	reply_length = sizeof(reply);
+	assert(IFDHTransmitToICC(0, pci, apdu, sizeof(apdu), reply, &reply_length,
+		&received) != IFD_SUCCESS);
+	assert(IFDHICCPresence(0) == IFD_COMMUNICATION_ERROR);
+	assert(IFDHICCPresence(0) == IFD_ICC_PRESENT);
+	atr_length = sizeof(atr);
+	assert(IFDHPowerICC(0, IFD_POWER_UP, atr, &atr_length) == IFD_SUCCESS);
+	assert(IFDHSetProtocolParameters(0, SCARD_PROTOCOL_T1, 0, 0, 0, 0) == IFD_SUCCESS);
+	reply_length = sizeof(reply);
+	assert(IFDHTransmitToICC(0, pci, apdu, sizeof(apdu), reply, &reply_length,
+		&received) == IFD_SUCCESS);
+
+	/* 状態確認が最初に切断に当たった場合、エラーは 1 回で足りる。 */
+	server.Stop();
+	server.Start();
+	assert(IFDHICCPresence(0) == IFD_COMMUNICATION_ERROR);
+	assert(IFDHICCPresence(0) == IFD_ICC_PRESENT);
+
+	/* pcscd がカードの電源を切った後の切断では、次の接続で電源が入るためエラーを足さない。 */
+	atr_length = sizeof(atr);
+	assert(IFDHPowerICC(0, IFD_POWER_UP, atr, &atr_length) == IFD_SUCCESS);
+	assert(IFDHPowerICC(0, IFD_POWER_DOWN, atr, &atr_length) == IFD_SUCCESS);
+	server.Stop();
+	server.Start();
+	assert(IFDHICCPresence(0) == IFD_COMMUNICATION_ERROR);
+	assert(IFDHICCPresence(0) == IFD_ICC_PRESENT);
+
+	/* pcscd は使われていないカードの電源を切り、開いたままのハンドルの SCardReconnect(LEAVE) では
+	 * 電源を入れずにプロトコルの設定だけを行う。 */
+	assert(IFDHPowerICC(0, IFD_POWER_UP, atr, &atr_length) == IFD_SUCCESS);
+	assert(IFDHPowerICC(0, IFD_POWER_DOWN, atr, &atr_length) == IFD_SUCCESS);
+	assert(IFDHSetProtocolParameters(0, SCARD_PROTOCOL_T1, 0, 0, 0, 0) == IFD_SUCCESS);
+	reply_length = sizeof(reply);
+	assert(IFDHTransmitToICC(0, pci, apdu, sizeof(apdu), reply, &reply_length,
+		&received) == IFD_SUCCESS);
+
+	/* 電源を切った後でも、接続が切れた場合はプロトコルの設定だけでは再開しない。 */
+	assert(IFDHPowerICC(0, IFD_POWER_DOWN, atr, &atr_length) == IFD_SUCCESS);
+	server.Stop();
+	server.Start();
+	assert(IFDHICCPresence(0) == IFD_COMMUNICATION_ERROR);
+	assert(IFDHICCPresence(0) == IFD_ICC_PRESENT);
+	assert(IFDHSetProtocolParameters(0, SCARD_PROTOCOL_T1, 0, 0, 0, 0) != IFD_SUCCESS);
+
 	assert(IFDHCloseChannel(0) == IFD_SUCCESS);
 	server.Stop();
 	std::filesystem::remove_all(runtime_dir);
