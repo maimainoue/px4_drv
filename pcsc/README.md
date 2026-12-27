@@ -96,9 +96,11 @@ Linux の pcscd は `IFDHCreateChannelByName` の DeviceName に USB のバス�
 バス:アドレスが読み取れたのに一致するリーダーが一覧に無い場合は、DriverHost_PX4 側の初期化が終わっていないだけなので、候補が 1 台だけでも別の機種のリーダーは選ばず、登録を待ちます。  
 カードパイプの場所は、DriverHost_PX4 と同じ `PX4_RUNTIME_DIR` (未指定なら `/tmp`) の `px4_card_pipe.sock` です。pcscd の環境で `PX4_RUNTIME_DIR` を変える場合は、DriverHost_PX4 と同じディレクトリを指定してください。
 
-Debian 13 の pcscd は、systemd のサービス定義に `PrivateTmp=yes` があるため、`/tmp` が pcscd からは別の名前空間になり、既定の場所のカードパイプへ届きません。この環境では、`PX4_RUNTIME_DIR` に `/tmp` 以外の場所 (例: `/run/px4`) を DriverHost_PX4 と pcscd の両方へ指定します。pcscd 側は `systemctl edit pcscd` のドロップインに `[Service]` の `Environment=PX4_RUNTIME_DIR=/run/px4` を書き、ディレクトリは起動前に用意します (tmpfiles.d へ `d /run/px4 0755 root root -` を置くなど)。
+Debian 13 の pcscd は、systemd のサービス定義に `PrivateTmp=yes` があるため、`/tmp` が pcscd からは別の名前空間になり、既定の場所のカードパイプへ届きません。この環境では、`PX4_RUNTIME_DIR` に `/tmp` 以外の場所 (例: `/run/px4`) を DriverHost_PX4 と pcscd の両方へ指定します。pcscd 側は `systemctl edit pcscd` のドロップインに `[Service]` の `Environment=PX4_RUNTIME_DIR=/run/px4` を書き、ディレクトリは起動前に用意します (tmpfiles.d へ `d /run/px4 0755 root root -` を置くなど)。この例の所有者は DriverHost_PX4 を root で動かす場合のもので、別のユーザーで動かす場合は、ソケットを作れるようにディレクトリの所有者をそのユーザーにします。  
+ソケットの場所は制御と TS のパイプも同じ指定で決まるため、`px4rec` などの録画側にも同じ `PX4_RUNTIME_DIR` を指定します。指定のない `px4rec` は `/tmp` 側に別の DriverHost_PX4 を起動し、受信機を開けずに失敗します。
 
-リーダーの登録そのものは、pcscd が IFD ハンドラーを読み込む時点で DriverHost_PX4 が起動している必要があります。pcscd を先に起動した場合は、DriverHost_PX4 の起動後に pcscd を再起動すると登録されます (クライアントが無くて pcscd が自動終了した場合は、次の起動で登録し直されます)。登録が済んだ後は、DriverHost_PX4 を再起動しても pcscd の再起動は不要で、ハンドラーが次のカード操作でカードパイプへ接続し直し、同じリーダーを選び直します。
+リーダーの登録そのものは、pcscd が IFD ハンドラーを読み込む時点で DriverHost_PX4 が起動している必要があります。pcscd を先に起動した場合は、DriverHost_PX4 の起動後に pcscd を再起動すると登録されます (クライアントが無くて pcscd が自動終了した場合は、次の起動で登録し直されます)。登録が済んだ後は、DriverHost_PX4 を再起動しても pcscd の再起動は不要で、ハンドラーが次のカード操作でカードパイプへ接続し直し、同じリーダーを選び直します。  
+再起動をまたいだカードは電源の入れ直しが必要なため、ハンドラーは状態確認で一度エラーを返し、pcscd に電源投入をやり直させます。接続を開いたままのアプリケーションには APDU のエラーが返るので、`SCardReconnect` で接続を作り直すと通信を再開できます。
 
 ## macOS の IFD ハンドラー
 
