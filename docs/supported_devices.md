@@ -23,6 +23,7 @@
 | I-O DATA GV-MVP/XZ (`04bb:0530`。実機確認は XZ2 の 1 台) | ISDB-T | ○ | △ | △ | △ | ISDB-T 1基と内蔵カード (実験的)。実機確認は Linux 6.12、Windows 11 (10 分の受信とカード)、macOS 11 の Intel Mac (11 分の受信と B-CAS の復号、抜去) まで。BS/CS (ISDB-S) は未実装。XZ と XZ3 の機材は未確認。詳細は [XZ の別紙](devices/xz.md) |
 | TurboSight TBS 5530 (`734c:5530`) | ISDB-T / ISDB-C (実験的) | — | △ | △ | △ | ISDB-T 1基 (実験的)。ISDB-C (CATV。J.83 Annex C、64QAM) も受信でき、Linux と macOS の実機で確認済み。Windows は実装のみで未確認 (Windows と macOS は `ExperimentalISDBC` で有効にする)。BS/CS (ISDB-S) は衛星側の M88RS6060 が DVB-S/S2 専用のため受信できない。ファームウェア `dvb-usb-id5530.fw` は利用者が用意する (毎回の接続で送る)。実機確認は Linux 6.12 (仮想マシンへのパススルーと実機のホスト)、macOS 11 の Intel Mac (DriverHost_PX4 で 60 秒の受信)、Windows 11 (BonDriver 経由の受信、10 分) まで。連続性エラーが出る (仮想マシンのパススルー経由は 10 秒あたり数十回。実機のホストでは、この環境で 5 秒に 1,700 回ほどの飛び) が、原因は未確認。カードリーダーを持たないため B-CAS は対象外。詳細は [TBS 5530 の別紙](devices/tbs5530.md) |
 | I-O DATA GV-MVP/HZ2W (`04bb:0526`、起動前は `1738:5211`) | ISDB-T 2 系統 | ○ | △ | △ | △ | **ISDB-T 2 系統と内蔵 B-CAS カード** (実験的)。地上波の受信は、ユーザー空間のホスト (Windows の WinUSB、libusb でビルドした DriverHost_PX4) と、Linux のカーネルモジュールの両方が対象。Linux のカーネルモジュールは、`/dev/hz2wvideo0` と `/dev/hz2wvideo1` (ISDB-T) と `/dev/px4card/*` を公開する。カーネルモジュールは firmware 送信後の機器だけを扱う。カーネルモジュールの受信の実機確認は、[HZ2W の別紙](devices/hz2w.md)の「Linux のカーネルモジュールでの受信」を参照。カードだけの時点 (過去の記録) では、usbip 経由で、10 分のカード往復 (1198 回、失敗 0)、取り外し、再接続、`rmmod` まで。B-CAS 初期化命令を、Linux (libusb) 版のホストで 1000 回、Windows 版 (cold からの起動を含む) で 8 回、Windows の WinSCard 経由で 71 回、すべて成功。録画した TS の復号も確認 (先頭 40 MB)。macOS は、ビルドと自動試験だけで、実機は未確認。firmware は利用者が [fwtool](../fwtool/) で取り出して置く。詳細は [HZ2W の別紙](devices/hz2w.md) |
+| I-O DATA GV-MVP/FZ 系 (GV-MVP/FZ `04bb:0533` / GV-MVP/FZ/WH `04bb:0539` / GV-MVP/FZ-LO `04bb:053e` / GV-DTX051 `04bb:053d`) | ISDB-T | △ | △ | △ | △ | ユーザーランドホストのみ (カーネルドライバなし)。ISDB-T 1 基と内蔵カード。ファームウェアは fwtool で公式サポートソフトから抽出して用意する。実機確認は Linux のユーザーランドホスト、GV-DTX051 の 1 台まで: 30 分の録画 (3,569,188,836 バイト、sync/TEI/連続性エラー 0、周期セキュアコマンド対の失敗 0)、再選局、受信中の中継 15/15 (TS 側のエラー 0)、raw (60 秒、スクランブル制御を保った EP のバイト列)。カードの中継は機器独自の形式で、ECM の鍵は機器の外へ出ないため、一般的なカードサーバーとしては使えない。他 3 機種でのこのホストの実機確認と、Windows、macOS は未確認。詳細は [FZ の別紙](devices/fz.md) |
 | Quixun QRS-UT100B (`3275:7020`、起動前は `1738:5211`) | ISDB-T | ○ | △ | △ | △ | ISDB-T 1基と内蔵カード (実験的)。起動前の ID は HZ2W と同じで、firmware はユーザー空間のホスト (DriverHost_PX4) が送る。Linux のカーネルモジュールは、firmware 送信後の機器だけを扱う。実機確認は Linux のカーネルモジュールで 30 分の受信とカード、チャンネル切り替え、取り外し、libusb 版のホストで 30 分の受信とカード、Windows 10 (VM) で受信、WinSCard 経由のカード、チャンネル切り替え 40 回まで。Windows の 30 分では連続性エラーが出る回があり (37 件、21 件、検証 VM の Windows Update を止めた回は 0 件)、原因は VM の負荷が疑わしいが確定していない。macOS はビルドと自動試験だけ。BS/CS (ISDB-S) は未実装。詳細は [UT100B の別紙](devices/ut100b.md) |
 
 T230C 系、Siano RIO、CECH-ZD1 J は3 OS とも受信経路を持ちますが、上表の OS で実機確認が残っています。
@@ -67,6 +68,7 @@ PIX-DT295 と GV-MVP/XZ は、Linux、Windows、macOS (Intel Mac、macOS 11) の
 - I-O DATA
 
 	- GV-MVP/XZ (ISDB-T と内蔵カードのみ・実験的。Linux、Windows、macOS (Intel Mac) で確認済み。実機確認は GV-MVP/XZ2 の 1 台。詳細は [XZ の別紙](devices/xz.md))
+	- GV-MVP/FZ (`04bb:0533`) / GV-MVP/FZ/WH (`04bb:0539`) / GV-MVP/FZ-LO (`04bb:053e`) / GV-DTX051 (`04bb:053d`) (ISDB-T のみ・ユーザーランドホストのみ・実験的。Linux で GV-DTX051 の 1 台を確認済み。詳細は [FZ の別紙](devices/fz.md))
 
 - TurboSight
 

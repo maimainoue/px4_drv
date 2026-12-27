@@ -33,6 +33,7 @@
 | [devices/dth11.md](devices/dth11.md) | BUFFALO DT-H11/U2 の仕組み (device モードだけで受信する理由、リンク暗号 CEPM、利用者の CoBDACom.dll からの資格情報の読み出し、番組の PID リスト)、設定、実装元と権利、実機試験 |
 | [devices/dth71.md](devices/dth71.md) | BUFFALO DT-H71/U2 の ISDB-T (チューナー #0) の対応範囲、DT-H11/U2 との違い (キット、チューナーへの経路、ロックと C/N)、raw モードを扱わない理由、検証 |
 | [devices/xz.md](devices/xz.md) | I-O DATA GV-MVP/XZ2 の仕組み (起動直後の機材の識別、書き込みが 4 バイトまでのリンク、初期化の表、機材内のポンプ、カード)、Windows と macOS の提供方法と確認の要点、実装元と権利、実機試験、前面の最小化が成立しなかった経緯 |
+| [devices/fz.md](devices/fz.md) | I-O DATA GV-MVP/FZ 系 (GV-MVP/FZ、GV-MVP/FZ/WH、GV-MVP/FZ-LO、GV-DTX051) の対応範囲、ファームウェアの抽出、セッションと周期対の注意、機器独自形式のカード中継とその限界、ストリームモード、実機で確認した範囲 |
 | [devices/tbs5530.md](devices/tbs5530.md) | TurboSight TBS 5530 (ISDB-T) の構成 (FX2 のブリッジ、CXD6822 と内蔵チューナー)、ファームウェアの扱い、実機で分かった落とし穴 (`SET_INTERFACE`、FIFO の不整合)、実機試験 |
 | [devices/hz2w.md](devices/hz2w.md) | I-O DATA GV-MVP/HZ2W (ASICEN ASV5211) の現在の対応状況、構成、設定、検証の範囲、未確認の事項 |
 | [devices/hz2w_records.md](devices/hz2w_records.md) | HZ2W の調査と検証の記録: firmware の取り出し (`fwtool/asv5211fw`)、実機で分かったこと (起動、基板の情報、I2C の応答)、メーカー製ドライバーの静的解析、受信とカードの検証の詳細、実装前の計画 |
