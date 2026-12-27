@@ -85,11 +85,12 @@ typedef int64_t s64;
 #endif
 
 /*
- * B-CAS 中継の大きさの上限。送信は作業バッファ (0x220 バイト) の先頭 4 バイト
- * (FF 00 FF 00) を除いた分まで、応答は応答窓から読む 512 バイトが上限。
+ * B-CAS 中継の大きさの上限。送信は、コマンド窓へ組み立てる 0x88 ワード
+ * (272 バイト) から先頭 4 バイト (FF 00 FF 00) を除いた分まで、応答は
+ * 応答窓から読む 512 バイトが上限。
  * カード提供側 (ホストの T=1 終端) のバッファもこの値に合わせる。
  */
-#define FZ_BCAS_APDU_MAX 540
+#define FZ_BCAS_APDU_MAX 268
 #define FZ_BCAS_RESPONSE_MAX 512
 
 #define FZ_LOG_ERR 0
