@@ -1,4 +1,4 @@
-# px4_drv - Unofficial Linux / Win / mac driver for PLEX PX4/PX5/PX-MLT, torne, PIX-DT295, GV-MVP/XZ2, TBS 5530 and more ISDB-T/S/C receivers
+# px4_drv - Unofficial Linux / Win / mac driver for PLEX PX4/PX5/PX-MLT, torne, PIX-DT295, GV-MVP/XZ2, GV-MVP/FZ, TBS 5530 and more ISDB-T/S/C receivers
 
 PLEX や e-Better から発売された各種 ISDB-T/S/C チューナー向けの 非公式 Linux chardev ドライバ / Windows (WinUSB) ドライバ / macOS/Linux 版 DriverHost_PX4 です。
 PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公式ドライバとは**別物**です。
@@ -23,6 +23,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 | PIXELA PIX-DT295 (Rev.01`06b8:103b` / Rev.02`06b8:105c`) | ISDB-T (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/XZ / XZ2 / XZ3 (`04bb:0530`) | ISDB-T (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/HZ2W (`04bb:0526`、起動前:`1738:5211`) | ISDB-T | 2 | ○ | △ | △ | △ |
+| I-O DATA GV-MVP/FZ (`04bb:0533`) / GV-MVP/FZ/WH (`04bb:0539`) / GV-MVP/FZ-LO (`04bb:053e`) <br> I-O DATA GV-DTX051 (`04bb:053d`) | ISDB-T | 1 | △ | △ | △ | △ |
 | Quixun QRS-UT100B (`3275:7020`、起動前:`1738:5211`) | ISDB-T | 1 | ○ | △ | △ | △ |
 | TurboSight TBS 5530 (`734c:5530`) | ISDB-T / ISDB-C | 1 (T / C 共用) | — | △ | △ | △ |
 | Astrometa T2hybrid (USB `15f4:0135`) | ISDB-C | 1 | — | △ | △ | △ |

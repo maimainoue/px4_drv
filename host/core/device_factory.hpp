@@ -33,6 +33,7 @@ enum class DeviceType : std::uint32_t {
 	UT100B,
 	DTH11,
 	DT181,
+	FZ,
 	/* USB VID/PIDを持たない内蔵デバイス。Linuxユーザーランド版(PX4_USERLAND)限定。 */
 	XCODE_CARD,
 	T2HYBRID,

@@ -92,6 +92,7 @@ include_directories(
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/dth11"
     "${DRIVER_DIR}/common/dt181"
+    "${DRIVER_DIR}/common/fz"
     "${DRIVER_DIR}/common/tbs5530"
     "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
@@ -167,6 +168,8 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/dt181_device.cpp"
     "${HOST_SRC}/devices/dt181_card_link.cpp"
     "${HOST_SRC}/devices/dt181_parity_fix.cpp"
+    "${HOST_SRC}/devices/fz_device.cpp"
+    "${HOST_SRC}/devices/fz_card_link.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
@@ -218,6 +221,10 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dt181/dt181_core.c"
     "${DRIVER_DIR}/common/dt181/dt181_crypto.c"
     "${DRIVER_DIR}/common/dt181/dt181_ts.c"
+    "${DRIVER_DIR}/common/fz/fz_core.c"
+    "${DRIVER_DIR}/common/fz/fz_bcas.c"
+    "${DRIVER_DIR}/common/fz/fz_tuner.c"
+    "${DRIVER_DIR}/common/fz/fz_ts.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
     "${DRIVER_DIR}/common/bridge/cx23102.c"
     "${DRIVER_DIR}/common/tuner/r828d.c"
@@ -566,6 +573,25 @@ if(BUILD_TESTING)
     target_include_directories(dt181_crypto_test PRIVATE "${DT181_DIR}" "${DTH11_DIR}")
     add_test(NAME dt181_crypto_test COMMAND dt181_crypto_test)
 
+    # GV-MVP/FZ 系の fwtool 側ファームウェア抽出 (合成フィクスチャ) の自動試験。
+    add_executable(fz_fw_test
+        "${REPO_ROOT}/tests/fz_fw_test.c"
+        "${REPO_ROOT}/fwtool/fzfw.c")
+    target_include_directories(fz_fw_test PRIVATE "${REPO_ROOT}/fwtool")
+    add_test(NAME fz_fw_test COMMAND fz_fw_test)
+
+    # GV-MVP/FZ 系の共通層 (模擬 I/O) の自動試験。暗号は dth11_crypto を再利用する。
+    set(FZ_DIR "${DRIVER_DIR}/common/fz")
+    add_executable(fz_core_test
+        "${REPO_ROOT}/tests/fz_core_test.c"
+        "${FZ_DIR}/fz_core.c"
+        "${FZ_DIR}/fz_bcas.c"
+        "${FZ_DIR}/fz_tuner.c"
+        "${FZ_DIR}/fz_ts.c"
+        "${DTH11_DIR}/dth11_crypto.c")
+    target_include_directories(fz_core_test PRIVATE "${FZ_DIR}" "${DTH11_DIR}")
+    add_test(NAME fz_core_test COMMAND fz_core_test)
+
     # DT181 のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
     add_executable(dt181_card_link_test
         "${REPO_ROOT}/tests/dt181_card_link_test.cpp"
@@ -573,6 +599,14 @@ if(BUILD_TESTING)
         "${HOST_SRC}/core/smart_card.cpp")
     target_include_directories(dt181_card_link_test PRIVATE "${DT181_DIR}")
     add_test(NAME dt181_card_link_test COMMAND dt181_card_link_test)
+
+    # GV-MVP/FZ 系のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
+    add_executable(fz_card_link_test
+        "${REPO_ROOT}/tests/fz_card_link_test.cpp"
+        "${HOST_SRC}/devices/fz_card_link.cpp"
+        "${HOST_SRC}/core/smart_card.cpp")
+    target_include_directories(fz_card_link_test PRIVATE "${FZ_DIR}")
+    add_test(NAME fz_card_link_test COMMAND fz_card_link_test)
 
     # DT181 の raw_fix 用 parity 補正器の合成素材試験。合成素材の暗号化には b25 の multi2 を使う。
     add_executable(dt181_parity_fix_test

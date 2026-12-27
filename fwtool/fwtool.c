@@ -17,13 +17,15 @@
 #include "tsv.h"
 #include "crc32.h"
 #include "dt181fw.h"
+#include "fzfw.h"
 
 #define le32_load(p)	(*((uint8_t *)(p)) | *(((uint8_t *)(p)) + 1) << 8 | *(((uint8_t *)(p)) + 2) << 16 | *(((uint8_t *)(p)) + 3) << 24)
 
 enum fw_target {
 	FW_TARGET_UNKNOWN = 0,
 	FW_TARGET_IT930X,
-	FW_TARGET_DT181
+	FW_TARGET_DT181,
+	FW_TARGET_FZ
 };
 
 struct fwinfo {
@@ -55,7 +57,8 @@ static struct {
 	enum fw_target target;
 } target_list[] = {
 	{ "it930x", FW_TARGET_IT930X },
-	{ "dt181", FW_TARGET_DT181 }
+	{ "dt181", FW_TARGET_DT181 },
+	{ "fz", FW_TARGET_FZ }
 };
 
 #define NAME_NUM	(sizeof(name) / sizeof(name[0]))
@@ -302,6 +305,7 @@ static void usage()
 {
 	fprintf(stderr, "usage: fwtool <driver binary> <output>\n");
 	fprintf(stderr, "       fwtool -t dt181 <StationTV LE.app directory> [output]\n");
+	fprintf(stderr, "       fwtool -t fz <driver package directory> [output directory]\n");
 }
 
 /* dt181 ターゲットは入力がアプリのディレクトリで、validation が
@@ -376,6 +380,54 @@ static int output_dt181(const char *app_dir, const char *path)
 	return 0;
 }
 
+/* fz ターゲットは入力がドライバパッケージのディレクトリで、出力は
+ * idle / trc の 2 ファイルのため、fwinfo.tsv の照合は使わない。
+ * 2 本とも検証が終わってから出力ファイルを作る。片方だけ書き出すと、
+ * ホストが不完全な組で起動を試みるためである。 */
+static int write_one(const char *dir, const char *name, const uint8_t *buf, size_t len)
+{
+	char path[1024];
+	FILE *fp;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+#if defined(_WIN32) || defined(_WIN64)
+	if (fopen_s(&fp, path, "wb") || !fp) {
+#else
+	fp = fopen(path, "wb");
+	if (!fp) {
+#endif
+		fprintf(stderr, "Couldn't open file '%s' to write.\n", path);
+		return -1;
+	}
+	if (fwrite(buf, len, 1, fp) < 1) {
+		fprintf(stderr, "Failed to write to file '%s'.\n", path);
+		fclose(fp);
+		remove(path);
+		return -1;
+	}
+	fclose(fp);
+	fprintf(stderr, "Firmware file (out) : %s (%zu %s)\n", path, len, (len == 1) ? "byte" : "bytes");
+	return 0;
+}
+
+static int output_fz(const char *pkg_dir, const char *out_dir)
+{
+	uint8_t *idle = NULL, *trc = NULL;
+	size_t idle_len = 0, trc_len = 0;
+	int ret = -1;
+
+	if (fzfw_extract(pkg_dir, &idle, &idle_len, &trc, &trc_len)) {
+		fprintf(stderr, "Failed to extract the FZ firmware files.\n");
+		return -1;
+	}
+	if (!write_one(out_dir, "gvmvpfz_idle.bin", idle, idle_len) &&
+	    !write_one(out_dir, "gvmvpfz_trc.bin", trc, trc_len))
+		ret = 0;
+	free(idle);
+	free(trc);
+	return ret;
+}
+
 int main(int argc, char *argv[])
 {
 	int ret, num, i;
@@ -417,6 +469,20 @@ int main(int argc, char *argv[])
 	if (!in) {
 		usage();
 		return 0;
+	}
+
+	if (target == FW_TARGET_FZ) {
+		if (!out)
+			out = ".";
+
+		fprintf(stderr, "Package directory (in): %s\n", in);
+		fprintf(stderr, "Output directory      : %s\n\n", out);
+
+		ret = output_fz(in, out);
+		if (!ret)
+			fprintf(stderr, "OK.\n");
+
+		return ret ? 1 : 0;
 	}
 
 	if (target == FW_TARGET_DT181) {

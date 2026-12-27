@@ -52,6 +52,11 @@
       <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;winusb.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\driver\common\fz;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\driver\common\demod\cxd2856er.c" />
     <ClCompile Include="..\..\driver\common\signal\signal_stat.c" />
@@ -100,6 +105,12 @@
     <ClCompile Include="..\..\driver\common\ts\t230c_ts_sync.c" />
     <ClCompile Include="..\..\driver\common\demod\tc90522.c" />
     <ClCompile Include="..\..\driver\common\ts\tsmf.c" />
+    <ClCompile Include="..\..\driver\common\fz\fz_core.c" />
+    <ClCompile Include="..\..\driver\common\fz\fz_bcas.c" />
+    <ClCompile Include="..\..\driver\common\fz\fz_tuner.c" />
+    <ClCompile Include="..\..\driver\common\fz\fz_ts.c" />
+    <ClCompile Include="..\..\host\devices\fz_device.cpp" />
+    <ClCompile Include="..\..\host\devices\fz_card_link.cpp" />
     <ClCompile Include="..\src\common\config.cpp" />
     <ClCompile Include="..\src\common\msg.c" />
     <ClCompile Include="..\..\host\common\msg_log.c" />
