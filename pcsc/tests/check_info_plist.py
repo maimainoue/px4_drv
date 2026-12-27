@@ -52,4 +52,21 @@ for model, (vendor_name, product_name) in required.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in mac_registered, f'{model} {pair[0]}:{pair[1]} is not in Info-macos.plist'
 
-print(f'check_info_plist: {len(registered)} entries, {len(required)} card-capable models registered (macOS: {len(mac_registered)} entries)')
+# PIX-DT181-PU0 はユーザー空間ホスト専用で、カーネルモジュールは対応していない (px4_usb.h に定義が無い)。
+# Linux ではソケット方式の Info-sock.plist へ登録し、カーネル方式の Info.plist へは登録しない
+# (登録するとカーネル方式のハンドラーが割り当てられ、/dev/px4card を探して登録に失敗する)。
+dt181 = ('0x06b8', '0x102b')
+assert dt181 not in registered, 'PIX-DT181-PU0 must not be in the kernel Info.plist'
+assert dt181 in mac_registered, 'PIX-DT181-PU0 is not in Info-macos.plist'
+sock_text = (root / 'pcsc/Info-sock.plist').read_text(encoding='utf-8')
+for number, line in enumerate(sock_text.splitlines(), 1):
+    assert line.count('<string>') <= 1, f'Info-sock.plist:{number}: more than one <string> on a line'
+sock = plistlib.loads(sock_text.encode('utf-8'))
+assert len(sock['ifdVendorID']) == len(sock['ifdProductID']) == len(sock['ifdFriendlyName']), 'Info-sock.plist arrays differ in length'
+sock_registered = [(v.lower(), p.lower()) for v, p in zip(sock['ifdVendorID'], sock['ifdProductID'])]
+assert len(set(sock_registered)) == len(sock_registered), 'duplicate VID/PID in Info-sock.plist'
+assert dt181 in sock_registered, 'PIX-DT181-PU0 is not in Info-sock.plist'
+overlap = set(sock_registered) & set(registered)
+assert not overlap, f'Info-sock.plist overlaps the kernel Info.plist: {sorted(overlap)}'
+
+print(f'check_info_plist: {len(registered)} entries, {len(required)} card-capable models registered (macOS: {len(mac_registered)} entries, sock: {len(sock_registered)} entries)')

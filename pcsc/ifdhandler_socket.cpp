@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* macOS の PC/SC IFD ハンドラー。カード操作は起動中の DriverHost_PX4 に委譲する。 */
+/* ソケット方式の PC/SC IFD ハンドラー (macOS / Linux 共通)。カード操作は起動中の DriverHost_PX4 に委譲する。 */
+#if defined(__APPLE__)
 extern "C" {
 #include <wintypes.h>
 /* Apple の wintypes.h が RESPONSECODE を定義するため、上流 IFD ヘッダー側の重複定義を止める。 */
 #define RESPONSECODE_DEFINED_IN_WINTYPES_H
 #include <ifdhandler.h>
 }
+#else
+extern "C" {
+#include <ifdhandler.h>
+#include <debuglog.h>
+}
+#endif
 
 /* PC/SC のマクロを避け、IPC 契約の名前付き定数を使う。 */
 #undef MAX_ATR_SIZE
@@ -13,6 +20,7 @@ extern "C" {
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,10 +30,12 @@ extern "C" {
 #include <set>
 #include <mutex>
 #include <string>
+#if defined(__APPLE__)
 #include <syslog.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
+#endif
 #include <thread>
 #include <vector>
 
@@ -34,6 +44,33 @@ extern "C" {
 #include <unistd.h>
 
 #include "card_command.hpp"
+
+namespace {
+
+/* ログの出力先は OS で異なる (macOS は syslog、Linux は pcscd のログ)。書式化は共通にする。 */
+#if defined(__APPLE__)
+constexpr int kLogError = LOG_ERR;
+constexpr int kLogNotice = LOG_NOTICE;
+#else
+constexpr int kLogError = PCSC_LOG_ERROR;
+constexpr int kLogNotice = PCSC_LOG_INFO;
+#endif
+
+void IfdLog(int priority, const char *format, ...)
+{
+	char text[1024];
+	va_list arguments;
+	va_start(arguments, format);
+	std::vsnprintf(text, sizeof(text), format, arguments);
+	va_end(arguments);
+#if defined(__APPLE__)
+	syslog(priority, "%s", text);
+#else
+	Log2(priority, "%s", text);
+#endif
+}
+
+} // namespace
 
 namespace {
 
@@ -46,6 +83,7 @@ constexpr const wchar_t *READER_PREFIXES[] = {
 	L"PIXELA PIX-DT295 Rev.02 Smart Card Reader (ID: ",
 	L"I-O DATA GV-MVP/HZ2W Smart Card Reader (ID: ",
 	L"Quixun QRS-UT100B Smart Card Reader (ID: ",
+	L"PIXELA PIX-DT181-PU0 Smart Card Reader (ID: ",
 };
 
 struct Reader {
@@ -56,6 +94,11 @@ struct Reader {
 	bool connected = true;
 	bool card_connected = false;
 	bool powered = false;
+	/* 電源投入中に接続が切れ、pcscd へまだ伝わっていない状態。pcscd がカードの電源を入れ直すのは
+	 * IFDHICCPresence のエラーを受けた後だけのため、次の状態確認で一度だけエラーを返す。 */
+	bool power_lost = false;
+	/* IFD_POWER_DOWN で論理的に電源を切り、DriverHost_PX4 との接続は保っている状態。 */
+	bool idle_off = false;
 	DWORD protocol = SCARD_PROTOCOL_UNDEFINED;
 
 	~Reader()
@@ -84,7 +127,12 @@ bool SendAll(int fd, const void *buffer, std::size_t length)
 {
 	const auto *data = static_cast<const std::uint8_t *>(buffer);
 	while (length) {
+		/* 切断はシグナルではなく戻り値で扱う。macOS は接続時の SO_NOSIGPIPE、Linux は送信ごとの MSG_NOSIGNAL で抑える */
+#if defined(__APPLE__)
 		const ssize_t written = send(fd, data, length, 0);
+#else
+		const ssize_t written = send(fd, data, length, MSG_NOSIGNAL);
+#endif
 		if (written <= 0)
 			return false;
 		data += written;
@@ -116,11 +164,13 @@ int ConnectCardServer()
 		const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 		if (fd < 0)
 			return -1;
+#if defined(__APPLE__)
 		int no_sigpipe = 1;
 		if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe)) < 0) {
 			close(fd);
 			return -1;
 		}
+#endif
 		sockaddr_un address{};
 		address.sun_family = AF_UNIX;
 		std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
@@ -135,7 +185,7 @@ int ConnectCardServer()
 	return -1;
 }
 
-bool Exchange(Reader &reader, px4::card_command::Command &command)
+bool ExchangeRaw(Reader &reader, px4::card_command::Command &command)
 {
 	if (reader.fd < 0 || !SendAll(reader.fd, &command, sizeof(command)) ||
 	    !ReceiveAll(reader.fd, &command, sizeof(command))) {
@@ -143,12 +193,54 @@ bool Exchange(Reader &reader, px4::card_command::Command &command)
 			close(reader.fd);
 		reader.fd = -1;
 		reader.card_connected = false;
+		if (reader.powered)
+			reader.power_lost = true;
+		reader.idle_off = false;
 		reader.powered = false;
 		reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		reader.atr.clear();
 		return false;
 	}
 	return command.status == px4::card_command::Status::SUCCEEDED;
+}
+
+/* カードパイプへ接続し直し、登録済みのものと同じ名前のリーダーが一覧に在ることを確かめる。
+ * DriverHost_PX4 の再起動で接続が切れても、pcscd を再起動せずに次の操作から復帰できるようにするため。
+ * チャンネルの登録 (readers 表の名前) は切断中も残るため、再接続の間も別のチャンネルが
+ * 同じリーダーを割り当てることはない。カードの接続状態は ExchangeRaw の失敗時に破棄済みで、
+ * 再接続後の最初の IFDHPowerICC が CONNECT からやり直す。 */
+bool ReconnectReader(Reader &reader)
+{
+	if (reader.name.empty())
+		return false;
+	reader.fd = ConnectCardServer();
+	if (reader.fd < 0)
+		return false;
+	px4::card_command::Command command{};
+	command.code = px4::card_command::Code::LIST_READERS;
+	bool found = false;
+	if (ExchangeRaw(reader, command) && command.reader_count <= px4::card_command::MAX_READERS) {
+		for (std::uint32_t index = 0; index < command.reader_count && !found; ++index) {
+			if (!std::wmemchr(command.readers[index], L'\0', px4::card_command::MAX_READER_NAME))
+				break;
+			found = reader.name == command.readers[index];
+		}
+	}
+	if (!found) {
+		if (reader.fd >= 0)
+			close(reader.fd);
+		reader.fd = -1;
+		return false;
+	}
+	IfdLog(kLogNotice, "Reconnected to the px4 card pipe");
+	return true;
+}
+
+bool Exchange(Reader &reader, px4::card_command::Command &command)
+{
+	if (reader.fd < 0 && !ReconnectReader(reader))
+		return false;
+	return ExchangeRaw(reader, command);
 }
 
 RESPONSECODE MapError(const px4::card_command::Command &command)
@@ -237,8 +329,10 @@ std::wstring HashDevicePath(const std::wstring &path)
 	return id;
 }
 
+#if defined(__APPLE__)
 /* リーダー名の「機種名」の部分 (" (ID: " の前)。Apple の IFD ホストは、IFDHCreateChannelByName の
- * DeviceName に USB のパスではなく、Info.plist の ifdFriendlyName をそのまま渡す。 */
+ * DeviceName に USB のパスではなく、Info.plist の ifdFriendlyName をそのまま渡す。
+ * Linux の pcscd は DeviceName に USB のバス番号とデバイス番号を必ず含めるため、この分岐は macOS 専用である。 */
 std::wstring ModelName(const wchar_t *prefix)
 {
 	std::wstring model(prefix);
@@ -253,7 +347,9 @@ bool IsModelName(const std::wstring &name)
 			return true;
 	return false;
 }
+#endif /* defined(__APPLE__) */
 
+#if defined(__APPLE__)
 struct UsbDevice {
 	std::uint32_t location = 0;
 	std::uint32_t address = 0;
@@ -315,7 +411,9 @@ constexpr ModelUsbId MODEL_USB_IDS[] = {
 	{ L"PIXELA PIX-DT295 Rev.02 Smart Card Reader", 0x06b8, 0x105c },
 	{ L"I-O DATA GV-MVP/HZ2W Smart Card Reader", 0x04bb, 0x0526 },
 	{ L"Quixun QRS-UT100B Smart Card Reader", 0x3275, 0x7020 },
+	{ L"PIXELA PIX-DT181-PU0 Smart Card Reader", 0x06b8, 0x102b },
 };
+#endif /* defined(__APPLE__) */
 
 enum class Selection { SELECTED, NOT_YET, FAILED };
 
@@ -326,7 +424,7 @@ Selection SelectReaderOnce(Reader &reader, const char *device_name,
 {
 	px4::card_command::Command command{};
 	command.code = px4::card_command::Code::LIST_READERS;
-	if (!Exchange(reader, command) || command.reader_count > px4::card_command::MAX_READERS)
+	if (!ExchangeRaw(reader, command) || command.reader_count > px4::card_command::MAX_READERS)
 		return Selection::FAILED;
 
 	std::vector<std::wstring> candidates;
@@ -350,8 +448,15 @@ Selection SelectReaderOnce(Reader &reader, const char *device_name,
 				reader.name = candidate;
 				return Selection::SELECTED;
 		}
+#if !defined(__APPLE__)
+		/* Linux の pcscd は DeviceName にバス:アドレスを必ず含めるため、読み取れた時点で
+		 * 対象の個体は確定している。一覧に無いのは DriverHost_PX4 側の初期化が終わっていない
+		 * だけであり、候補が 1 台だけでも別の機種のリーダーを選んではならない。 */
+		return Selection::NOT_YET;
+#endif
 	}
 
+#if defined(__APPLE__)
 	/* DeviceName が機種名のとき、その機種の内蔵カードリーダーが 1 台だけならそれを選ぶ。
 	 * 同じ機種が複数台あると、機種名だけでは個体を区別できないため、誤ったカードへ接続せず失敗させる。
 	 * 機種名なのに該当するリーダーがない場合に、別の機種のリーダーへ接続してはならない。 */
@@ -389,23 +494,24 @@ Selection SelectReaderOnce(Reader &reader, const char *device_name,
 			const std::wstring wanted_id = HashDevicePath(path);
 			for (const auto &name : same_model)
 				if (ReaderId(name) == wanted_id && !claimed.count(name)) {
-					syslog(LOG_NOTICE, "unclaimed usb device: location 0x%08x address %u entry %llu",
+					IfdLog(kLogNotice, "unclaimed usb device: location 0x%08x address %u entry %llu",
 					       device.location, device.address,
 					       static_cast<unsigned long long>(device.entry_id));
 					reader.name = name;
 					return Selection::SELECTED;
 				}
 		}
-		syslog(LOG_ERR, "Could not map '%s': no unclaimed reader (%zu readers, %zu usb devices)",
+		IfdLog(kLogError, "Could not map '%s': no unclaimed reader (%zu readers, %zu usb devices)",
 		       device_name, same_model.size(), usb.size());
 		return Selection::FAILED;
 	}
+#endif /* defined(__APPLE__) */
 
 	if (candidates.size() == 1 && !claimed.count(candidates.front())) {
 		reader.name = candidates.front();
 		return Selection::SELECTED;
 	}
-	syslog(LOG_ERR, "Could not map macOS USB device '%s' to one of %zu px4 readers",
+	IfdLog(kLogError, "Could not map USB device '%s' to one of %zu px4 readers",
 		device_name ? device_name : "", candidates.size());
 	return Selection::FAILED;
 }
@@ -437,7 +543,7 @@ bool SelectReader(DWORD lun, const std::shared_ptr<Reader> &reader_ptr, const ch
 		}
 		if (selection == Selection::FAILED || std::chrono::steady_clock::now() >= deadline) {
 			if (selection == Selection::NOT_YET)
-				syslog(LOG_ERR, "No px4 reader for '%s' within 15 s", device_name ? device_name : "");
+				IfdLog(kLogError, "No px4 reader for '%s' within 15 s", device_name ? device_name : "");
 			return false;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -500,15 +606,15 @@ extern "C" RESPONSECODE IFDHCreateChannelByName(DWORD Lun, LPSTR DeviceName)
 		auto reader = std::make_shared<Reader>();
 		reader->fd = ConnectCardServer();
 		if (reader->fd < 0 || !SelectReader(Lun, reader, DeviceName)) {
-			syslog(LOG_ERR, "IFDHCreateChannelByName: Lun=0x%x DeviceName='%s' was not mapped",
+			IfdLog(kLogError, "IFDHCreateChannelByName: Lun=0x%x DeviceName='%s' was not mapped",
 			       static_cast<unsigned>(Lun), DeviceName ? DeviceName : "");
 			return IFD_NO_SUCH_DEVICE;
 		}
-		/* syslog の %ls は出力されないため、リーダー名 (ASCII) を変換して出す。 */
+		/* ログの %ls は出力されないため、リーダー名 (ASCII) を変換して出す。 */
 		std::string mapped;
 		for (wchar_t character : reader->name)
 			mapped.push_back(character < 0x80 ? static_cast<char>(character) : '?');
-		syslog(LOG_NOTICE, "IFDHCreateChannelByName: Lun=0x%x DeviceName='%s' -> %s",
+		IfdLog(kLogNotice, "IFDHCreateChannelByName: Lun=0x%x DeviceName='%s' -> %s",
 		       static_cast<unsigned>(Lun), DeviceName ? DeviceName : "", mapped.c_str());
 		return IFD_SUCCESS;
 	} catch (...) {
@@ -535,7 +641,8 @@ extern "C" RESPONSECODE IFDHCloseChannel(DWORD Lun)
 	std::lock_guard<std::mutex> lock(reader->lock);
 	if (reader->card_connected) {
 		auto command = MakeCommand(px4::card_command::Code::DISCONNECT, *reader);
-		(void)Exchange(*reader, command);
+		/* 終了処理では、切れた接続をわざわざつなぎ直してから切断しない。 */
+		(void)ExchangeRaw(*reader, command);
 	}
 	reader->connected = false;
 	return IFD_SUCCESS;
@@ -592,13 +699,20 @@ extern "C" RESPONSECODE IFDHICCPresence(DWORD Lun)
 		auto command = MakeCommand(px4::card_command::Code::STATUS, reader);
 		if (!Exchange(reader, command)) {
 			reader.powered = false;
+			reader.power_lost = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
 			return MapError(command);
 		}
+		/* APDU が先に切断に当たると、状態確認は再接続に成功してしまい、pcscd は切断を知らないままになる */
+		if (reader.power_lost) {
+			reader.power_lost = false;
+			return IFD_COMMUNICATION_ERROR;
+		}
 		SaveAtr(reader, command);
 		if (!command.card_present) {
 			reader.powered = false;
+			reader.idle_off = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		}
 		return command.card_present ? IFD_ICC_PRESENT : IFD_ICC_NOT_PRESENT;
@@ -616,23 +730,27 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 	return WithReader(Lun, [&](Reader &reader) -> RESPONSECODE {
 		if (Action == IFD_POWER_DOWN) {
 			/* DriverHost の CONNECT を保ち、PC/SC の停止とカード参照の寿命を分ける。 */
+			reader.idle_off = reader.idle_off || reader.powered;
 			reader.powered = false;
+			reader.power_lost = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
 			return IFD_SUCCESS;
 		}
 		if (Action != IFD_POWER_UP && Action != IFD_RESET) {
-			syslog(LOG_ERR, "IFDHPowerICC: unsupported action %u", static_cast<unsigned>(Action));
+			IfdLog(kLogError, "IFDHPowerICC: unsupported action %u", static_cast<unsigned>(Action));
 			return IFD_NOT_SUPPORTED;
 		}
 		if (!Atr)
 			return IFD_COMMUNICATION_ERROR;
+		/* 電源投入に失敗した場合に、切る前の状態からのプロトコル設定を受け付けない */
+		reader.idle_off = false;
 		const bool newly_connected = !reader.card_connected;
 		if (newly_connected) {
 			auto connect = MakeCommand(px4::card_command::Code::CONNECT, reader);
 			connect.share_mode = static_cast<std::uint32_t>(px4::card_command::ShareMode::SHARED);
 			if (!Exchange(reader, connect)) {
-				syslog(LOG_ERR, "IFDHPowerICC: CONNECT failed, error=%u", static_cast<unsigned>(connect.error));
+				IfdLog(kLogError, "IFDHPowerICC: CONNECT failed, error=%u", static_cast<unsigned>(connect.error));
 				return MapError(connect);
 			}
 			reader.card_connected = true;
@@ -643,12 +761,12 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 			reader.powered = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
-			syslog(LOG_ERR, "IFDHPowerICC: %s failed, error=%u", newly_connected ? "STATUS" : "RESET",
+			IfdLog(kLogError, "IFDHPowerICC: %s failed, error=%u", newly_connected ? "STATUS" : "RESET",
 			       static_cast<unsigned>(command.error));
 			return MapError(command);
 		}
 		if (newly_connected && (!command.card_present || !command.card_initialized)) {
-			syslog(LOG_ERR, "IFDHPowerICC: card present=%d initialized=%d", command.card_present, command.card_initialized);
+			IfdLog(kLogError, "IFDHPowerICC: card present=%d initialized=%d", command.card_present, command.card_initialized);
 			reader.powered = false;
 			reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 			reader.atr.clear();
@@ -658,6 +776,8 @@ extern "C" RESPONSECODE IFDHPowerICC(DWORD Lun, DWORD Action,
 			return IFD_COMMUNICATION_ERROR;
 		SaveAtr(reader, command);
 		reader.powered = true;
+		reader.power_lost = false;
+		reader.idle_off = false;
 		reader.protocol = SCARD_PROTOCOL_UNDEFINED;
 		std::memcpy(Atr, reader.atr.data(), reader.atr.size());
 		*AtrLength = static_cast<DWORD>(reader.atr.size());
@@ -673,8 +793,12 @@ extern "C" RESPONSECODE IFDHSetProtocolParameters(DWORD Lun, DWORD Protocol,
 			return IFD_PROTOCOL_NOT_SUPPORTED;
 		if (Flags)
 			return IFD_ERROR_PTS_FAILURE;
-		if (!reader.powered || !reader.card_connected)
+		/* pcscd は、使われていないカードの電源を切った後も、開いたままのハンドルの SCardReconnect(LEAVE) では
+		 * 電源を入れずにこの関数を呼ぶ。ここで拒否すると、そのハンドルは閉じるまで通信を再開できない。 */
+		if ((!reader.powered && !reader.idle_off) || !reader.card_connected)
 			return IFD_COMMUNICATION_ERROR;
+		reader.powered = true;
+		reader.idle_off = false;
 		reader.protocol = Protocol;
 		return IFD_SUCCESS;
 	});

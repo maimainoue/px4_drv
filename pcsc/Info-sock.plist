@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ソケット方式の IFD ハンドラー (libifd-px4-sock.so) 用の登録。
+  登録するのは、ユーザー空間ホスト専用でカーネルモジュールが対応していない機種だけ。
+  カーネル方式の Info.plist と VID/PID が重なる機種は置かない。
+  pcsc-lite は string 要素を行単位で読むため、配列の要素も1行に1つずつ書く
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>PX4CARDSOCK</string>
+	<key>CFBundleExecutable</key>
+	<string>libifd-px4-sock.so</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.px4-drv.ifd-px4-sock</string>
+	<key>ifdCapabilities</key>
+	<string>0x00000000</string>
+
+	<key>ifdVendorID</key>
+	<array>
+		<string>0x06b8</string>
+	</array>
+
+	<key>ifdProductID</key>
+	<array>
+		<string>0x102b</string>
+	</array>
+
+	<key>ifdFriendlyName</key>
+	<array>
+		<string>PIXELA PIX-DT181-PU0 Smart Card Reader</string>
+	</array>
+</dict>
+</plist>

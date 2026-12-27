@@ -86,9 +86,25 @@ IFD ハンドラーは USB 切断以外の失敗ではその場で1回だけ検�
 
 `pcsc_scan` の表示だけでは APDU の成功や TS 受信への影響を確認できません。APDU と受信を同時に行い、応答、TS 同期、TEI、continuity counter、受信停止の有無を記録する実機試験が別途必要です。
 
+## Linux のソケット方式 IFD ハンドラー
+
+ユーザー空間ホスト専用でカーネルモジュールが対応していない機種 (PIX-DT181-PU0) は、`/dev/px4card/<ID>` が生えないため、カーネル方式の IFD ハンドラーからは届きません。  
+Linux でも macOS と同じソケット方式を使い、bundle を分けて `ifd-px4-sock.bundle` (`libifd-px4-sock.so`) として配置します。ソースは macOS と共通の `ifdhandler_socket.cpp` で、OS 差はヘッダー、SIGPIPE の抑え方 (`SO_NOSIGPIPE` / `MSG_NOSIGNAL`)、ログの出力先、USB 機器の列挙方法に閉じ込めています。  
+登録は `Info-sock.plist` で行い、ユーザー空間ホスト専用の機種だけを載せます。カーネル方式の `Info.plist` と VID/PID が重なる登録は置きません。重ねると、どちらのハンドラーが割り当てられるかが曖昧になるためです。
+
+Linux の pcscd は `IFDHCreateChannelByName` の DeviceName に USB のバス番号とデバイス番号を必ず含めるため、リーダーの選択はバス:アドレスのハッシュでの照合が主経路になります。機種名だけから個体を選ぶ分岐 (Apple の IFD ホスト向け) は Linux では使いません。  
+バス:アドレスが読み取れたのに一致するリーダーが一覧に無い場合は、DriverHost_PX4 側の初期化が終わっていないだけなので、候補が 1 台だけでも別の機種のリーダーは選ばず、登録を待ちます。  
+カードパイプの場所は、DriverHost_PX4 と同じ `PX4_RUNTIME_DIR` (未指定なら `/tmp`) の `px4_card_pipe.sock` です。pcscd の環境で `PX4_RUNTIME_DIR` を変える場合は、DriverHost_PX4 と同じディレクトリを指定してください。
+
+Debian 13 の pcscd は、systemd のサービス定義に `PrivateTmp=yes` があるため、`/tmp` が pcscd からは別の名前空間になり、既定の場所のカードパイプへ届きません。この環境では、`PX4_RUNTIME_DIR` に `/tmp` 以外の場所 (例: `/run/px4`) を DriverHost_PX4 と pcscd の両方へ指定します。pcscd 側は `systemctl edit pcscd` のドロップインに `[Service]` の `Environment=PX4_RUNTIME_DIR=/run/px4` を書き、ディレクトリは起動前に用意します (tmpfiles.d へ `d /run/px4 0755 root root -` を置くなど)。この例の所有者は DriverHost_PX4 を root で動かす場合のもので、別のユーザーで動かす場合は、ソケットを作れるようにディレクトリの所有者をそのユーザーにします。  
+ソケットの場所は制御と TS のパイプも同じ指定で決まるため、`px4rec` などの録画側にも同じ `PX4_RUNTIME_DIR` を指定します。指定のない `px4rec` は `/tmp` 側に別の DriverHost_PX4 を起動し、受信機を開けずに失敗します。
+
+リーダーの登録そのものは、pcscd が IFD ハンドラーを読み込む時点で DriverHost_PX4 が起動している必要があります。pcscd を先に起動した場合は、DriverHost_PX4 の起動後に pcscd を再起動すると登録されます (クライアントが無くて pcscd が自動終了した場合は、次の起動で登録し直されます)。登録が済んだ後は、DriverHost_PX4 を再起動しても pcscd の再起動は不要で、ハンドラーが次のカード操作でカードパイプへ接続し直し、同じリーダーを選び直します。  
+再起動をまたいだカードは電源の入れ直しが必要なため、ハンドラーは状態確認で一度エラーを返し、pcscd に電源投入をやり直させます。接続を開いたままのアプリケーションには APDU のエラーが返るので、`SCardReconnect` で接続を作り直すと通信を再開できます。
+
 ## macOS の IFD ハンドラー
 
-macOS 用 bundle は `ifdhandler_macos.cpp` と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02) を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
+macOS 用 bundle は `ifdhandler_socket.cpp` (Linux のソケット方式と共通) と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02)、PIX-DT181-PU0 を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
 
 PC/SC の USB `DeviceName` からバス番号とデバイス番号を読み取れる場合は、DriverHost_PX4 が使う同じ `BUS:ADDRESS` から reader ID を照合します。同一機種が複数台あり、一意に照合できないときは誤ったカードへ接続せず IFD の登録を失敗させます。DeviceName からバス番号とデバイス番号を読み取れないか照合できず、DriverHost_PX4 が公開する内蔵カードリーダーが1台だけの場合は、その候補を選びます。
 
