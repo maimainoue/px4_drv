@@ -82,9 +82,13 @@ $(BUILD)/smart_card_state_test: $(ROOT)/winusb/tests/smart_card_state_test.cpp $
 $(BUILD)/ifdhandler_test: tests/ifdhandler_test.cpp $(SOURCES) $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(SOURCES) $(LDFLAGS) -Wl,--wrap=open,--wrap=close,--wrap=ioctl -rdynamic -ldl -o $@
 
-check: $(BUILD)/smart_card_state_test $(BUILD)/ifdhandler_test
+$(BUILD)/ifdhandler_socket_test: tests/ifdhandler_socket_test.cpp $(SOCK_SOURCES) $(SOCK_HEADERS) | $(BUILD)
+	$(CXX) $(CPPFLAGS) -I$(ROOT)/host/common $(CXXFLAGS) -UNDEBUG $< $(SOCK_SOURCES) $(LDFLAGS) -o $@
+
+check: $(BUILD)/smart_card_state_test $(BUILD)/ifdhandler_test $(BUILD)/ifdhandler_socket_test
 	$(BUILD)/smart_card_state_test
 	$(BUILD)/ifdhandler_test
+	$(BUILD)/ifdhandler_socket_test
 	python3 tests/check_card_guids.py
 	python3 tests/check_info_plist.py
 

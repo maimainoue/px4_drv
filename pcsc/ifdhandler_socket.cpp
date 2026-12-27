@@ -180,7 +180,7 @@ int ConnectCardServer()
 	return -1;
 }
 
-bool Exchange(Reader &reader, px4::card_command::Command &command)
+bool ExchangeRaw(Reader &reader, px4::card_command::Command &command)
 {
 	if (reader.fd < 0 || !SendAll(reader.fd, &command, sizeof(command)) ||
 	    !ReceiveAll(reader.fd, &command, sizeof(command))) {
@@ -194,6 +194,45 @@ bool Exchange(Reader &reader, px4::card_command::Command &command)
 		return false;
 	}
 	return command.status == px4::card_command::Status::SUCCEEDED;
+}
+
+/* カードパイプへ接続し直し、登録済みのものと同じ名前のリーダーが一覧に在ることを確かめる。
+ * DriverHost_PX4 の再起動で接続が切れても、pcscd を再起動せずに次の操作から復帰できるようにするため。
+ * チャンネルの登録 (readers 表の名前) は切断中も残るため、再接続の間も別のチャンネルが
+ * 同じリーダーを割り当てることはない。カードの接続状態は ExchangeRaw の失敗時に破棄済みで、
+ * 再接続後の最初の IFDHPowerICC が CONNECT からやり直す。 */
+bool ReconnectReader(Reader &reader)
+{
+	if (reader.name.empty())
+		return false;
+	reader.fd = ConnectCardServer();
+	if (reader.fd < 0)
+		return false;
+	px4::card_command::Command command{};
+	command.code = px4::card_command::Code::LIST_READERS;
+	bool found = false;
+	if (ExchangeRaw(reader, command) && command.reader_count <= px4::card_command::MAX_READERS) {
+		for (std::uint32_t index = 0; index < command.reader_count && !found; ++index) {
+			if (!std::wmemchr(command.readers[index], L'\0', px4::card_command::MAX_READER_NAME))
+				break;
+			found = reader.name == command.readers[index];
+		}
+	}
+	if (!found) {
+		if (reader.fd >= 0)
+			close(reader.fd);
+		reader.fd = -1;
+		return false;
+	}
+	IfdLog(kLogNotice, "Reconnected to the px4 card pipe");
+	return true;
+}
+
+bool Exchange(Reader &reader, px4::card_command::Command &command)
+{
+	if (reader.fd < 0 && !ReconnectReader(reader))
+		return false;
+	return ExchangeRaw(reader, command);
 }
 
 RESPONSECODE MapError(const px4::card_command::Command &command)
@@ -377,7 +416,7 @@ Selection SelectReaderOnce(Reader &reader, const char *device_name,
 {
 	px4::card_command::Command command{};
 	command.code = px4::card_command::Code::LIST_READERS;
-	if (!Exchange(reader, command) || command.reader_count > px4::card_command::MAX_READERS)
+	if (!ExchangeRaw(reader, command) || command.reader_count > px4::card_command::MAX_READERS)
 		return Selection::FAILED;
 
 	std::vector<std::wstring> candidates;
@@ -401,6 +440,12 @@ Selection SelectReaderOnce(Reader &reader, const char *device_name,
 				reader.name = candidate;
 				return Selection::SELECTED;
 		}
+#if !defined(__APPLE__)
+		/* Linux の pcscd は DeviceName にバス:アドレスを必ず含めるため、読み取れた時点で
+		 * 対象の個体は確定している。一覧に無いのは DriverHost_PX4 側の初期化が終わっていない
+		 * だけであり、候補が 1 台だけでも別の機種のリーダーを選んではならない。 */
+		return Selection::NOT_YET;
+#endif
 	}
 
 #if defined(__APPLE__)
@@ -588,7 +633,8 @@ extern "C" RESPONSECODE IFDHCloseChannel(DWORD Lun)
 	std::lock_guard<std::mutex> lock(reader->lock);
 	if (reader->card_connected) {
 		auto command = MakeCommand(px4::card_command::Code::DISCONNECT, *reader);
-		(void)Exchange(*reader, command);
+		/* 終了処理では、切れた接続をわざわざつなぎ直してから切断しない。 */
+		(void)ExchangeRaw(*reader, command);
 	}
 	reader->connected = false;
 	return IFD_SUCCESS;
