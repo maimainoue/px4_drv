@@ -89,6 +89,9 @@ private:
 	int InterruptIn(u8 endpoint, void *buffer, std::size_t length,
 			unsigned int timeout_ms);
 	int ClearHalt(u8 endpoint);
+#if !defined(__APPLE__) && !defined(PX4_USERLAND)
+	bool SetPipeTimeout(u8 endpoint, unsigned int timeout_ms);
+#endif
 	/* ファームウェア 1 本を読み、大きさとマジックを確かめて out へ入れる。 */
 	int LoadFirmwareFile(const wchar_t *config_key, const wchar_t *default_name,
 			     std::size_t expected_size, std::vector<std::uint8_t> &out);

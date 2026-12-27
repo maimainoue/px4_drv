@@ -785,6 +785,20 @@ int FzDevice::Control(bool in, u8 request_type, u8 request, u16 value, u16 index
 #endif
 }
 
+#if !defined(__APPLE__) && !defined(PX4_USERLAND)
+/*
+ * WinUSB のバルクと割り込みのパイプは、既定ではタイムアウトしない。通知の無い
+ * 割り込みの読み出しが戻らないと、control_mutex_ を持ったまま止まって周期対を
+ * 送れなくなるため、転送のたびに呼び出し側の期限を設定する。
+ */
+bool FzDevice::SetPipeTimeout(u8 endpoint, unsigned int timeout_ms)
+{
+	ULONG value = timeout_ms;
+	return WinUsb_SetPipePolicy(usb_dev_.winusb, endpoint, PIPE_TRANSFER_TIMEOUT,
+				    sizeof(value), &value) != FALSE;
+}
+#endif
+
 int FzDevice::BulkOutCallback(void *context, u8 endpoint, const void *buffer,
 			      std::size_t length, u32 timeout_ms)
 {
@@ -817,6 +831,8 @@ int FzDevice::BulkOut(u8 endpoint, const void *buffer, std::size_t length,
 		return -EIO;
 	return transferred;
 #else
+	if (!SetPipeTimeout(endpoint, timeout_ms))
+		return -EIO;
 	ULONG transferred = 0;
 	if (!WinUsb_WritePipe(usb_dev_.winusb, endpoint,
 			      static_cast<PUCHAR>(const_cast<void *>(buffer)),
@@ -859,6 +875,8 @@ int FzDevice::InterruptIn(u8 endpoint, void *buffer, std::size_t length,
 		return -EIO;
 	return transferred;
 #else
+	if (!SetPipeTimeout(endpoint, timeout_ms))
+		return -EIO;
 	ULONG transferred = 0;
 	if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
 			     static_cast<PUCHAR>(buffer),
