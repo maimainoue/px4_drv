@@ -252,6 +252,33 @@ void TestMultiBlockResponseFraming()
 	CHECK(link.IsCardDataReady(ready) == 0 && !ready);
 }
 
+/* カード I/O の期限: 期限内はリレーへ届き、過ぎたら送らずに失敗する */
+void TestIoTimeout()
+{
+	FakeRelay fake;
+	fake.response = { 0x01, 0x02, 0x03, 0x90, 0x00 };
+	auto link = MakeLink(fake);
+	/* 開いていない間は期限を設定できない */
+	CHECK(link.SetIoTimeout(1000) == -ENODEV);
+	CHECK(link.OpenCard() == 0);
+	CHECK(link.ResetCard() == 0);
+	std::uint8_t drain[33];
+	std::uint8_t drain_len = static_cast<std::uint8_t>(sizeof(drain));
+	CHECK(link.ReadCardData(drain, drain_len) == 0);
+
+	const std::vector<std::uint8_t> apdu = { 0x90, 0x32, 0x00, 0x00, 0x00 };
+	CHECK(link.SetIoTimeout(60000) == 0);
+	CHECK(WriteFrame(link, MakeFrame(0x00, apdu)) == 0);
+	CHECK(fake.apdus.size() == 1 && fake.apdus[0] == apdu);
+	std::vector<std::uint8_t> response = ReadFrame(link);
+	CHECK(response.size() == 3 + fake.response.size() + 1);
+
+	/* 期限切れではリレーへ送らない (連番は次の I ブロックへ進んでいる) */
+	CHECK(link.SetIoTimeout(0) == 0);
+	CHECK(WriteFrame(link, MakeFrame(0x40, apdu)) == -ETIMEDOUT);
+	CHECK(fake.apdus.size() == 1);
+}
+
 void TestRelayErrorPropagation()
 {
 	FakeRelay fake;
@@ -360,6 +387,7 @@ int main()
 	TestSingleBlockRoundTrip();
 	TestChainedApduReassembly();
 	TestMultiBlockResponseFraming();
+	TestIoTimeout();
 	TestRelayErrorPropagation();
 	TestSmartCardIntegration();
 	if (failures) {

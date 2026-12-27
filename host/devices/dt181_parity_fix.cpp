@@ -10,16 +10,12 @@
 #include <vector>
 
 #include "dt181_core.h"
+#include "ts_sync.h"
 
 namespace px4 {
 namespace {
 
 constexpr std::size_t kPacketSize = 188;
-/*
- * parity 未確定のまま溜めるパケットの上限 (recpixy の maxPending と同じ)。
- * これを超えたら未確定のまま書き出す (メモリと遅延の歯止め)。
- */
-constexpr std::size_t kMaxPending = 16384;
 /* ECM の PID ごとに保持する鍵ペアの数 (recpixy の keepPairs と同じ) */
 constexpr std::size_t kKeepPairs = 4;
 /* リレーの 1 回の応答が入り切る大きさ (共通層のパケット上限、カードリンクと同じ) */
@@ -220,6 +216,16 @@ public:
 			const std::size_t ptr = payload[0];
 			if (ptr + 1 > payload_len)
 				return out;
+			/*
+			 * pointer_field の範囲は、直前のセクションの末尾。ここを読み捨てると、
+			 * 前のパケットから続いたセクションが完結せず、ECM などが 1 つ欠ける。
+			 * 続きを足して取り出してから、新しいセクションを先頭から組み直す。
+			 */
+			if (ptr > 0 && !buf_.empty() &&
+			    buf_.size() + ptr <= kMaxBuffered) {
+				buf_.insert(buf_.end(), payload + 1, payload + 1 + ptr);
+				Drain(out);
+			}
 			payload += 1 + ptr;
 			payload_len -= 1 + ptr;
 			buf_.clear();
@@ -228,12 +234,22 @@ public:
 		if (!payload_len)
 			return out;
 		buf_.insert(buf_.end(), payload, payload + payload_len);
-		if (buf_.size() > 8192) {
+		if (buf_.size() > kMaxBuffered) {
 			/* セクションにならないものを溜め込まないよう捨てる */
 			buf_.clear();
 			want_ = 0;
 			return out;
 		}
+		Drain(out);
+		return out;
+	}
+
+private:
+	static constexpr std::size_t kMaxBuffered = 8192;
+
+	/* buf_ の先頭から、完結したセクションを順に取り出す */
+	void Drain(std::vector<std::vector<std::uint8_t>> &out)
+	{
 		for (;;) {
 			if (!want_) {
 				if (buf_.size() < 3)
@@ -248,10 +264,8 @@ public:
 			if (SectionOk(section))
 				out.push_back(std::move(section));
 		}
-		return out;
 	}
 
-private:
 	std::vector<std::uint8_t> buf_;
 	std::size_t want_ = 0;	/* 集めたい長さ。0 なら見出し待ち */
 };
@@ -267,7 +281,7 @@ void PacketParts(const std::uint8_t *pkt, int &pid, bool &pusi,
 	pusi = false;
 	payload = nullptr;
 	payload_len = 0;
-	if (pkt[0] != 0x47)
+	if (!px4_ts_has_plain_sync(pkt[0]))
 		return;
 	pusi = (pkt[1] & 0x40) != 0;
 	pid = ((pkt[1] & 0x1f) << 8) | pkt[2];
@@ -363,6 +377,8 @@ public:
 	std::function<void(int ecm_pid, const std::vector<std::uint8_t> &section)> on_ecm;
 
 	const std::map<int, Program> &Programs() const { return programs_; }
+	/* PMT を取り込むたびに増える。ES の増減を下流へ伝えるために使う */
+	std::uint64_t PmtGeneration() const { return pmt_generation_; }
 
 	void FeedPacket(const std::uint8_t *pkt)
 	{
@@ -391,6 +407,7 @@ public:
 					ecms_.try_emplace(ecm_pid);
 				for (const auto &e : es_list)
 					prog.es[e.pid] = e.stream_type;
+				pmt_generation_++;
 			}
 			return;
 		}
@@ -415,6 +432,7 @@ private:
 	std::map<int, SectionAssembler> ecms_;
 	std::map<int, std::vector<std::uint8_t>> last_ecm_;
 	std::map<int, Program> programs_;
+	std::uint64_t pmt_generation_ = 0;
 };
 
 /* ---------- ECM の APDU と応答 (recpixy の internal/bcas の移し) ---------- */
@@ -505,13 +523,21 @@ struct Dt181ParityFixer::Impl final {
 	std::vector<std::uint8_t> leftover;		/* パケットに満たない端数 */
 	int active_ecm_pid = -1;	/* 対象番組の ECM の PID。-1 は未定 */
 	std::map<int, bool> scrambled;
+	std::uint64_t seen_pmt_generation_ = 0;	/* 反映済みの PMT の世代 */
 	bool anchored = false;
 	int cur_pair = -1;	/* pairs[active_ecm_pid] の添字 */
 	int cur_parity = 0;	/* 2=even、3=odd */
 	Stats stats;
+	/*
+	 * parity 未確定のまま溜めるパケットの上限。これを超えたら、溜めた分を未確定のまま
+	 * 1 回で書き出す (メモリと遅延の歯止め)。既定は recpixy の maxPending と同じ 16384。
+	 */
+	std::size_t max_pending;
 
-	Impl(const Dt181CardInit &card_init, RelayFunction relay_fn, WriteFunction write_fn)
-		: init(card_init), relay(std::move(relay_fn)), write(std::move(write_fn))
+	Impl(const Dt181CardInit &card_init, RelayFunction relay_fn, WriteFunction write_fn,
+	     std::size_t max_pending_packets)
+		: init(card_init), relay(std::move(relay_fn)), write(std::move(write_fn)),
+		  max_pending(max_pending_packets ? max_pending_packets : kDefaultMaxPending)
 	{
 		tracker.on_ecm = [this](int ecm_pid, const std::vector<std::uint8_t> &section) {
 			OnEcm(ecm_pid, section);
@@ -559,11 +585,33 @@ struct Dt181ParityFixer::Impl final {
 		}
 	}
 
+	/*
+	 * PMT の更新で対象番組の ES が増減したら、出力対象の集合へ反映する。
+	 * scrambled は anchor と parity の切り替わりでしか作り直しておらず、
+	 * 放送中の PMT 変更 (ES の追加など) が出力へ届かなかった。
+	 */
+	void RefreshScrambled()
+	{
+		if (!anchored || active_ecm_pid < 0)
+			return;
+		for (const auto &entry : tracker.Programs()) {
+			const Program &prog = entry.second;
+			if (!prog.ecm_pids.empty() && prog.ecm_pids[0] == active_ecm_pid) {
+				scrambled = EsSet(prog);
+				return;
+			}
+		}
+	}
+
 	int FeedPacket(const std::uint8_t *pkt)
 	{
 		/* 追跡 (PAT/PMT/ECM) と試し復号のためにコピーを取る */
 		std::vector<std::uint8_t> cp(pkt, pkt + kPacketSize);
 		tracker.FeedPacket(cp.data());
+		if (tracker.PmtGeneration() != seen_pmt_generation_) {
+			seen_pmt_generation_ = tracker.PmtGeneration();
+			RefreshScrambled();
+		}
 		int pid = 0;
 		bool pusi = false;
 		const std::uint8_t *payload = nullptr;
@@ -712,9 +760,17 @@ struct Dt181ParityFixer::Impl final {
 
 	int MaybeCapFlush()
 	{
-		if (pending.size() <= kMaxPending)
+		if (pending.size() > stats.max_pending)
+			stats.max_pending = pending.size();
+		if (pending.size() <= max_pending)
 			return 0;
-		return Flush(anchored ? cur_parity : 0);
+		/*
+		 * 上限での書き出しは、ECM のリレーが失敗するなどで区間の終わりを
+		 * 確認できないまま溜まった分に当たる。この間に parity が切り替わって
+		 * いても検出できないため、確定済みの cur_parity を推測で付けず、
+		 * フラグ 0 のまま出す (uncertain に数える)。
+		 */
+		return Flush(0);
 	}
 
 	/* ES の PID から、それを含む番組を返す */
@@ -736,8 +792,8 @@ struct Dt181ParityFixer::Impl final {
 };
 
 Dt181ParityFixer::Dt181ParityFixer(const Dt181CardInit &init, RelayFunction relay,
-				   WriteFunction write)
-	: impl_(new Impl(init, std::move(relay), std::move(write)))
+				   WriteFunction write, std::size_t max_pending)
+	: impl_(new Impl(init, std::move(relay), std::move(write), max_pending))
 {
 }
 

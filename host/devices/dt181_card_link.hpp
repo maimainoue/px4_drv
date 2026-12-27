@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -43,6 +44,12 @@ public:
 	void CloseCard() noexcept;
 	int ResetCard();
 	int SetCardBaudrate(std::uint32_t baudrate);
+	/*
+	 * 直後のカード I/O の期限 (SmartCard が絶対期限までの残り時間を渡す)。
+	 * リレーは 1 回の同期転送で完結するため、期限切れの場合はリレーへ
+	 * 送らずに -ETIMEDOUT を返す形で適用する。
+	 */
+	int SetIoTimeout(std::uint32_t timeout_ms);
 	int IsCardDataReady(bool &ready);
 	int ReadCardData(std::uint8_t *buf, std::uint8_t &len);
 	int WriteCardData(const std::uint8_t *buf, std::uint8_t len);
@@ -69,6 +76,9 @@ private:
 	RelayFunction relay_;
 	std::mutex mutex_;
 	bool open_ = false;
+	/* SetIoTimeout() が置いた期限。io_deadline_set_ が真のときだけ有効 */
+	bool io_deadline_set_ = false;
+	std::chrono::steady_clock::time_point io_deadline_;
 	/* ResetCard() で用意する ATR の未読部分。T=1 ブロック列とは別に先へ返す */
 	std::vector<std::uint8_t> atr_pending_;
 	/* 送り出し待ちの完成フレーム列。ReadCardData() は 1 回に 1 フレーム分までしか返さない */

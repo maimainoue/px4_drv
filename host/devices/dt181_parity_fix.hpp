@@ -60,9 +60,19 @@ public:
 		std::uint64_t uncertain = 0;	/* parity 未確定のまま出した ES パケット */
 		int relay_ok = 0;		/* ECM リレーの成功数 */
 		int relay_ng = 0;		/* ECM リレーの失敗数 */
+		std::size_t max_pending = 0;	/* 確定待ちに溜まったパケット数の最大 */
 	};
 
-	Dt181ParityFixer(const Dt181CardInit &init, RelayFunction relay, WriteFunction write);
+	/*
+	 * max_pending は、parity 未確定のまま溜める上限 (パケット数)。超えると、溜めた分を
+	 * まとめて 1 回で書き出す。書き出す側のバッファより小さくすること。同じか大きいと、
+	 * ECM のリレーが失敗し続けたときの書き出しがバッファへ収まらず、受信全体が失敗する。
+	 * 0 は既定値 (kDefaultMaxPending)。
+	 */
+	static constexpr std::size_t kDefaultMaxPending = 16384;
+
+	Dt181ParityFixer(const Dt181CardInit &init, RelayFunction relay, WriteFunction write,
+			 std::size_t max_pending = 0);
 	~Dt181ParityFixer();
 
 	Dt181ParityFixer(const Dt181ParityFixer &) = delete;

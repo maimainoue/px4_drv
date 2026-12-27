@@ -61,6 +61,10 @@ protected:
 
 private:
 	Dt181Device &parent_;
+	/* TuneOverride が受けた要求期限 (ms)。SetFrequency が消費する。0 は期限なし */
+	std::uint32_t tune_timeout_ms_ = 0;
+	/* TuneOverride が要求を受けた時刻。受信の停止などで消費した分を、期限から差し引く */
+	std::uint64_t tune_begin_ms_ = 0;
 };
 
 Dt181Device::Dt181Device(const std::wstring &path,
@@ -345,7 +349,10 @@ void Dt181Device::SetAvailability(bool available)
 			session_ = false;
 			capture_ = false;
 			locked_ = false;
-			std::memset(&decoder_, 0, sizeof(decoder_));
+			{
+				std::lock_guard<std::mutex> decoder_lock(decoder_mutex_);
+				std::memset(&decoder_, 0, sizeof(decoder_));
+			}
 			failed_buffer = buffer_;
 		}
 	}
@@ -404,11 +411,13 @@ int Dt181Device::DetectCard(bool &detected)
 	u8 status[9] = {};
 	{
 		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		if (dt181_status(&core_, status, &present)) {
-			/* 状態取得に失敗したときは Init() で得た挿入状態を返す */
-			detected = card_present_;
-			return 0;
-		}
+		/*
+		 * 状態取得の失敗は失敗として返す。以前の挿入状態を成功として返すと、
+		 * SmartCard が通信失敗に気づけず、古い ATR と T=1 状態を保持し続ける。
+		 */
+		const int ret = dt181_status(&core_, status, &present);
+		if (ret)
+			return ret;
 	}
 	card_present_ = present;
 	detected = present;
@@ -426,6 +435,12 @@ int Dt181Device::SetCardBaudrate(std::uint32_t)
 {
 	/* 物理リンクの速度は FPGA が管理し、ホストから設定する手段は無いため、切り替えは不要で成功にする */
 	return 0;
+}
+
+int Dt181Device::SetCardIoTimeout(std::uint32_t timeout_ms)
+{
+	/* 期限の適用はカードリンクのリレー直前で行う (リレーは同期転送 1 回で完結する) */
+	return card_link_.SetIoTimeout(timeout_ms);
 }
 
 int Dt181Device::IsCardDataReady(bool &ready)
@@ -481,19 +496,46 @@ int Dt181Device::Bulk(bool in, u8 endpoint, void *buffer, std::size_t length,
 		return -EIO;
 	return transferred;
 #else
+	/*
+	 * WinUSB の転送は、パイプの timeout を設定しないと無期限に待つ (既定は 0 = 無期限)。
+	 * 機器が応答しないとき control_mutex_ を持ったまま戻らず、certify も終了処理の join も
+	 * 止まるため、呼び出し側が渡した timeout_ms を転送ごとに設定する。
+	 * 設定に失敗したまま転送すると無期限待ちに戻るので、転送せず失敗にする。
+	 */
+	{
+		ULONG pipe_timeout = timeout_ms;
+		if (!WinUsb_SetPipePolicy(usb_dev_.winusb, endpoint, PIPE_TRANSFER_TIMEOUT,
+					  sizeof(pipe_timeout), &pipe_timeout))
+			return -EIO;
+	}
+	/*
+	 * USB 抜去の直後は、SetAvailability(false) が反映される前に転送が先に失敗する。
+	 * この失敗を -EIO にすると、カードの要求が SCARD_F_INTERNAL_ERROR で返り、
+	 * 切断として扱われない。他の機種と同じく -ENODEV へ変換する。
+	 */
+	const auto transfer_error = [](DWORD error) {
+		if (error == ERROR_SEM_TIMEOUT)
+			return -ETIMEDOUT;
+		/* certify は -EIO だけを猶予時間内に再試行するため、切断と確定できる値だけを -ENODEV にする */
+		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE)
+			return -ENODEV;
+		return -EIO;
+	};
 	if (in) {
 		ULONG transferred = 0;
 		if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
 				     static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-				     &transferred, nullptr))
-			return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
+				     &transferred, nullptr)) {
+			return transfer_error(GetLastError());
+		}
 		return static_cast<int>(transferred);
 	}
 	ULONG transferred = 0;
 	if (!WinUsb_WritePipe(usb_dev_.winusb, endpoint,
 			      static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-			      &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
+			      &transferred, nullptr)) {
+		return transfer_error(GetLastError());
+	}
 	return static_cast<int>(transferred);
 #endif
 }
@@ -624,6 +666,16 @@ void Dt181Device::StopFixerThread()
  */
 void Dt181Device::FixerLoop()
 {
+	/*
+	 * ECM リレーの失敗は補正器が数えるだけで、従来は停止時の統計まで表に出なかった。
+	 * 録画中にカードが抜けたりセッションが失効したりすると、parity の付かない TS が
+	 * 出続けるため、失敗の開始と回復はその時点でログへ出す。統計の確認は
+	 * 1024 パケットごとで、補正の経路に負荷を掛けない。
+	 */
+	std::uint64_t fed = 0;
+	int last_relay_ng = 0;
+	int relay_ok_at_alert = 0;
+	bool relay_alerted = false;
 	for (;;) {
 		std::array<std::uint8_t, 188> packet;
 		{
@@ -642,6 +694,23 @@ void Dt181Device::FixerLoop()
 			FailStream();
 			return;
 		}
+		if (++fed % 1024 == 0) {
+			const Dt181ParityFixer::Stats stats = fixer_->GetStats();
+			if (stats.relay_ng > last_relay_ng) {
+				if (!relay_alerted) {
+					msg_err("dt181: raw_fix ECM relay is failing (ng=%d); "
+						"output continues without parity labels\n",
+						stats.relay_ng);
+					relay_alerted = true;
+					relay_ok_at_alert = stats.relay_ok;
+				}
+				last_relay_ng = stats.relay_ng;
+			}
+			if (relay_alerted && stats.relay_ok > relay_ok_at_alert) {
+				msg_info("dt181: raw_fix ECM relay recovered\n");
+				relay_alerted = false;
+			}
+		}
 	}
 	const int ret = fixer_->Close();
 	if (ret) {
@@ -652,13 +721,13 @@ void Dt181Device::FixerLoop()
 	const Dt181ParityFixer::Stats stats = fixer_->GetStats();
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
 		   "DT181 raw_fix: anchored=%d flips=%llu relabeled=%llu passed=%llu "
-		   "uncertain=%llu relay_ok=%d relay_ng=%d\n",
+		   "uncertain=%llu relay_ok=%d relay_ng=%d max_pending=%zu\n",
 		   stats.anchored ? 1 : 0,
 		   static_cast<unsigned long long>(stats.flips),
 		   static_cast<unsigned long long>(stats.relabeled),
 		   static_cast<unsigned long long>(stats.passed),
 		   static_cast<unsigned long long>(stats.uncertain),
-		   stats.relay_ok, stats.relay_ng);
+		   stats.relay_ok, stats.relay_ng, stats.max_pending);
 }
 
 /*
@@ -678,6 +747,7 @@ int Dt181Device::StreamHandler(void *context, void *data, u32 size)
 	}
 	if (!device.buffer_ || !device.available_)
 		return -ENODEV;
+	std::lock_guard<std::mutex> decoder_lock(device.decoder_mutex_);
 	const int ret = dt181_ts_feed(&device.decoder_, static_cast<const u8 *>(data), size);
 	if (ret) {
 		msg_err("dt181: TS decoder failed (%d)\n", ret);
@@ -695,11 +765,17 @@ int Dt181Device::StreamHandler(void *context, void *data, u32 size)
  * 受信の処理の中から送ると libusb の転送コールバックの中での同期転送になり、実機で
  * LIBUSB_ERROR_BUSY になることを確認したため、専用のスレッドから送る。
  * 共通層の呼び出しは control_mutex_ の下で行い、このスレッドは mutex_ を取らない (取得順は
- * mutex_ の後に control_mutex_)。失敗したらセッションは失われたものとしてスレッドを終え、
- * 受信中なら受信の失敗としても通知する。以後の操作は各自の呼び出しで明示的に失敗する。
+ * mutex_ の後に control_mutex_)。
+ * 1 回の失敗でセッションを失ったとは限らない (転送の一時的な失敗や、遅れて届いた古い応答)。
+ * 再実行して安全な失敗は、最後の成功から DT181_CERTIFY_GRACE_MS の間だけ次の周期で
+ * 再試行し、その間も受信は止めない。猶予を過ぎるか、再試行しても回復しない失敗 (切断など)
+ * では、セッションは失われたものとしてスレッドを終え、受信中なら受信の失敗としても通知する。
+ * 以後の操作は各自の呼び出しで明示的に失敗する。
  */
 void Dt181Device::CertifyLoop()
 {
+	auto last_ok = std::chrono::steady_clock::now();
+	bool retrying = false;
 	while (!certify_stop_) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		if (certify_stop_)
@@ -713,12 +789,25 @@ void Dt181Device::CertifyLoop()
 			std::lock_guard<std::mutex> control_lock(control_mutex_);
 			ret = dt181_certify(&core_);
 		}
-		if (ret) {
-			msg_err("dt181: certify failed (%d)\n", ret);
-			if (streaming_)
-				FailStream();
-			return;
+		if (!ret) {
+			if (retrying)
+				msg_info("dt181: certify recovered\n");
+			retrying = false;
+			last_ok = now;
+			continue;
 		}
+		const auto since_ok = std::chrono::duration_cast<std::chrono::milliseconds>(
+			now - last_ok).count();
+		if (dt181_certify_may_retry(ret, static_cast<u64>(since_ok))) {
+			msg_err("dt181: certify failed (%d), retrying (%lld ms since last success)\n",
+				ret, static_cast<long long>(since_ok));
+			retrying = true;
+			continue;
+		}
+		msg_err("dt181: certify failed (%d), session lost\n", ret);
+		if (streaming_)
+			FailStream();
+		return;
 	}
 }
 
@@ -729,6 +818,13 @@ int Dt181Device::StartStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/*
+	 * バッファ側の失敗状態も合わせて解除する。再選局後の再開は SetCapture を
+	 * 通らないため、ここで解除しないと、バッファが空になった時点で読み出しが
+	 * 再び失敗を返し続ける。
+	 */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/*
 	 * 前のセッションの残りが TS 側 FIFO にあると、受信の先頭がパケットの途中から
 	 * 始まり、復号器が鍵テーブルの途中へ合流して失敗する。開始前に FIFO を空にし、
@@ -773,6 +869,16 @@ int Dt181Device::StartStream()
 			msg_err("DT181: INT response for raw_fix is invalid: %d\n", ret);
 			return ret;
 		}
+		/*
+		 * 未確定のまま溜める上限は、受信機のバッファの半分までにする。ECM のリレーが
+		 * 失敗し続けると、溜めた分を 1 回でまとめて書き出す。バッファと同じ大きさでは
+		 * そこへ収まらず、書き出しが失敗して受信全体が止まる (カードの抜去で実機確認)。
+		 * 通常時に溜まる最大は、実機 (ch27、raw_fix、3 分) で 2,960 パケットだったため、
+		 * 既定のバッファ 16,384 パケットの半分 8,192 は、通常の処理を切らない余裕がある。
+		 */
+		const std::size_t fixer_max_pending = (std::min)(
+			Dt181ParityFixer::kDefaultMaxPending,
+			static_cast<std::size_t>(receiver_packets_) / 2);
 		try {
 			fixer_.reset(new Dt181ParityFixer(card_init,
 				[this](const std::uint8_t *apdu, std::size_t apdu_len,
@@ -789,7 +895,7 @@ int Dt181Device::StartStream()
 						return -ENOBUFS;
 					buffer_->NotifyWrite();
 					return 0;
-				}));
+				}, fixer_max_pending));
 		} catch (const std::bad_alloc &) {
 			return -ENOMEM;
 		}
@@ -810,7 +916,11 @@ int Dt181Device::StartStream()
 		StopFixerThread();
 		return ret;
 	}
-	ret = dt181_ts_init(&decoder_, context, sizeof(context), &Dt181Device::TsSink, this);
+	{
+		/* 初期化の完了まで、受信コールバックは decoder_mutex_ の向こうで待つ */
+		std::lock_guard<std::mutex> decoder_lock(decoder_mutex_);
+		ret = dt181_ts_init(&decoder_, context, sizeof(context), &Dt181Device::TsSink, this);
+	}
 	if (ret) {
 		itedtv_bus_stop_streaming(&stream_bus_);
 		{
@@ -910,9 +1020,27 @@ int Dt181Device::Receiver::SetFrequency()
 		/*
 		 * 地上波は LNA なし (recpixy の選局と同じ。公式の既定は地上波が LNA なし、衛星があり)。
 		 * ロックの確認は共通層の選局が内部で最大約 3 秒待つため、CheckLock はこの結果を返す。
+		 * 呼び出し側の要求期限があるときは、ロック待ちはその期限で打ち切る。
 		 */
+		const std::uint32_t timeout_ms = tune_timeout_ms_;
+		tune_timeout_ms_ = 0;
 		std::lock_guard<std::mutex> control_lock(parent_.control_mutex_);
-		ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false);
+		/*
+		 * 要求期限は操作全体の絶対期限として扱う。受信の停止や制御ロックの待ちで
+		 * 使った分を引いた残りを共通層へ渡す。0 は期限なしを表すため、使い切った
+		 * 場合は選局を始めずに打ち切る。
+		 */
+		std::uint32_t remaining_ms = timeout_ms;
+		if (timeout_ms) {
+			const std::uint64_t elapsed_ms = msg_now_ms() - tune_begin_ms_;
+			if (elapsed_ms >= timeout_ms)
+				ret = -ETIMEDOUT;
+			else
+				remaining_ms = timeout_ms - static_cast<std::uint32_t>(elapsed_ms);
+		}
+		if (!ret)
+			ret = dt181_tune_terrestrial(&parent_.core_, params_.freq * 1000U, false,
+						     remaining_ms);
 		if (!ret)
 			parent_.locked_ = true;
 	}
@@ -979,8 +1107,10 @@ bool Dt181Device::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
 	result = false;
-	(void)timeout; /* ロックまでの待ちは共通層の選局が持ち、要求期限での打ち切りはしない */
+	/* 要求期限は SetFrequency 経由で共通層の選局のロック待ちへ渡す */
+	tune_timeout_ms_ = timeout;
 	const std::uint64_t tune_start_ms = msg_now_ms();
+	tune_begin_ms_ = tune_start_ms;
 	int ret = PrepareTune();
 	if (!ret)
 		ret = SetFrequency();

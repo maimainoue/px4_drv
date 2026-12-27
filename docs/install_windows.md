@@ -46,6 +46,7 @@ certutil.exe -addstore TrustedPublisher ".\px4_drv_winusb.cer"
 - MyGica T230A (0572:689A): `BonDriver_T230C` (実験的、ISDB-C / J.83B。J.83B は実機未確認。T230C と同じ BonDriver が両方の機種を扱う)
 - Sony CECH-ZD1 J: `BonDriver_Torne` (実験的、ISDB-T のみ)
 - PIXELA PIX-DT295 (Rev.01、Rev.02): `BonDriver_DT295` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
+- PIXELA PIX-DT181-PU0: `BonDriver_DT181` (実験的、ISDB-T のみ。ISDB-S 側は未対応。ファームウェア `dt181.bin` を、`fwtool` で公式アプリから作って `DriverHost_PX4.exe` と同じフォルダへ置く。[別紙](devices/dt181.md)を参照)
 - I-O DATA GV-MVP/XZ: `BonDriver_XZ` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
 - I-O DATA GV-MVP/HZ2W: `BonDriver_HZ2W` (実験的、ISDB-T 2 系統。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く。Windows の実機で確認した)
 - Quixun QRS-UT100B: `BonDriver_UT100B` (実験的、ISDB-T のみ。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く)
@@ -68,6 +69,8 @@ PX-S1UD V2.0、PX-Q1UD、MyGica T230C、TurboSight TBS 5530 は内蔵カード�
 Sony CECH-ZD1 J の内蔵 B-CAS カードスロットも `Sony CECH-ZD1 J Smart Card Reader` として利用できます。torne は地上デジタル専用で、BS / CS の受信には対応していません。
 
 PIXELA PIX-DT295 の内蔵 B-CAS カードスロットも、`PIXELA PIX-DT295 Rev.01 Smart Card Reader` (Rev.02 は `PIXELA PIX-DT295 Rev.02 Smart Card Reader`) として利用できます。DT295 は地上デジタル専用で、BS / CS の受信には対応していません。
+
+PIXELA PIX-DT181-PU0 の内蔵 B-CAS カードスロットも、`PIXELA PIX-DT181-PU0 Smart Card Reader` として利用できます。DT181 は地上デジタルだけを受信でき、BS / CS の受信には対応していません。
 
 I-O DATA GV-MVP/XZ の内蔵 B-CAS カードスロットも、`I-O DATA GV-MVP/XZ Smart Card Reader` として利用できます。GV-MVP/XZ は地上デジタル専用で、BS / CS の受信には対応していません。
 

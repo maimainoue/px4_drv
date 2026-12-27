@@ -5,6 +5,8 @@
 
 #include "dt181_ts.h"
 
+#include "ts_sync.h"
+
 /* マーカーパケットの目印 (先頭 7 バイトと、その直後の 16 バイト) */
 static const u8 marker_head[7] = { 0x47, 0x00, 0x00, 0x20, 0xb7, 0x02, 0xb5 };
 static const u8 ts_magic[16] = { 0x61, 0xdd, 0x3c, 0x35, 0xee, 0xd8, 0x46, 0xb9,
@@ -41,6 +43,7 @@ static int ts_marker(struct dt181_tsdec *dec, const u8 *p)
 		int index = be16(p + 26);
 		int last = be16(p + 28);
 		int total, count, i;
+		u32 count_raw;
 		u8 kk[16];
 		struct dt181_ctr ctr;
 		int rc;
@@ -58,9 +61,15 @@ static int ts_marker(struct dt181_tsdec *dec, const u8 *p)
 		if (index != last)
 			return 0;
 		total = (last + 1) * 158;
-		count = (int)be32(dec->table);
-		if (count > DT181_TS_KEY_LIMIT || 36 + count * 32 > total)
+		/*
+		 * count は機器から届く値。符号付きで受けると 0x80000000 以上が負になり、
+		 * 下の上限の検査を両方すり抜けて、CTR の長さ ((size_t)count * 32) が巨大になる。
+		 * 符号なしのまま範囲を確かめてから int へ移す。
+		 */
+		count_raw = be32(dec->table);
+		if (count_raw > (u32)DT181_TS_KEY_LIMIT || 36 + count_raw * 32 > (u32)total)
 			return -EPROTO;
+		count = (int)count_raw;
 		/* kk = encrypted_kk をテーブル先頭側の鍵で復号したもの */
 		dt181_aes_decrypt_block(dec->table + 4, dec->encrypted_kk, kk);
 		rc = dt181_ctr_init(&ctr, kk, dec->table + 20, 16);
@@ -123,7 +132,7 @@ static int ts_feed_part(struct dt181_tsdec *dec, const u8 *data, size_t len)
 	while (dec->buffer_len - off >= DT181_TS_PACKET_SIZE) {
 		u8 *packet = dec->buffer + off;
 
-		if (packet[0] != 0x47) {
+		if (!px4_ts_has_plain_sync(packet[0])) {
 			/*
 			 * 同期の取り直し: 残り全体の中で、188 間隔で 0x47 が
 			 * 3 つ並ぶ場所を探す。走査は残り全体に対して行う。
@@ -136,7 +145,9 @@ static int ts_feed_part(struct dt181_tsdec *dec, const u8 *data, size_t len)
 			size_t i = 1;
 
 			while (i + 376 < rest_len) {
-				if (rest[i] == 0x47 && rest[i + 188] == 0x47 && rest[i + 376] == 0x47)
+				if (px4_ts_has_plain_sync(rest[i]) &&
+				    px4_ts_has_plain_sync(rest[i + 188]) &&
+				    px4_ts_has_plain_sync(rest[i + 376]))
 					break;
 				i++;
 			}

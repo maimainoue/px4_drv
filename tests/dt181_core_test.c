@@ -65,6 +65,9 @@ struct mock {
 	u8 gpio[2];
 	/* FPGA コマンドの失敗注入: EP8 への投入書き込みを失敗させる */
 	bool fail_fpga_upload;
+	/* 模擬時計: now_ms が返す値と、呼び出しごとの進み幅 */
+	u64 now_value;
+	u64 now_step;
 
 	/* FPGA 役のシミュレータ (セッション試験用) */
 	bool sim_armed;
@@ -93,6 +96,7 @@ static void mock_reset(struct mock *m)
 
 	memset(m, 0, sizeof(*m));
 	m->rand_s = s ? s : 0x2545F4914F6CDD1DULL;
+	m->now_value = 1700000000000ULL;
 }
 
 static void queue_resp(struct mock *m, const u8 *data, int len)
@@ -231,6 +235,13 @@ static void sim_command(struct mock *m, const u8 *w, int len)
 		rpayload[4] = 0x00;
 		rlen = 5;
 		break;
+	case 0x10:	/* 受信開始: context 32 バイトを返す */
+		memset(rpayload, 0, 32);
+		rlen = 32;
+		break;
+	case 0x11:	/* 受信停止: ペイロードなし */
+		rlen = 0;
+		break;
 	default:
 		m->sim_error = 1;
 		return;
@@ -327,8 +338,11 @@ static void m_sleep(void *priv, unsigned int ms)
 
 static u64 m_now(void *priv)
 {
-	(void)priv;
-	return 1700000000000ULL;
+	struct mock *m = priv;
+	const u64 v = m->now_value;
+
+	m->now_value += m->now_step;
+	return v;
 }
 
 static int m_rand(void *priv, void *buf, size_t len)
@@ -668,6 +682,41 @@ static void test_ts_synthetic(void)
 	CHECK(DEC.stats.output == 2 && DEC.stats.key_tables == 1 && DEC.stats.iv_updates == 1);
 }
 
+/*
+ * 鍵テーブルの count が範囲外の値のとき、-EPROTO で拒否し、鍵の状態を変えない。
+ * count を符号付きで受けていたころは、0x80000000 以上が負になって上限の検査をすり抜け、
+ * CTR の長さが巨大になって範囲外へ書き込んだ (0xffffffff でクラッシュした)。
+ */
+static void test_ts_key_count_range(void)
+{
+	static const u32 counts[] = { 0xffffffffu, 0x80000000u, 0x80000001u, 0x7fffffffu,
+				      0x00000101u, 0x00000200u, 5u };
+	static const u8 marker_head[7] = { 0x47, 0x00, 0x00, 0x20, 0xb7, 0x02, 0xb5 };
+	static const u8 magic[16] = { 0x61, 0xdd, 0x3c, 0x35, 0xee, 0xd8, 0x46, 0xb9,
+				      0x87, 0x12, 0xd6, 0xdd, 0x21, 0x08, 0xbe, 0xb3 };
+	u8 context[32], frag[188];
+	size_t n;
+
+	for (n = 0; n < sizeof(context); n++)
+		context[n] = (u8)(0x40 + n);
+	for (n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+		memset(&OUTB, 0, sizeof(OUTB));
+		CHECK(dt181_ts_init(&DEC, context, sizeof(context), sink_append, &OUTB) == 0);
+		memset(frag, 0, sizeof(frag));
+		memcpy(frag, marker_head, 7);
+		frag[7] = 0xf0;
+		memcpy(frag + 8, magic, 16);
+		/* index と last は 0 (フラグメント 1 個で完結)。table の先頭 4 バイトが count (BE32) */
+		frag[30] = (u8)(counts[n] >> 24);
+		frag[31] = (u8)(counts[n] >> 16);
+		frag[32] = (u8)(counts[n] >> 8);
+		frag[33] = (u8)counts[n];
+		/* 5 は上限の中だが、1 フラグメント (158 バイト) に収まる 36 + 5 * 32 = 196 を超える */
+		CHECK(dt181_ts_feed(&DEC, frag, sizeof(frag)) == -EPROTO);
+		CHECK(DEC.key_count == 0 && DEC.stats.key_tables == 0);
+	}
+}
+
 /* recpixy の TestTSDecoderResyncNoPanic (再同期の回帰) */
 static void test_ts_resync(void)
 {
@@ -712,6 +761,141 @@ static void test_expand_chunk(void)
 	CHECK(!memcmp(out, want2, 16));
 }
 
+/* certify の失敗後の再試行の可否 (猶予の中だけ、再実行して安全な失敗に限る) */
+static void test_certify_retry_policy(void)
+{
+	CHECK(dt181_certify_may_retry(-ETIMEDOUT, 0));
+	CHECK(dt181_certify_may_retry(-EIO, 1000));
+	CHECK(dt181_certify_may_retry(-EPROTO, DT181_CERTIFY_GRACE_MS - 1));
+	/* 猶予の境界ちょうどと、それを過ぎた失敗は再試行しない */
+	CHECK(!dt181_certify_may_retry(-ETIMEDOUT, DT181_CERTIFY_GRACE_MS));
+	CHECK(!dt181_certify_may_retry(-EIO, 60000));
+	/* 切断や引数の誤りは、時間が経っていなくても回復しない */
+	CHECK(!dt181_certify_may_retry(-ENODEV, 0));
+	CHECK(!dt181_certify_may_retry(-EINVAL, 0));
+	CHECK(!dt181_certify_may_retry(-ENOSPC, 0));
+	/* 実機で通った無通信の 50 秒より、猶予は短い */
+	CHECK(DT181_CERTIFY_GRACE_MS < 50000);
+}
+
+static int all_zero(const void *p, size_t n)
+{
+	const u8 *b = p;
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (b[i])
+			return 0;
+	return 1;
+}
+
+/*
+ * shutdown は、機器へ届かない経路でもセッション状態を破棄する。
+ * 切断時は gpio_read が失敗する側を通るため、鍵が残ると次回へ持ち越す。
+ */
+static void test_shutdown_wipes_session(void)
+{
+	/* 給電中、gpio_read の失敗 (自動応答なしで読みがタイムアウトする) */
+	mock_reset(&M);
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	memset(DEV.key, 0xa5, sizeof(DEV.key));
+	memset(DEV.tx, 0xa5, sizeof(DEV.tx));
+	memset(DEV.rx, 0xa5, sizeof(DEV.rx));
+	memset(DEV.token, 0xa5, sizeof(DEV.token));
+	CHECK(dt181_shutdown(&DEV) != 0);
+	CHECK(all_zero(DEV.key, sizeof(DEV.key)));
+	CHECK(all_zero(DEV.tx, sizeof(DEV.tx)));
+	CHECK(all_zero(DEV.rx, sizeof(DEV.rx)));
+	CHECK(all_zero(DEV.token, sizeof(DEV.token)));
+
+	/* 未給電でも破棄される */
+	mock_reset(&M);
+	dt181_dev_init(&DEV, &OPS, &M);
+	memset(DEV.key, 0xa5, sizeof(DEV.key));
+	memset(DEV.token, 0xa5, sizeof(DEV.token));
+	CHECK(dt181_shutdown(&DEV) == 0);
+	CHECK(all_zero(DEV.key, sizeof(DEV.key)));
+	CHECK(all_zero(DEV.token, sizeof(DEV.token)));
+}
+
+/* 停止要求を送れなかったときは streaming を下ろさない */
+static void test_stop_streaming_flag(void)
+{
+	static const u8 bootstrap[16] = { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+					  0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f };
+	u8 validation[64];
+	u8 context[32];
+
+	memset(validation, 0x55, sizeof(validation));
+	memset(FW, 0x5a, sizeof(FW));
+	mock_reset(&M);
+	M.auto_fx = true;
+	dt181_dev_init(&DEV, &OPS, &M);
+	CHECK(dt181_power(&DEV, FW, sizeof(FW)) == 0);
+	memcpy(M.sim_key, bootstrap, 16);
+	M.sim_armed = true;
+	CHECK(dt181_session(&DEV, bootstrap, validation) == 0);
+
+	/* 開始と停止が通れば streaming は対になる */
+	CHECK(dt181_start(&DEV, context) == 0);
+	CHECK(DEV.streaming);
+	CHECK(dt181_stop(&DEV) == 0);
+	CHECK(!DEV.streaming);
+
+	/* 応答が無い (sim を外す) と停止は失敗し、streaming は残る */
+	CHECK(dt181_start(&DEV, context) == 0);
+	M.sim_armed = false;
+	CHECK(dt181_stop(&DEV) != 0);
+	CHECK(DEV.streaming);
+}
+
+/*
+ * 選局のロック待ちは、呼び出し側の期限で打ち切る。
+ * 模擬機材のチューナーは常にロックしない値を返し、時計は呼び出しごとに進む。
+ */
+static void test_tune_deadline(void)
+{
+	long full_writes, deadline_writes;
+
+	mock_reset(&M);
+	M.auto_fx = true;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 0) == -ETIMEDOUT);
+	full_writes = M.write_calls;
+
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 3000) == -ETIMEDOUT);
+	deadline_writes = M.write_calls;
+	CHECK(deadline_writes * 2 < full_writes);
+
+	/*
+	 * レジスタ設定の途中でも期限で打ち切る。1 回の転送が長く掛かる状況を、
+	 * 呼び出しごとに 2 秒進む時計で模擬する。期限 3 秒なら、設定手順 (十数回の転送) を
+	 * 最後まで進めず、数回の転送で終わる。
+	 */
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 3000) == -ETIMEDOUT);
+	CHECK(M.write_calls <= 4);
+	/* 期限なしでは、同じ時計でも設定手順を最後まで進める */
+	mock_reset(&M);
+	M.auto_fx = true;
+	M.now_step = 2000;
+	dt181_dev_init(&DEV, &OPS, &M);
+	DEV.powered = true;
+	CHECK(dt181_tune_terrestrial(&DEV, 491143000, false, 0) == -ETIMEDOUT);
+	CHECK(M.write_calls > 10);
+}
+
 int main(void)
 {
 	test_expand_chunk();
@@ -720,7 +904,12 @@ int main(void)
 	test_session_end_to_end();
 	test_power_ordering();
 	test_ts_synthetic();
+	test_ts_key_count_range();
 	test_ts_resync();
+	test_certify_retry_policy();
+	test_shutdown_wipes_session();
+	test_stop_streaming_flag();
+	test_tune_deadline();
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails ? 1 : 0;
 }

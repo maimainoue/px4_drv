@@ -137,6 +137,19 @@ int dt181_session(struct dt181_dev *dev, const u8 *bootstrap, const u8 *validati
 /* セッションの維持確認。受信中は約 1 Hz で呼ぶのが公式の作法 */
 int dt181_certify(struct dt181_dev *dev);
 
+/*
+ * certify の失敗後に、同じセッションで再試行してよいかを返す。
+ * コマンドは毎回ナンスを持つので鍵の連鎖はずれず、応答は seq で照合されるため、
+ * 遅れて届いた古い応答は -EPROTO になるだけで取り違えない。このため、転送の
+ * 失敗 (-ETIMEDOUT / -EIO) と応答の不一致 (-EPROTO) は、有限の間なら再実行できる。
+ * それ以外 (切断の -ENODEV など) は再試行しても回復しない。
+ * since_ok_ms は最後に certify が成功してからの経過時間。実機では、無通信 50 秒では
+ * カードリレーが通り、100 秒では失敗した (セッションの失効)。猶予は、通った側の
+ * 50 秒より短い DT181_CERTIFY_GRACE_MS までとする。
+ */
+#define DT181_CERTIFY_GRACE_MS 30000u
+bool dt181_certify_may_retry(int rc, u64 since_ok_ms);
+
 /* ステータス (op 0x80)。応答 9 バイトを status へ書き、バイト 3 のカード有無を *card_present へ書く */
 int dt181_status(struct dt181_dev *dev, u8 status[9], bool *card_present);
 /* 版 (op 0x90) の応答ペイロード */
@@ -155,8 +168,13 @@ int dt181_fifo_clear(struct dt181_dev *dev);
 
 /* 復調器とチューナーの初期化列 (地上波側と衛星側の両方の表を含む固定列) */
 int dt181_tuner_init(struct dt181_dev *dev);
-/* 地上波の選局。hz は中心周波数 (Hz)、lna は LNA の指定。ロックを最大約 3 秒待つ */
-int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna);
+/*
+ * 地上波の選局。hz は中心周波数 (Hz)、lna は LNA の指定。ロックは最大約 3 秒待つ。
+ * timeout_ms が 0 でないときは、呼び出し側の期限としてロック待ちをその時間で
+ * 打ち切る (前段の初期化列は途中で放棄せず、期限の判定はロック待ちで行う)。
+ * 0 は期限なしで、内部の回数上限だけが歯止めになる。
+ */
+int dt181_tune_terrestrial(struct dt181_dev *dev, u32 hz, bool lna, u32 timeout_ms);
 /* UHF のチャンネル番号 (13..62) から中心周波数 (Hz)。範囲外は 0 */
 u32 dt181_uhf_freq_hz(int channel);
 /*
