@@ -779,8 +779,22 @@ int FzDevice::Control(bool in, u8 request_type, u8 request, u16 value, u16 index
 	setup.Index = index;
 	setup.Length = static_cast<USHORT>(length);
 	ULONG transferred = 0;
+	/*
+	 * 共通層は OUT のデータに読み取り専用の定数を渡す。WinUSB は読み取り専用の
+	 * 領域を ERROR_NOACCESS で拒むため、OUT は書き込める領域へ写してから送る。
+	 */
+	std::vector<u8> out_data;
+	PUCHAR data = static_cast<PUCHAR>(buffer);
+	if (!in && length) {
+		try {
+			out_data.assign(data, data + length);
+		} catch (const std::bad_alloc &) {
+			return -ENOMEM;
+		}
+		data = out_data.data();
+	}
 	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup,
-				    static_cast<PUCHAR>(buffer),
+				    data,
 				    static_cast<ULONG>(length), &transferred, nullptr))
 		return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
 	return static_cast<int>(transferred);
