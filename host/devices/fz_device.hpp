@@ -156,7 +156,11 @@ private:
 	std::atomic_bool available_{true};
 	std::atomic_bool stream_failed_{false};
 	std::atomic_bool initialized_{false};
-	bool session_ = false;	/* Secure Auth が済み、終了処理 (解放) がまだの状態 */
+	std::atomic_bool session_{false};	/* Secure Auth が済み、終了処理 (解放) がまだの状態 */
+	/* 周期対の失敗などでセッションを失った状態。session_ は終了処理で解放を試みるために残す */
+	std::atomic_bool session_lost_{false};
+	/* 新しい操作を受け付けられるか */
+	bool SessionUsable() const noexcept { return available_ && session_ && !session_lost_; }
 	/* raw の経路の確認用: 受信の開始ごとに、スクランブルのかかった最初のパケットを 1 度だけログへ出す */
 	bool raw_scramble_logged_ = false;
 	/*

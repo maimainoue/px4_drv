@@ -376,6 +376,7 @@ void FzDevice::MaintenanceLoop()
 			if (ret || status1 || status2) {
 				msg_err("FZ: periodic pair failed (ret=%d status=0x%08x/0x%08x); the session is lost\n",
 					ret, status1, status2);
+				session_lost_ = true;
 				if (streaming_)
 					FailStream();
 				return;
@@ -391,6 +392,7 @@ void FzDevice::MaintenanceLoop()
 			}
 			if (ret == -ENODEV) {
 				msg_err("FZ: status polling lost the device (%d)\n", ret);
+				session_lost_ = true;
 				if (streaming_)
 					FailStream();
 				return;
@@ -502,7 +504,7 @@ int FzDevice::RelayCardApdu(const std::uint8_t *apdu, std::size_t apdu_len,
 			    std::size_t &response_len)
 {
 	std::lock_guard<std::mutex> control_lock(control_mutex_);
-	if (!available_ || !session_)
+	if (!SessionUsable())
 		return -ENODEV;
 	std::size_t out_len = 0;
 	const int ret = fz_bcas_relay(&core_, apdu, apdu_len, response,
@@ -516,7 +518,7 @@ int FzDevice::RelayCardApdu(const std::uint8_t *apdu, std::size_t apdu_len,
 int FzDevice::OpenCard()
 {
 	/* セッションとリーダ初期化が済んでいるときだけカードを開ける。セッション自体は閉じない */
-	if (!available_ || !session_ || !card_info_valid_)
+	if (!SessionUsable() || !card_info_valid_)
 		return -ENODEV;
 	return card_link_.OpenCard();
 }
@@ -529,7 +531,7 @@ void FzDevice::CloseCard()
 
 int FzDevice::DetectCard(bool &detected)
 {
-	if (!available_ || !session_)
+	if (!SessionUsable())
 		return -ENODEV;
 	/* 挿入の検出はリーダ初期化 (INT の中継) の成否が根拠。検出用の状態読みは持たない */
 	detected = card_info_valid_;
@@ -538,7 +540,7 @@ int FzDevice::DetectCard(bool &detected)
 
 int FzDevice::ResetCard()
 {
-	if (!available_ || !session_ || !card_info_valid_)
+	if (!SessionUsable() || !card_info_valid_)
 		return -ENODEV;
 	return card_link_.ResetCard();
 }
@@ -656,7 +658,7 @@ int FzDevice::StreamHandler(void *context, void *data, u32 size)
 
 int FzDevice::StartStream()
 {
-	if (!available_ || !session_ || !bus_initialized_)
+	if (!SessionUsable() || !bus_initialized_)
 		return -ENODEV;
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
@@ -941,7 +943,7 @@ FzDevice::Receiver::~Receiver()
 int FzDevice::Receiver::Open()
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
-	if (!parent_.available_ || !parent_.session_)
+	if (!parent_.SessionUsable())
 		return -ENODEV;
 	if (parent_.receiver_open_)
 		return -EALREADY;
@@ -968,7 +970,7 @@ int FzDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
 
 int FzDevice::Receiver::PrepareTune()
 {
-	if (!parent_.available_ || !parent_.receiver_open_)
+	if (!parent_.SessionUsable() || !parent_.receiver_open_)
 		return -ENODEV;
 	if (params_.system != SystemType::ISDB_T)
 		return -ENOSYS;
