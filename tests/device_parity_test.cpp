@@ -39,6 +39,7 @@ struct Device {
 	unsigned receiver_count = 0;
 	std::string dth11_stream_mode;
 	std::string dt181_stream_mode;
+	std::string fz_stream_mode;
 	bool operator<(const Device &o) const
 	{
 		return std::tie(type, interface_guid, systems) <
@@ -95,6 +96,8 @@ std::vector<Device> LoadIni(const std::string &path)
 			d.dth11_stream_mode = value;
 		else if (section == def + ".Config" && key == "Dt181StreamMode")
 			d.dt181_stream_mode = value;
+		else if (section == def + ".Config" && key == "FzStreamMode")
+			d.fz_stream_mode = value;
 		else if (section == def + ".Config" && key == "XferPackets")
 			d.xfer_packets = std::stoul(value, nullptr, 0);
 		else if (section == def + ".Config" && key == "NoRawIo")
@@ -537,6 +540,56 @@ int main()
 		}
 	}
 	/*
+	 * GV-MVP/FZ 系: GV-MVP/FZ (04bb:0533)、GV-MVP/FZ/WH (04bb:0539)、GV-MVP/FZ-LO (04bb:053e)、
+	 * GV-DTX051 (04bb:053d)。4 機種とも Type=FZ で、地上波 1 受信機と内蔵カード (FzCardLink 経由で提供)。
+	 * 両方の INI に各 1 つずつ定義され、同梱の定義の FzStreamMode は device。
+	 * WinUSB の INF は Windows 側の組み込み (段階 3 の範囲外) と一緒に用意するため、ここでは照合しない。
+	 */
+	{
+		const std::set<unsigned> fz_pids = { 0x0533, 0x0539, 0x053e, 0x053d };
+		for (const auto &[os_name, devices] : {
+			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+			std::set<unsigned> found;
+			for (const auto &d : *devices) {
+				if (d.type != "FZ")
+					continue;
+				found.insert(d.pid);
+				if (d.vid != 0x04bb || !fz_pids.count(d.pid)) {
+					std::fprintf(stderr, "%s FZ has %04x:%04x, expected 04bb:0533/0539/053e/053d\n", os_name, d.vid, d.pid);
+					ok = false;
+				}
+				if (d.systems != std::set<std::string>{"ISDB-T"}) {
+					std::fprintf(stderr, "%s FZ %04x must expose one ISDB-T receiver\n", os_name, d.pid);
+					ok = false;
+				}
+				if (d.interface_guid.empty()) {
+					std::fprintf(stderr, "%s FZ %04x lacks DeviceInterfaceGUID\n", os_name, d.pid);
+					ok = false;
+				}
+				/* 受信のモードは device か raw のいずれか。同梱の定義は device */
+				if (d.fz_stream_mode != "device" && d.fz_stream_mode != "raw") {
+					std::fprintf(stderr, "%s FZ %04x has an invalid FzStreamMode '%s'\n", os_name, d.pid,
+						     d.fz_stream_mode.c_str());
+					ok = false;
+				}
+				if (d.fz_stream_mode != "device") {
+					std::fprintf(stderr, "%s FZ %04x bundled FzStreamMode must be device, got '%s'\n", os_name, d.pid,
+						     d.fz_stream_mode.c_str());
+					ok = false;
+				}
+			}
+			if (found != fz_pids) {
+				std::fprintf(stderr, "%s INI must define all four FZ models\n", os_name);
+				ok = false;
+			}
+		}
+		if (px4::ParseDeviceType(L"FZ") == px4::DeviceType::UNKNOWN) {
+			std::fprintf(stderr, "device factory does not know Type=FZ\n");
+			ok = false;
+		}
+	}
+	/*
 	 * GV-MVP/HZ2W: 内蔵カードリーダーだけ (受信機の定義なし)。warm (04bb:0526) だけを Type=HZ2W で定義する。
 	 * cold (1738:5211) は ASV5211 を使う機器で共通のため、機種名のない Type=ASV5211 の定義と INF (ASICEN-ASV5211.inf) が受け持つ。
 	 * どちらも WinUSB の INF に同じ DeviceInterfaceGUID と USB ID がある。
@@ -705,6 +758,11 @@ int main()
 		{0x0411, 0x01ff},
 		/* PIX-DT181-PU0 はセッション確立の暗号 (RSA と AES-CTR) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応 (DT-H11/U2 と同じ理由)。 */
 		{0x06b8, 0x102b},
+		/* GV-MVP/FZ 系はセッション確立と維持 (Secure Auth、周期セキュアコマンド対) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応 (DT-H11/U2 と同じ理由)。 */
+		{0x04bb, 0x0533},
+		{0x04bb, 0x0539},
+		{0x04bb, 0x053e},
+		{0x04bb, 0x053d},
 	};
 	const auto linux_ids = LoadLinuxIds(root);
 	if (linux_ids.empty()) {
