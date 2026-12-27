@@ -93,7 +93,12 @@ Linux でも macOS と同じソケット方式を使い、bundle を分けて `i
 登録は `Info-sock.plist` で行い、ユーザー空間ホスト専用の機種だけを載せます。カーネル方式の `Info.plist` と VID/PID が重なる登録は置きません。重ねると、どちらのハンドラーが割り当てられるかが曖昧になるためです。
 
 Linux の pcscd は `IFDHCreateChannelByName` の DeviceName に USB のバス番号とデバイス番号を必ず含めるため、リーダーの選択はバス:アドレスのハッシュでの照合が主経路になります。機種名だけから個体を選ぶ分岐 (Apple の IFD ホスト向け) は Linux では使いません。  
+バス:アドレスが読み取れたのに一致するリーダーが一覧に無い場合は、DriverHost_PX4 側の初期化が終わっていないだけなので、候補が 1 台だけでも別の機種のリーダーは選ばず、登録を待ちます。  
 カードパイプの場所は、DriverHost_PX4 と同じ `PX4_RUNTIME_DIR` (未指定なら `/tmp`) の `px4_card_pipe.sock` です。pcscd の環境で `PX4_RUNTIME_DIR` を変える場合は、DriverHost_PX4 と同じディレクトリを指定してください。
+
+Debian 13 の pcscd は、systemd のサービス定義に `PrivateTmp=yes` があるため、`/tmp` が pcscd からは別の名前空間になり、既定の場所のカードパイプへ届きません。この環境では、`PX4_RUNTIME_DIR` に `/tmp` 以外の場所 (例: `/run/px4`) を DriverHost_PX4 と pcscd の両方へ指定します。pcscd 側は `systemctl edit pcscd` のドロップインに `[Service]` の `Environment=PX4_RUNTIME_DIR=/run/px4` を書き、ディレクトリは起動前に用意します (tmpfiles.d へ `d /run/px4 0755 root root -` を置くなど)。
+
+リーダーの登録そのものは、pcscd が IFD ハンドラーを読み込む時点で DriverHost_PX4 が起動している必要があります。pcscd を先に起動した場合は、DriverHost_PX4 の起動後に pcscd を再起動すると登録されます (クライアントが無くて pcscd が自動終了した場合は、次の起動で登録し直されます)。登録が済んだ後は、DriverHost_PX4 を再起動しても pcscd の再起動は不要で、ハンドラーが次のカード操作でカードパイプへ接続し直し、同じリーダーを選び直します。
 
 ## macOS の IFD ハンドラー
 

@@ -75,3 +75,29 @@ DT181 の VID/PID をカーネル方式の `Info.plist` へ加えると、カー
   `Info-sock.plist` と `Info-macos.plist` にあり、カーネル方式の `Info.plist`
   には無いことの確認を加える。
 - 実機確認は受け入れ条件の 3 点を VM 101 で行う。
+
+## レビュー対応 (2026-12-27)
+
+上流 PR #49 への maimainoue 氏のレビュー (WSL2 + usbipd、pcsc-lite 2.0.3 の
+実機で基本動作を確認済み) で再現した 3 件へ対応した。
+
+1. **Debian 13 の pcscd からカードパイプへ接続できない**: pcscd.service の
+   `PrivateTmp=yes` で `/tmp` が隔離される。ソケットの既定場所は macOS を含む
+   既存の契約 (PX4_RUNTIME_DIR 未指定なら /tmp) のため変えず、両方へ
+   `PX4_RUNTIME_DIR=/run/px4` を指定する手順 (レビューで動作確認済み) を
+   `pcsc/README.md` の Linux の節へ記載した。
+2. **別の機種のリーダーへ接続する**: Linux では DeviceName からバス:アドレスを
+   読み取れた時点で個体が確定するため、一致するリーダーが一覧に無ければ
+   NOT_YET で待ち、候補が 1 台だけでも選ばないようにした。単一候補への
+   フォールバックは、バス:アドレスを読み取れない場合 (macOS の機種名分岐を
+   含む) に限る。
+3. **ホストの起動順と再起動でリーダーが使えなくなる**: 接続が切れた後の操作で
+   カードパイプへ再接続し、登録済みと同じ名前のリーダーを選び直す処理を
+   `Exchange` へ入れた (終了処理の DISCONNECT と初回の選択は再接続しない)。
+   登録自体に失敗する pcscd 先行起動のケースは、pcscd が IFD の登録を
+   やり直さないため、README へ起動順と pcscd 再起動の手順を記載した。
+
+あわせて、`build_pcsc_deb.sh` の依存ライブラリと glibc 版の検査を
+`libifd-px4-sock.so` へ広げ、パッケージ説明を両方式の記述へ直した。
+選択と再接続の振る舞いは `pcsc/tests/ifdhandler_socket_test.cpp`
+(模擬のカードサーバーで受ける) で固定し、`make -C pcsc check` へ加えた。
