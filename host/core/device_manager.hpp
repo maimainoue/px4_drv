@@ -57,6 +57,15 @@ public:
 	std::vector<std::wstring> ListCardReaders() const;
 	std::shared_ptr<DeviceBase> FindCardReader(const std::wstring &name) const;
 	std::uint64_t GetCardReaderGeneration() const noexcept;
+	bool RequiresResidentHost() const
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		for (const auto &entry : devices_) {
+			if (entry.second->RequiresResidentHost())
+				return true;
+		}
+		return false;
+	}
 
 private:
 	void Search(const GUID &guid, const std::pair<DeviceType, px4::DeviceDefinition> &def);

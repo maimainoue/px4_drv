@@ -42,6 +42,8 @@ public:
 	virtual void SetAvailability(bool available) = 0;
 	virtual px4::ReceiverBase* GetReceiver(int id) const = 0;
 	virtual bool HasCardReader() const noexcept { return false; }
+	/* ホストの終了で機器が再利用できなくなる間は true。無接続でもホストを終了させない */
+	virtual bool RequiresResidentHost() const noexcept { return false; }
 	int OpenCard() override { return -ENOSYS; }
 	void CloseCard() override {}
 	int DetectCard(bool &detected) override { return -ENOSYS; }

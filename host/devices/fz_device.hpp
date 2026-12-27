@@ -53,6 +53,8 @@ public:
 	void SetAvailability(bool available) override;
 	ReceiverBase *GetReceiver(int id) const override;
 	bool HasCardReader() const noexcept override { return true; }
+	/* セッションは電源投入ごとに 1 回だけのため、生きている間はホストを常駐させる */
+	bool RequiresResidentHost() const noexcept override { return SessionUsable(); }
 	int OpenCard() override;
 	void CloseCard() override;
 	int DetectCard(bool &detected) override;

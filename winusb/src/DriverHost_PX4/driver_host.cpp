@@ -83,7 +83,8 @@ void DriverHost::Run()
 			Sleep(5000);
 			if (!ctrl_server_->GetActiveConnectionCount() &&
 				!stream_server_->GetActiveConnectionCount() &&
-				!card_server_->GetActiveConnectionCount())
+				!card_server_->GetActiveConnectionCount() &&
+				!device_manager_->RequiresResidentHost())
 				n++;
 			else
 				n = 0;
