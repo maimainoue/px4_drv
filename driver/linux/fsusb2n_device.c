@@ -228,6 +228,13 @@ static int fsusb2n_card_lock(struct fsusb2n_device *device, bool consume, bool s
 
 	if (ret == -ETIMEDOUT && !consume)
 		atomic64_cmpxchg(&device->card_deadline_ms, deadline, 0);
+	if (ret == -ERESTARTSYS && consume) {
+		/*
+		 * シグナルで中断された操作は、同じ ioctl として再実行される。PC/SC は再実行で SET_TIMEOUT を送り直さないため、
+		 * 取り出した期限を戻さないと、再実行は無期限になる。待つ間に届いた新しい SET_TIMEOUT (0 でない値) は上書きしない。
+		 */
+		atomic64_cmpxchg(&device->card_deadline_ms, 0, deadline);
+	}
 	if (ret) {
 		/* RESET と WRITE の失敗は、共通層が前の応答を捨てる前に戻る。次の操作が捨てる */
 		if (consume)

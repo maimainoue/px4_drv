@@ -78,12 +78,14 @@ std::string Trim(std::string s)
 	return s;
 }
 
-std::vector<Device> LoadIni(const std::string &path)
+/* first_wins が真なら、同じキーの重複は先頭を採る (WinUSB の Config::Load は emplace)。偽なら末尾 (macOS の Config は代入) */
+std::vector<Device> LoadIni(const std::string &path, bool first_wins)
 {
 	std::ifstream in(path, std::ios::binary);
 	std::map<std::string, Device> by_def;
 	std::string line, section;
 	std::set<std::string> sections;
+	std::set<std::string> system_seen;
 	while (std::getline(in, line)) {
 		line = Trim(line);
 		if (line.empty() || line[0] == ';')
@@ -131,7 +133,9 @@ std::vector<Device> LoadIni(const std::string &path)
 			/* 本番が読み込む受信機 (連続した ReceiverN) だけを、後で数える。ここでは受信機ごとに記録する */
 			if (receiver_no >= 0) {
 				d.receiver_with_system.insert(receiver_no);
-				/* 同じキーが重複するときは、本番 (macOS の Config) と同じく最後の値を採る */
+				/* 同じキーが重複するときは、本番と同じ規則 (WinUSB は先頭、macOS は最後) で採る */
+				if (!system_seen.insert(def + "/" + std::to_string(receiver_no)).second && first_wins)
+					continue;
 				auto &systems = d.receiver_systems[receiver_no];
 				systems.clear();
 				/*
@@ -303,9 +307,29 @@ std::set<std::pair<unsigned, unsigned>> LoadLinuxIds(const std::string &root)
 int main()
 {
 	const std::string root = PX4_REPO_ROOT;
-	const auto mac = LoadIni(root + "/macos/DriverHost_PX4.ini");
-	const auto win = LoadIni(root + "/winusb/pkg/DriverHost_PX4/DriverHost_PX4.ini");
+	const auto mac = LoadIni(root + "/macos/DriverHost_PX4.ini", false);
+	const auto win = LoadIni(root + "/winusb/pkg/DriverHost_PX4/DriverHost_PX4.ini", true);
 	bool ok = true;
+
+	/*
+	 * 重複した System は、WinUSB が先頭、macOS が最後を採る。本番と同じ規則で読めていることを、一時 INI で確かめる
+	 * (`System=""` の後の ISDB-T を、WinUSB の本番は UNSPECIFIED として拒否する)。
+	 */
+	{
+		const std::string tmp = "device_parity_dup_system.ini";
+		{
+			std::ofstream o(tmp, std::ios::binary);
+			o << "[DeviceDefinition0]\nType=FSUSB2N\n[DeviceDefinition0.Receiver0]\nIndex=0\nSystem=\"\"\nSystem=ISDB-T\n";
+		}
+		const auto w = LoadIni(tmp, true), m = LoadIni(tmp, false);
+		const bool w_ok = w.size() == 1 && w[0].systems == std::set<std::string>{"UNSPECIFIED"};
+		const bool m_ok = m.size() == 1 && m[0].systems == std::set<std::string>{"ISDB-T"};
+		std::remove(tmp.c_str());
+		if (!w_ok || !m_ok) {
+			std::fprintf(stderr, "duplicate System key rule mismatch (winusb first=%d, macos last=%d)\n", w_ok, m_ok);
+			ok = false;
+		}
+	}
 
 	const std::set<Device> mac_set(mac.begin(), mac.end()), win_set(win.begin(), win.end());
 	for (const auto &d : mac_set)

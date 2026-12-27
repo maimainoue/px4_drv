@@ -238,6 +238,12 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 		chrdev->streaming = false;
 	}
 
+	/*
+	 * 未読の TS を残して閉じると、次に開いた FD が START_STREAMING の前に read() しても、停止したリングの残りを読める。
+	 * 開けるのは 1 つの FD だけで、ここで読む者はいないため、前の利用者のデータは閉じるときに捨てる。
+	 */
+	ringbuffer_reset(chrdev->ringbuf);
+
 	if (chrdev->ops && chrdev->ops->release)
 		ret = chrdev->ops->release(chrdev);
 
