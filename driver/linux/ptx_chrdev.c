@@ -246,9 +246,24 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 	/*
 	 * 再選局の境界 (stale_pending と stale_end) は、リングの累積の書き込み量で表す。リセットで累積量が 0 に戻るため、
 	 * 境界を残すと、次の FD の read() が、空のリングで届かない古い境界まで捨てようとして、戻れなくなる。
+	 * TSMF の書き込み側 (別の受信機が稼働中の PXMLT では、この受信機を止めても動く) は、stream->lock の下で、
+	 * リセット前の累積量の読み取りから境界の公開までを行う。その途中で上のリセットが入ると、消した後に古い境界が公開されるため、
+	 * 境界の消去は同じ lock の下で、リセットの後に行う (リセットは眠るため、lock の中には入れられない)。
+	 * 消去の後に始まる書き込みは、リセット後の累積量 0 を読む。
 	 */
-	atomic_set(&chrdev->stale_pending, 0);
-	atomic_long_set(&chrdev->stale_end, 0);
+	if (chrdev->tsmf) {
+		struct ptx_tsmf_stream *stream = chrdev->tsmf;
+		unsigned long flags;
+
+		spin_lock_irqsave(&stream->lock, flags);
+		atomic_set(&chrdev->stale_pending, 0);
+		atomic_long_set(&chrdev->stale_end, 0);
+		stream->mark_boundary = false;
+		spin_unlock_irqrestore(&stream->lock, flags);
+	} else {
+		atomic_set(&chrdev->stale_pending, 0);
+		atomic_long_set(&chrdev->stale_end, 0);
+	}
 
 	if (chrdev->ops && chrdev->ops->release)
 		ret = chrdev->ops->release(chrdev);
@@ -693,6 +708,12 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 			ringbuffer_reset(chrdev->ringbuf);
 			ringbuffer_start(chrdev->ringbuf);
 			chrdev->streaming = true;
+		} else {
+			/*
+			 * 開始に失敗したとき、上で消した境界 (選局が立てた旧チャンネルの捨て要求) の代わりに、未読の旧 TS も捨てる。
+			 * 残すと、同じ FD の次の read() が、境界の消えた旧チャンネルの TS を返す。この時点のリングは停止中である。
+			 */
+			ringbuffer_reset(chrdev->ringbuf);
 		}
 
 		break;
