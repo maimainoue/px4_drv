@@ -191,6 +191,33 @@ int mb86_ping(struct mb86_bridge *b)
 	return 0;
 }
 
+int mb86_pump(struct mb86_bridge *b, u32 units, u32 wait_limit, u32 ring_pos_cpu, u32 *sent, u32 *next_pos)
+{
+	u8 packet[MB86_PACKET_SIZE], reply[MB86_PACKET_SIZE];
+	u32 status;
+	int ret;
+
+	if (!b->program_installed || !b->target || !units)
+		return -EINVAL;
+	mb86_build_packet(b->target, ++b->seq, MB86_OP_PUMP, units, wait_limit, packet);
+	/* PUMP の引数は +20 が読み出し位置 (mb86_build_packet の arg には無い位置なので、ここで入れる) */
+	put_be32(packet + 20, ring_pos_cpu);
+	ret = mb86_exchange(b, packet, reply);
+	if (ret)
+		return ret;
+	status = mb86_packet_word(reply, 8);
+	if (sent)
+		*sent = mb86_packet_word(reply, 12);
+	if (next_pos)
+		*next_pos = mb86_packet_word(reply, 16);
+	if (status != MB86_STATUS_OK || (sent && *sent != units)) {
+		b->ops->log(b->priv, MB86_LOG_ERR, "mb86 %s: PUMP failed (status=%u sent=%u of %u)", b->target->name, status,
+			    sent ? *sent : 0, units);
+		return status == 1 ? -ETIMEDOUT : -EIO;
+	}
+	return 0;
+}
+
 int mb86_peek(struct mb86_bridge *b, u32 cpu_address, u32 *value)
 {
 	u8 packet[MB86_PACKET_SIZE], reply[MB86_PACKET_SIZE];

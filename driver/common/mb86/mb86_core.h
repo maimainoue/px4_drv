@@ -138,6 +138,13 @@ int mb86_exchange(struct mb86_bridge *b, const u8 packet[MB86_PACKET_SIZE], u8 r
 int mb86_ping(struct mb86_bridge *b);
 /* PEEK (操作 2)。cpu_address は窓アドレスではなく CPU アドレスで渡す。 */
 int mb86_peek(struct mb86_bridge *b, u32 cpu_address, u32 *value);
+/*
+ * PUMP (操作 4)。リングの読み出し位置 (CPU アドレス) から 512 バイト単位を units 個、bulk IN の FIFO へ送らせる。
+ * 呼び出し側は、先に bulk IN の受信を始めておくこと (送らせてから読む順序では機器側の FIFO が満ちて止まる)。
+ * 状態 1 (待ちの上限) は -ETIMEDOUT、送出数が units と違う場合は -EIO。
+ * *sent には送出数、*next_pos には次の読み出し位置 (CPU アドレス) を返す。
+ */
+int mb86_pump(struct mb86_bridge *b, u32 units, u32 wait_limit, u32 ring_pos_cpu, u32 *sent, u32 *next_pos);
 
 /* ---- I2C コントローラ (mb86_i2c.c): SoC の 0xFD8FE0 台の直接駆動 ---- */
 /* I2C (7 ビットアドレス)。-ETIMEDOUT (時間切れ) / -ENXIO (ACK なし) / -EIO。 */
