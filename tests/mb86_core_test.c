@@ -10,11 +10,13 @@
  * 実機の代用ではない (値の出どころは recmb86 の FZ 実機確認)。
  *
  * build: gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/mb86 tests/mb86_core_test.c \
- *            driver/common/mb86/mb86_{link,program,card,i2c}.c driver/common/mb86/fz_target.c -o mb86_core_test
+ *            driver/common/mb86/mb86_{link,program,card,i2c}.c driver/common/mb86/fz_{target,board,frontend}.c -o mb86_core_test
  */
 #include "mb86_core.h"
 #include "mb86_card.h"
 #include "fz_target.h"
+#include "fz_board.h"
+#include "fz_frontend.h"
 #include "fz_program_gen.h"
 
 #include <stdarg.h>
@@ -68,7 +70,7 @@ static struct {
 	int fail_ret;
 	int dead;
 	unsigned int violations;	/* 読み 64 バイト超、書き 4 バイト超 (マスク付き 8 バイトは除く) */
-	int drop_hook, drop_body;
+	int drop_hook, drop_body, drop_block;
 	int scribble;
 	u64 now;
 	unsigned int slept;
@@ -239,7 +241,8 @@ static int mock_control(void *priv, u8 request_type, u16 value, u16 index, void 
 		u32 a = address + i;
 
 		if ((M.drop_hook && a >= HOOK && a < HOOK + mb86_fz_target.hook_len) ||
-		    (M.drop_body && a >= BODY && a < BODY + MB86_FZ_PROGRAM_BYTES))
+		    (M.drop_body && a >= BODY && a < BODY + MB86_FZ_PROGRAM_BYTES) ||
+		    (M.drop_block && a >= 0xd00000u && a < 0xd03000u))
 			continue;
 		M.mem[a] = p[i];
 	}
@@ -559,6 +562,116 @@ static void test_card(void)
 	CHECK(mb86_card_reset(&bridge, &mb86_fz_target) == -ENODEV);
 }
 
+static void test_board(void)
+{
+	u32 wptr;
+
+	/* SoC 初期化表の再生: 26 記録が順に効き、待ち (10+10+1000+10 ms) が入る */
+	fresh();
+	CHECK(mb86_fz_soc_replay(&bridge) == 0);
+	CHECK((rd32(0xf10118) >> 16) == 0xffffu);	/* クロックのゲート全開 (上位半語) */
+	CHECK((rd32(0xf10114) >> 16) == 0x8008u);
+	CHECK(rd32(0xfd8010) == 0x10u);			/* type 0: 値 0x10 を OR (他のビットは元の値) */
+	CHECK(rd32(0xfd80c0) == 0);			/* type 3 が 1 の後に 0 */
+	CHECK(rd32(0xfd8fe8) == 0x3cu);
+	/* 0xFD8FE4 は I2C の制御レジスタなので、模擬機材ではメモリではなく制御として扱われる (最後の記録の値 0x40) */
+	CHECK(M.slept >= 1030 && M.violations == 0);
+	/* 0xFD8010 は RMW でだけ触る: 元のビットが保たれる */
+	fresh();
+	wr32(0xfd8010, 0x80000000u);
+	CHECK(mb86_fz_soc_replay(&bridge) == 0 && rd32(0xfd8010) == 0x80000010u);
+	/* 途中の失敗はそのエラーで止まる */
+	fresh();
+	M.dead = 1;
+	CHECK(mb86_fz_soc_replay(&bridge) == -ENODEV);
+
+	/* 取り込み: start の設定値と順序 */
+	fresh();
+	CHECK(mb86_fz_cap_start(&bridge) == 0);
+	CHECK(M.writes[0].address == 0xd000c4 && M.writes[0].value == 0);
+	CHECK(rd32(0xd01004) == 0x04000000 && rd32(0xd0108c) == 0xffffffffu);
+	CHECK(rd32(0xd02020) == MB86_FZ_RING_BASE && rd32(0xd02024) == MB86_FZ_RING_SIZE && rd32(0xd02000) == 0x03020300);
+	CHECK(rd32(0xd02010) == 0);	/* start ではライタを開始しない */
+	CHECK(M.writes[M.nwrites - 1].address == 0xd00004 && M.writes[M.nwrites - 1].value == 0x00043305);
+	/* ゲートが開いていない (書き込みが保持されない): -EIO で設定を書かない */
+	fresh();
+	M.drop_block = 1;
+	CHECK(mb86_fz_cap_start(&bridge) == -EIO && first_write(0xd01004) < 0);
+	/* run / stop */
+	fresh();
+	CHECK(mb86_fz_cap_run(&bridge) == 0);
+	CHECK(M.writes[M.nwrites - 1].address == 0xd02010 && M.writes[M.nwrites - 1].value == 0x02000000);
+	CHECK(rd32(0xd01040) == 0x03000000);
+	CHECK(mb86_fz_cap_stop(&bridge) == 0 && rd32(0xd02010) == 0x04000000 && rd32(0xd01040) == 0);
+	/* 書き込み位置は折り返し、読み出し位置は 192 の倍数 */
+	wr32(0xd02028, MB86_FZ_RING_SIZE + 192);
+	CHECK(mb86_fz_cap_wptr(&bridge, &wptr) == 0 && wptr == 192);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, 960) == 0 && rd32(0xd0202c) == 960);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, 100) == -EINVAL);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, MB86_FZ_RING_SIZE) == -EINVAL);
+}
+
+static void test_frontend(void)
+{
+	u8 reg03 = 0;
+	bool locked = false;
+	u32 raw = 0, freq, divider;
+
+	/* PLL 分周: ch27 = 557143 kHz、35657 */
+	mb86_fz_pll_divider(27, &freq, &divider);
+	CHECK(freq == 557143 && divider == 35657);
+	mb86_fz_pll_divider(13, &freq, &divider);
+	CHECK(freq == 473143 && divider == 30281);
+
+	/* 初期化: リセット 1 + 復調器 26 + チューナー 2 = 29 回、reg03 の読みが返る */
+	fresh();
+	M.demod[0x03] = 0x5a;
+	CHECK(mb86_fz_fe_init(&bridge, &reg03) == 0 && reg03 == 0x5a);
+	CHECK(M.nxfers == 30);	/* 書き 29 + reg03 の読み 1 */
+	CHECK(M.xfers[0].wlen == 3 && M.xfers[0].w[0] == 0xfe && M.xfers[0].w[2] == 0xff);
+	CHECK(M.slept >= 50 + 29 * 2);
+	/* ACK なしはそのエラーで止まる */
+	fresh();
+	M.nack_all = 1;
+	CHECK(mb86_fz_fe_init(&bridge, &reg03) == -ENXIO);
+
+	/* 選局 ch27: 書き 13 回のうち PLL の 2 バイトだけが周波数で変わる */
+	fresh();
+	M.demod[0x80] = 0x00;	/* r80 の 0x28 が立たないので rb0 / r96 で判定する */
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	M.demod[0x8b] = 0x01;
+	M.demod[0x8c] = 0x23;
+	M.demod[0x8d] = 0x45;
+	CHECK(mb86_fz_fe_tune(&bridge, 27, &locked, &raw) == 0 && locked && raw == 0x012345);
+	CHECK(M.xfers[7].wlen == 6 && M.xfers[7].w[2] == 0x0d && M.xfers[7].w[3] == (35657 & 0xff) &&
+	      M.xfers[7].w[4] == 0x0e && M.xfers[7].w[5] == (35657 >> 8));
+	/* 範囲外は何も送らない */
+	fresh();
+	CHECK(mb86_fz_fe_tune(&bridge, 12, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	CHECK(mb86_fz_fe_tune(&bridge, 53, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	/* ロックしない: 20 回判定して locked = false、TS 有効化まで進む */
+	fresh();
+	M.demod[0x80] = 0x08;	/* 0x28 のビットが立ち、0x80 が立たない = 未ロック */
+	CHECK(mb86_fz_fe_tune(&bridge, 27, &locked, &raw) == 0 && !locked);
+}
+
+static void test_pump(void)
+{
+	u32 sent = 0, next = 0;
+
+	fresh();
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EINVAL);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0);
+	CHECK(mb86_pump(&bridge, 0, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EINVAL);
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == 0 && sent == 4 && next == MB86_FZ_RING_BASE);
+	CHECK(mb86_pump(&bridge, 16, 0x200000, MB86_FZ_RING_BASE + 512, &sent, &next) == 0 && sent == 16 &&
+	      next == MB86_FZ_RING_BASE + 512);
+	/* hook が外れていると本体を通らない (応答の状態が操作番号のまま) */
+	memcpy(M.mem + HOOK, mb86_fz_target.hook_original, 44);
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO);
+}
+
 int main(void)
 {
 	test_link();
@@ -567,6 +680,9 @@ int main(void)
 	test_exchange();
 	test_i2c();
 	test_card();
+	test_board();
+	test_frontend();
+	test_pump();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }
