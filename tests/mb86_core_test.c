@@ -1,0 +1,709 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * MB86 共通層 (driver/common/mb86) の自動試験。対象記述子は FZ。
+ *
+ * 機材を模擬する: ベンダー要求 0xBC のメモリ (16 MiB)、SoC の I2C コントローラ (復調器 0x18 だけが ACK を返す)、
+ * hook から動く機材内プログラムのパケット処理 (PING / PEEK / 未知の操作。PUMP の bulk 送出は模擬しない)。
+ * 確認するのは、起動直後の識別 (別の版や使用済みの機材には何も書かない)、書き込みが 1 回 4 バイト・読み出しが
+ * 64 バイトを超えないこと (マスク付き書き込みの 8 バイトは除く)、hook の導入 (末尾側から) と復元の順序、
+ * パケットの語順を逆にした書き込みと応答、I2C の通信と失敗、カードの検出と電源列、失敗の注入。
+ * 実機の代用ではない (値の出どころは recmb86 の FZ 実機確認)。
+ *
+ * build: gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/mb86 tests/mb86_core_test.c \
+ *            driver/common/mb86/mb86_{link,program,card,i2c}.c driver/common/mb86/fz_{target,board,frontend}.c -o mb86_core_test
+ */
+#include "mb86_core.h"
+#include "mb86_card.h"
+#include "fz_target.h"
+#include "fz_board.h"
+#include "fz_frontend.h"
+#include "fz_program_gen.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HOOK 0xe9a74u
+#define BODY 0xeb000u
+#define STAGING 0xc4614u
+#define SIGNATURE 0xe9ce8u
+#define I2C_STATUS 0xfd8fe0u
+#define I2C_CONTROL 0xfd8fe4u
+#define I2C_DATA 0xfd8ff0u
+#define CARD_IRQ 0xfea01cu
+#define CARD_LINES 0xfea004u
+
+static int checks, fails;
+
+#define CHECK(c)                                                                  \
+	do {                                                                      \
+		checks++;                                                         \
+		if (!(c)) {                                                       \
+			fails++;                                                  \
+			printf("FAIL %s:%d: %s\n", __func__, __LINE__, #c);       \
+		}                                                                 \
+	} while (0)
+
+/* ---- 模擬機材 ---- */
+
+struct write_rec {
+	u32 address;
+	u32 value;
+	u16 len;
+};
+
+struct xfer {
+	u8 address;
+	u8 w[48];
+	unsigned int wlen, rlen;
+};
+
+#define MAX_WRITES 8192
+#define MAX_XFERS 128
+
+static struct {
+	u8 mem[0x1000000];
+	struct write_rec writes[MAX_WRITES];
+	unsigned int nwrites;
+	unsigned int calls, fail_at;
+	int fail_ret;
+	int dead;
+	unsigned int violations;	/* 読み 64 バイト超、書き 4 バイト超 (マスク付き 8 バイトは除く) */
+	int drop_hook, drop_body, drop_block;
+	int scribble;
+	u64 now;
+	unsigned int slept;
+	unsigned int error_logs;
+	int phase, nack_all, no_done;
+	u8 cur_addr;
+	struct xfer cur, xfers[MAX_XFERS];
+	unsigned int nxfers;
+	u8 status_reg, data_reg;
+	u8 demod[256];
+	u8 ptr;
+} M;
+
+static u32 be32(const u8 *p)
+{
+	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+static void put32(u8 *p, u32 v)
+{
+	p[0] = (u8)(v >> 24);
+	p[1] = (u8)(v >> 16);
+	p[2] = (u8)(v >> 8);
+	p[3] = (u8)v;
+}
+
+static u32 rd32(u32 a) { return be32(M.mem + a); }
+static void wr32(u32 a, u32 v) { put32(M.mem + a, v); }
+
+static void i2c_finish(void)
+{
+	if (M.phase && M.nxfers < MAX_XFERS)
+		M.xfers[M.nxfers++] = M.cur;
+	M.phase = 0;
+}
+
+static void i2c_control(u8 c)
+{
+	M.status_reg = 0;
+	if (c == 0x42) {
+		i2c_finish();
+		return;
+	}
+	if (M.phase == 0 || (M.phase == 1 && c == 0x72)) {
+		u8 byte = M.data_reg;
+
+		if (M.phase == 0) {
+			memset(&M.cur, 0, sizeof(M.cur));
+			M.cur.address = byte >> 1;
+		}
+		if (M.nack_all || M.cur.address != 0x18) {
+			M.status_reg = 0x10;
+			M.phase = 1;
+			return;
+		}
+		M.phase = (byte & 1) ? 2 : 1;
+		return;
+	}
+	if (M.phase == 1) {
+		if (M.cur.wlen < sizeof(M.cur.w))
+			M.cur.w[M.cur.wlen] = M.data_reg;
+		M.cur.wlen++;
+		if (M.cur.wlen == 1)
+			M.ptr = M.data_reg;
+		return;
+	}
+	M.data_reg = M.demod[M.ptr++];
+	M.cur.rlen++;
+}
+
+/* 機材内プログラムの代行: staging の IN 読みで、hook が入っているときだけパケットを処理する */
+static void dispatch(void)
+{
+	u32 op;
+
+	if (memcmp(M.mem + HOOK, mb86_fz_target.hook_patch, mb86_fz_target.hook_len))
+		return;
+	if (rd32(STAGING) != 0x465a3836u)
+		return;
+	op = rd32(STAGING + 8);
+	if (op == MB86_OP_PING) {
+		wr32(STAGING + 8, 0);
+		wr32(STAGING + 12, 1);
+		wr32(STAGING + 20, 1);
+	} else if (op == MB86_OP_PEEK) {
+		u32 addr = rd32(STAGING + 12);
+
+		wr32(STAGING + 24, addr < 0x1000000u - 3 ? rd32(addr) : 0);
+		wr32(STAGING + 8, 0);
+	} else if (op == MB86_OP_PUMP) {
+		wr32(STAGING + 16, rd32(STAGING + 20));	/* 次の読み出し位置はそのまま */
+		/* +12 の送出数は要求の単位数のまま */
+		wr32(STAGING + 8, 0);
+	} else {
+		wr32(STAGING + 8, MB86_STATUS_INVALID);
+	}
+}
+
+static int mock_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
+{
+	u32 address = ((u32)(value & 0xff00u) << 8) | index;
+	u8 *p = buf;
+	unsigned int i;
+
+	(void)priv;
+	(void)timeout_ms;
+	M.calls++;
+	if (M.dead)
+		return -ENODEV;
+	if (M.fail_at && M.calls == M.fail_at) {
+		M.fail_at = 0;
+		return M.fail_ret;
+	}
+	if (request_type == 0xc0) {
+		if (len > 64)
+			M.violations++;
+		if (address == STAGING && len == 64)
+			dispatch();
+		for (i = 0; i < len; ++i) {
+			u32 a = address + i;
+
+			if (a >= 0xfd8fe0u && a < 0xfd9000u) {
+				u32 word = 0;
+
+				if ((a & ~3u) == I2C_CONTROL)
+					word = M.no_done ? 0 : 1;
+				else if ((a & ~3u) == I2C_STATUS)
+					word = M.status_reg;
+				else if ((a & ~3u) == I2C_DATA)
+					word = M.data_reg;
+				p[i] = (u8)(word >> (8 * (3 - (a & 3u))));
+			} else {
+				p[i] = M.mem[a];
+			}
+		}
+		return len;
+	}
+	/* マスク付き書き込み (wValue の最下位ビット 1、8 バイト) */
+	if ((value & 1) && len == 8) {
+		u32 val = be32(p), mask = be32(p + 4);
+
+		if (M.nwrites < MAX_WRITES) {
+			M.writes[M.nwrites].address = address;
+			M.writes[M.nwrites].value = val;
+			M.writes[M.nwrites].len = len;
+			M.nwrites++;
+		}
+		wr32(address, (rd32(address) & ~mask) | (val & mask));
+		return len;
+	}
+	if (len > 4)
+		M.violations++;
+	if (M.nwrites < MAX_WRITES) {
+		M.writes[M.nwrites].address = address;
+		M.writes[M.nwrites].value = len >= 4 ? be32(p) : 0;
+		M.writes[M.nwrites].len = len;
+		M.nwrites++;
+	}
+	if (len == 4 && address == I2C_CONTROL) {
+		i2c_control(p[3]);
+		return len;
+	}
+	if (len == 4 && address == I2C_DATA) {
+		M.data_reg = p[3];
+		return len;
+	}
+	for (i = 0; i < len; ++i) {
+		u32 a = address + i;
+
+		if ((M.drop_hook && a >= HOOK && a < HOOK + mb86_fz_target.hook_len) ||
+		    (M.drop_body && a >= BODY && a < BODY + MB86_FZ_PROGRAM_BYTES) ||
+		    (M.drop_block && a >= 0xd00000u && a < 0xd03000u))
+			continue;
+		M.mem[a] = p[i];
+	}
+	if (M.scribble)
+		memset(p, 0xaa, len);
+	return len;
+}
+
+static void mock_msleep(void *priv, unsigned int ms)
+{
+	(void)priv;
+	M.now += ms;
+	M.slept += ms;
+}
+
+static u64 mock_now(void *priv)
+{
+	(void)priv;
+	return M.now++;
+}
+
+static void mock_log(void *priv, int level, const char *fmt, ...)
+{
+	(void)priv;
+	(void)fmt;
+	if (level == MB86_LOG_ERR)
+		M.error_logs++;
+}
+
+static const struct mb86_ops ops = { mock_control, mock_msleep, mock_now, mock_log };
+
+static struct mb86_bridge bridge;
+
+/* 起動直後の機材。 */
+static void fresh(void)
+{
+	memset(&M, 0, sizeof(M));
+	memcpy(M.mem + 0x80000, "MB8AC018", 8);
+	memcpy(M.mem + SIGNATURE, mb86_fz_target.signature, mb86_fz_target.signature_len);
+	memcpy(M.mem + HOOK, mb86_fz_target.hook_original, mb86_fz_target.hook_len);
+	mb86_bridge_init(&bridge, &ops, NULL);
+}
+
+static int first_write(u32 address)
+{
+	unsigned int i;
+
+	for (i = 0; i < M.nwrites; ++i)
+		if (M.writes[i].address == address)
+			return (int)i;
+	return -1;
+}
+
+/* ---- 試験 ---- */
+
+static void test_link(void)
+{
+	u8 buf[200], expect[200];
+	unsigned int i;
+	u32 v;
+
+	fresh();
+	for (i = 0; i < sizeof(expect); ++i)
+		M.mem[0x10000 + i] = expect[i] = (u8)(i * 7 + 1);
+	CHECK(mb86_read(&bridge, 0x10000, buf, 200) == 0 && !memcmp(buf, expect, 200));
+	CHECK(M.calls == 4 && M.violations == 0);	/* 64 + 64 + 64 + 8 */
+	M.calls = 0;
+	CHECK(mb86_write(&bridge, 0x20000, expect, 10) == 0 && !memcmp(M.mem + 0x20000, expect, 10));
+	CHECK(M.calls == 3 && M.violations == 0);
+	CHECK(M.writes[0].len == 4 && M.writes[2].len == 2 && M.writes[2].address == 0x20008);
+	CHECK(mb86_read32(&bridge, 0x80000, &v) == 0 && v == 0x4d423841u);	/* "MB8A" */
+	{
+		static const u8 readonly[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+		u8 copy[10];
+
+		memcpy(copy, readonly, sizeof(copy));
+		M.scribble = 1;
+		CHECK(mb86_write(&bridge, 0x30000, copy, 10) == 0);
+		M.scribble = 0;
+		CHECK(!memcmp(copy, readonly, sizeof(copy)));
+		CHECK(!memcmp(M.mem + 0x30000, readonly, sizeof(readonly)));
+	}
+	/* マスク付き書き込み: 立てたビットだけが変わる */
+	wr32(0xfd8010, 0xffff0000u);
+	CHECK(mb86_write_masked32(&bridge, 0xfd8010, 0x10, 0x10) == 0 && rd32(0xfd8010) == 0xffff0010u);
+	CHECK(mb86_write_masked32(&bridge, 0xfd8010, 0, 0x10) == 0 && rd32(0xfd8010) == 0xffff0000u);
+	CHECK(M.violations == 0);
+	/* 窓 -> CPU の変換 */
+	CHECK(mb86_cpu_addr_for_window(0x82008) == 0xf02008u);
+	CHECK(mb86_cpu_addr_for_window(0x80000) == 0xf00000u);
+	CHECK(mb86_cpu_addr_for_window(0xa0000) == 0xa0000u);
+	CHECK(mb86_cpu_addr_for_window(0xc4614) == 0xc4614u);
+	/* 範囲外と空 */
+	CHECK(mb86_read(&bridge, 0x1000000, buf, 4) == -EINVAL);
+	CHECK(mb86_read(&bridge, 0xfffffe, buf, 4) == -EINVAL);
+	CHECK(mb86_write(&bridge, 0x10000, expect, 0) == -EINVAL);
+	CHECK(mb86_write_masked32(&bridge, 0xfffffe, 0, 0) == -EINVAL);
+	/* 失敗の注入と取り外し */
+	M.calls = 0;
+	M.fail_at = 2;
+	M.fail_ret = -ETIMEDOUT;
+	CHECK(mb86_read(&bridge, 0x10000, buf, 200) == -ETIMEDOUT);
+	M.dead = 1;
+	CHECK(mb86_read32(&bridge, 0x80000, &v) == -ENODEV);
+}
+
+static void test_check_fresh(void)
+{
+	fresh();
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == 0 && M.nwrites == 0);
+	/* チップ窓の違い: 何も書かない */
+	fresh();
+	M.mem[0x80000] ^= 1;
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == -ENODEV && M.nwrites == 0 && M.error_logs == 1);
+	/* 署名の違い (別の版) */
+	fresh();
+	M.mem[SIGNATURE] ^= 1;
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == -ENODEV && M.nwrites == 0);
+	/* 起動直後でない: STATE と hook */
+	fresh();
+	M.mem[0x82008] = 0;
+	M.mem[0x82009] = 1;	/* STATE (上位 16 ビット) が 0 でない */
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == -EBUSY && M.nwrites == 0);
+	fresh();
+	M.mem[HOOK] ^= 0xff;
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == -EBUSY && M.nwrites == 0);
+	fresh();
+	M.dead = 1;
+	CHECK(mb86_check_fresh(&bridge, &mb86_fz_target) == -ENODEV);
+}
+
+static void test_program(void)
+{
+	u8 body_before[MB86_FZ_PROGRAM_BYTES];
+	unsigned int i;
+
+	/* 記述子の整合: body は生成ヘッダのバイト列、hook パッチはスタブ + NOP 埋め */
+	CHECK(mb86_fz_target.body_len == MB86_FZ_PROGRAM_BYTES && MB86_FZ_PROGRAM_BYTES == 464);
+	CHECK(mb86_fz_target.hook_len == 44 && mb86_fz_target.hook_patch[0] == mb86_fz_stub[0] &&
+	      mb86_fz_target.hook_patch[6] == 0x9f && mb86_fz_target.hook_patch[7] == 0xa0);
+
+	/* 導入: 本体 -> hook (末尾側から) */
+	fresh();
+	for (i = 0; i < sizeof(body_before); ++i)
+		M.mem[BODY + i] = body_before[i] = (u8)(0x55 + i);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0 && bridge.program_installed);
+	CHECK(!memcmp(M.mem + BODY, mb86_fz_program, MB86_FZ_PROGRAM_BYTES));
+	CHECK(!memcmp(M.mem + HOOK, mb86_fz_target.hook_patch, 44));
+	CHECK(first_write(BODY) >= 0 && first_write(BODY) < first_write(HOOK + 40));
+	CHECK(first_write(HOOK + 40) >= 0 && first_write(HOOK + 40) < first_write(HOOK));	/* 末尾側から */
+	CHECK(M.violations == 0);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EALREADY);
+
+	/* 復元: hook (先頭側から) -> 本体 */
+	M.nwrites = 0;
+	CHECK(mb86_prog_remove(&bridge) == 0 && !bridge.program_installed);
+	CHECK(!memcmp(M.mem + HOOK, mb86_fz_target.hook_original, 44));
+	CHECK(first_write(HOOK) >= 0 && first_write(HOOK) < first_write(BODY));
+	CHECK(!memcmp(M.mem + BODY, body_before, sizeof(body_before)));
+	M.nwrites = 0;
+	CHECK(mb86_prog_remove(&bridge) == 0 && M.nwrites == 0);
+
+	/* hook が元の値でない: 何も書かない */
+	fresh();
+	M.mem[HOOK + 2] ^= 1;
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EBUSY && M.nwrites == 0 && !bridge.program_installed);
+
+	/* 本体が保持されない: -EIO で hook に触れない */
+	fresh();
+	M.drop_body = 1;
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EIO && first_write(HOOK) < 0 && !bridge.program_installed);
+
+	/* hook が保持されない: -EIO で元へ戻る */
+	fresh();
+	M.drop_hook = 1;
+	for (i = 0; i < sizeof(body_before); ++i)
+		M.mem[BODY + i] = body_before[i] = (u8)(i * 3);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EIO && !bridge.program_installed);
+	CHECK(!memcmp(M.mem + HOOK, mb86_fz_target.hook_original, 44) && !memcmp(M.mem + BODY, body_before, sizeof(body_before)));
+
+	/* 導入のどの制御転送が失敗しても、導入済みにならず元に戻る */
+	{
+		unsigned int total, at;
+
+		fresh();
+		CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0);
+		total = M.calls;
+		for (at = 1; at <= total; ++at) {
+			fresh();
+			for (i = 0; i < sizeof(body_before); ++i)
+				M.mem[BODY + i] = body_before[i] = (u8)(i + 9);
+			M.fail_at = at;
+			M.fail_ret = -EIO;
+			CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EIO);
+			CHECK(!bridge.program_installed);
+			CHECK(!memcmp(M.mem + HOOK, mb86_fz_target.hook_original, 44));
+			CHECK(!memcmp(M.mem + BODY, body_before, sizeof(body_before)));
+		}
+	}
+
+	/* 復元の失敗: 導入済みのまま (再試行できる) */
+	fresh();
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0);
+	M.dead = 1;
+	CHECK(mb86_prog_remove(&bridge) == -ENODEV && bridge.program_installed && M.error_logs == 0);
+	M.dead = 0;
+	M.drop_hook = 1;
+	CHECK(mb86_prog_remove(&bridge) == -EIO && bridge.program_installed && M.error_logs == 1);
+	M.drop_hook = 0;
+	CHECK(mb86_prog_remove(&bridge) == 0 && !bridge.program_installed);
+}
+
+static void test_exchange(void)
+{
+	u8 packet[MB86_PACKET_SIZE], reply[MB86_PACKET_SIZE];
+	u32 value = 0;
+
+	/* 導入前は拒否 */
+	fresh();
+	mb86_build_packet(&mb86_fz_target, 1, MB86_OP_PING, 0, 0, packet);
+	CHECK(mb86_exchange(&bridge, packet, reply) == -EINVAL);
+	CHECK(mb86_ping(&bridge) == -EINVAL);
+
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0);
+	/* パケットの組み立て: magic、連番、操作が big-endian で並ぶ */
+	mb86_build_packet(&mb86_fz_target, 7, MB86_OP_PING, 0, 0, packet);
+	CHECK(packet[0] == 'F' && packet[1] == 'Z' && packet[2] == '8' && packet[3] == '6');
+	CHECK(mb86_packet_word(packet, 4) == 7 && mb86_packet_word(packet, 8) == MB86_OP_PING);
+
+	/* PING: staging への書き込みは語順が逆 (先頭の書き込みが末尾の語、magic が最後) */
+	M.nwrites = 0;
+	CHECK(mb86_ping(&bridge) == 0);
+	CHECK(M.writes[0].address == STAGING + 60 && M.writes[M.nwrites - 1].address == STAGING);
+	CHECK(M.violations == 0);
+
+	/* PEEK: 窓の STATE (0x82008) は CPU 0xF02008 で読む */
+	wr32(0xf02008, 0x00000000u);
+	wr32(0xf00000, 0x4d423841u);
+	CHECK(mb86_peek(&bridge, mb86_cpu_addr_for_window(0x80000), &value) == 0 && value == 0x4d423841u);
+	CHECK(mb86_peek(&bridge, mb86_cpu_addr_for_window(0x82008), &value) == 0 && value == 0);
+
+	/* 未知の操作は状態 5 で返る (exchange 自体は成功) */
+	mb86_build_packet(&mb86_fz_target, 9, 99, 0, 0, packet);
+	CHECK(mb86_exchange(&bridge, packet, reply) == 0 && mb86_packet_word(reply, 8) == MB86_STATUS_INVALID);
+
+	/* hook が外れていると、本体を通らないので PING が成立しない */
+	memcpy(M.mem + HOOK, mb86_fz_target.hook_original, 44);
+	CHECK(mb86_ping(&bridge) == -EIO);
+}
+
+static void test_i2c(void)
+{
+	u8 w[3] = { 0x11, 0x22, 0x33 }, r[4], reg = 0x80;
+
+	fresh();
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == 0);
+	CHECK(M.nxfers == 1 && M.xfers[0].address == 0x18 && M.xfers[0].wlen == 3 && !memcmp(M.xfers[0].w, w, 3));
+	M.demod[0x80] = 0xaa;
+	M.demod[0x81] = 0xbb;
+	M.nxfers = 0;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, &reg, 1, r, 2) == 0);
+	CHECK(r[0] == 0xaa && r[1] == 0xbb);
+	CHECK(M.nxfers == 1 && M.xfers[0].wlen == 1 && M.xfers[0].rlen == 2);
+	M.nxfers = 0;
+	M.ptr = 0x80;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, NULL, 0, r, 1) == 0 && r[0] == 0xaa);
+	/* ACK なし: -ENXIO で、停止条件 (0x42) を出す */
+	M.nwrites = 0;
+	CHECK(mb86_i2c_transfer(&bridge, 0x60, w, 3, NULL, 0) == -ENXIO);
+	CHECK(M.writes[M.nwrites - 1].address == I2C_CONTROL && (M.writes[M.nwrites - 1].value & 0xff) == 0x42);
+	/* 完了しない: -ETIMEDOUT */
+	M.no_done = 1;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == -ETIMEDOUT);
+	M.no_done = 0;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, NULL, 0, NULL, 0) == -EINVAL);
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 38) == -EINVAL);
+	M.calls = 0;
+	M.fail_at = 3;
+	M.fail_ret = -EPIPE;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == -EPIPE);
+	CHECK(M.violations == 0);
+}
+
+static void test_card(void)
+{
+	bool present = false;
+
+	fresh();
+	/* 検出は IRQ bit10 単独 (端子語は読まない) */
+	wr32(CARD_IRQ, 1u << 10);
+	CHECK(mb86_card_detect(&bridge, &mb86_fz_target, &present) == 0 && present);
+	wr32(CARD_IRQ, 0);
+	CHECK(mb86_card_detect(&bridge, &mb86_fz_target, &present) == 0 && !present);
+	CHECK(mb86_card_detect(&bridge, NULL, &present) == -EINVAL);
+
+	/* 電源投入 17 段: 先頭は IRQ のクリア、最後は LINES = third|6 = 6。待ちの合計は 16*20 + 50 */
+	fresh();
+	wr32(CARD_LINES, 0xffffffffu);
+	M.nwrites = 0;
+	CHECK(mb86_card_reset(&bridge, &mb86_fz_target) == 0);
+	CHECK(M.nwrites == 17);
+	CHECK(M.writes[0].address == CARD_IRQ && M.writes[0].value == 0x3ff);
+	CHECK(M.writes[1].address == CARD_LINES && M.writes[1].value == (0xffffffffu & ~4u));
+	CHECK(M.writes[5].address == CARD_LINES && M.writes[5].value == 0);	/* third = 0 */
+	CHECK(M.writes[16].address == CARD_LINES && M.writes[16].value == 6);
+	CHECK(rd32(0xfea008) == 0xba7f && rd32(0xfea034) == 1);
+	CHECK(M.slept == 16 * 20 + 50);
+	CHECK(M.violations == 0);
+
+	/* 電源切断 5 段 */
+	M.nwrites = 0;
+	CHECK(mb86_card_power_down(&bridge) == 0 && M.nwrites == 5);
+	CHECK(rd32(CARD_LINES) == 8);
+	/* 失敗はそのエラーで止まる */
+	fresh();
+	M.dead = 1;
+	CHECK(mb86_card_reset(&bridge, &mb86_fz_target) == -ENODEV);
+}
+
+static void test_board(void)
+{
+	u32 wptr;
+
+	/* SoC 初期化表の再生: 26 記録が順に効き、待ち (10+10+1000+10 ms) が入る */
+	fresh();
+	CHECK(mb86_fz_soc_replay(&bridge) == 0);
+	CHECK((rd32(0xf10118) >> 16) == 0xffffu);	/* クロックのゲート全開 (上位半語) */
+	CHECK((rd32(0xf10114) >> 16) == 0x8008u);
+	CHECK(rd32(0xfd8010) == 0x10u);			/* type 0: 値 0x10 を OR (他のビットは元の値) */
+	CHECK(rd32(0xfd80c0) == 0);			/* type 3 が 1 の後に 0 */
+	CHECK(rd32(0xfd8fe8) == 0x3cu);
+	/* 0xFD8FE4 は I2C の制御レジスタなので、模擬機材ではメモリではなく制御として扱われる (最後の記録の値 0x40) */
+	CHECK(M.slept >= 1030 && M.violations == 0);
+	/* 0xFD8010 は RMW でだけ触る: 元のビットが保たれる */
+	fresh();
+	wr32(0xfd8010, 0x80000000u);
+	CHECK(mb86_fz_soc_replay(&bridge) == 0 && rd32(0xfd8010) == 0x80000010u);
+	/* 途中の失敗はそのエラーで止まる */
+	fresh();
+	M.dead = 1;
+	CHECK(mb86_fz_soc_replay(&bridge) == -ENODEV);
+
+	/* 取り込み: start の設定値と順序 */
+	fresh();
+	CHECK(mb86_fz_cap_start(&bridge) == 0);
+	CHECK(M.writes[0].address == 0xd000c4 && M.writes[0].value == 0);
+	CHECK(rd32(0xd01004) == 0x04000000 && rd32(0xd0108c) == 0xffffffffu);
+	CHECK(rd32(0xd02020) == MB86_FZ_RING_BASE && rd32(0xd02024) == MB86_FZ_RING_SIZE && rd32(0xd02000) == 0x03020300);
+	CHECK(rd32(0xd02010) == 0);	/* start ではライタを開始しない */
+	CHECK(M.writes[M.nwrites - 1].address == 0xd00004 && M.writes[M.nwrites - 1].value == 0x00043305);
+	/* ゲートが開いていない (書き込みが保持されない): -EIO で設定を書かない */
+	fresh();
+	M.drop_block = 1;
+	CHECK(mb86_fz_cap_start(&bridge) == -EIO && first_write(0xd01004) < 0);
+	/* run / stop */
+	fresh();
+	CHECK(mb86_fz_cap_run(&bridge) == 0);
+	CHECK(M.writes[M.nwrites - 1].address == 0xd02010 && M.writes[M.nwrites - 1].value == 0x02000000);
+	CHECK(rd32(0xd01040) == 0x03000000);
+	CHECK(mb86_fz_cap_stop(&bridge) == 0 && rd32(0xd02010) == 0x04000000 && rd32(0xd01040) == 0);
+	/* 書き込み位置は折り返し、読み出し位置は 192 の倍数 */
+	wr32(0xd02028, MB86_FZ_RING_SIZE + 192);
+	CHECK(mb86_fz_cap_wptr(&bridge, &wptr) == 0 && wptr == 192);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, 960) == 0 && rd32(0xd0202c) == 960);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, 100) == -EINVAL);
+	CHECK(mb86_fz_cap_set_rptr(&bridge, MB86_FZ_RING_SIZE) == -EINVAL);
+}
+
+static void test_frontend(void)
+{
+	u8 reg03 = 0;
+	bool locked = false;
+	u32 raw = 0, freq, divider;
+
+	/* PLL 分周: ch27 = 557143 kHz、35657 */
+	mb86_fz_pll_divider(27, &freq, &divider);
+	CHECK(freq == 557143 && divider == 35657);
+	mb86_fz_pll_divider(13, &freq, &divider);
+	CHECK(freq == 473143 && divider == 30281);
+
+	/* 初期化: リセット 1 + 復調器 26 + チューナー 2 = 29 回、reg03 の読みが返る */
+	fresh();
+	M.demod[0x03] = 0x5a;
+	CHECK(mb86_fz_fe_init(&bridge, &reg03) == 0 && reg03 == 0x5a);
+	CHECK(M.nxfers == 30);	/* 書き 29 + reg03 の読み 1 */
+	CHECK(M.xfers[0].wlen == 3 && M.xfers[0].w[0] == 0xfe && M.xfers[0].w[2] == 0xff);
+	CHECK(M.slept >= 50 + 29 * 2);
+	/* ACK なしはそのエラーで止まる */
+	fresh();
+	M.nack_all = 1;
+	CHECK(mb86_fz_fe_init(&bridge, &reg03) == -ENXIO);
+
+	/* 選局 ch27: 書き 13 回のうち PLL の 2 バイトだけが周波数で変わる */
+	fresh();
+	M.demod[0x80] = 0x00;	/* r80 の 0x28 が立たないので rb0 / r96 で判定する */
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	M.demod[0x8b] = 0x01;
+	M.demod[0x8c] = 0x23;
+	M.demod[0x8d] = 0x45;
+	CHECK(mb86_fz_fe_tune(&bridge, 27, &locked, &raw) == 0 && locked && raw == 0x012345);
+	CHECK(M.xfers[7].wlen == 6 && M.xfers[7].w[2] == 0x0d && M.xfers[7].w[3] == (35657 & 0xff) &&
+	      M.xfers[7].w[4] == 0x0e && M.xfers[7].w[5] == (35657 >> 8));
+	/* 範囲外は何も送らない */
+	fresh();
+	CHECK(mb86_fz_fe_tune(&bridge, 12, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	CHECK(mb86_fz_fe_tune(&bridge, 53, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	/* ロックしない: 20 回判定して locked = false、TS 有効化まで進む */
+	fresh();
+	M.demod[0x80] = 0x08;	/* 0x28 のビットが立ち、0x80 が立たない = 未ロック */
+	CHECK(mb86_fz_fe_tune(&bridge, 27, &locked, &raw) == 0 && !locked);
+	/* 周波数での選局は ch27 の中心 (557143 kHz) と同じ列になり、中心から外れた周波数は断る */
+	fresh();
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 557143, &locked, &raw) == 0 && locked);
+	CHECK(M.xfers[7].w[3] == (35657 & 0xff));
+	fresh();
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 100000, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 557143 + 6000, &locked, &raw) != -EINVAL || M.nxfers == 0);	/* 隣のチャンネルの中心は ch28 として通る */
+	/* ロックの単発判定と信号の生値 */
+	fresh();
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	M.demod[0x8b] = 0x02;
+	M.demod[0x8c] = 0x03;
+	M.demod[0x8d] = 0x04;
+	CHECK(mb86_fz_fe_locked(&bridge, &locked) == 0 && locked);
+	CHECK(mb86_fz_fe_signal_raw(&bridge, &raw) == 0 && raw == 0x020304);
+	fresh();
+	M.demod[0x80] = 0x08;
+	CHECK(mb86_fz_fe_locked(&bridge, &locked) == 0 && !locked);
+}
+
+static void test_pump(void)
+{
+	u32 sent = 0, next = 0;
+
+	fresh();
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EINVAL);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == 0);
+	CHECK(mb86_pump(&bridge, 0, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EINVAL);
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == 0 && sent == 4 && next == MB86_FZ_RING_BASE);
+	CHECK(mb86_pump(&bridge, 16, 0x200000, MB86_FZ_RING_BASE + 512, &sent, &next) == 0 && sent == 16 &&
+	      next == MB86_FZ_RING_BASE + 512);
+	/* hook が外れていると本体を通らない (応答の状態が操作番号のまま) */
+	memcpy(M.mem + HOOK, mb86_fz_target.hook_original, 44);
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO);
+}
+
+int main(void)
+{
+	test_link();
+	test_check_fresh();
+	test_program();
+	test_exchange();
+	test_i2c();
+	test_card();
+	test_board();
+	test_frontend();
+	test_pump();
+	printf("%d checks, %d failed\n", checks, fails);
+	return fails ? 1 : 0;
+}

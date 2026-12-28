@@ -32,6 +32,7 @@
 #include "torne_device.h"
 #include "dt295_device.h"
 #include "xz_device.h"
+#include "fz_device.h"
 #include "tbs5530_device.h"
 #include "ut100b_device.h"
 #include "hz2w_device.h"
@@ -107,6 +108,11 @@
 #endif
 #define XZ_USB_MAX_CHRDEV	(XZ_USB_MAX_DEVICE * XZ_CHRDEV_NUM)
 
+#ifndef FZ_USB_MAX_DEVICE
+#define FZ_USB_MAX_DEVICE	16
+#endif
+#define FZ_USB_MAX_CHRDEV	(FZ_USB_MAX_DEVICE * FZ_CHRDEV_NUM)
+
 #ifndef TBS5530_USB_MAX_DEVICE
 #define TBS5530_USB_MAX_DEVICE	16
 #endif
@@ -149,6 +155,7 @@ struct px4_usb_context {
 		struct torne_device torne;
 		struct dt295_device dt295;
 		struct xz_device xz;
+		struct fz_device fz;
 		struct tbs5530_device tbs5530;
 		struct ut100b_device ut100b;
 		struct hz2w_device hz2w;
@@ -450,6 +457,17 @@ static int px4_usb_probe(struct usb_interface *intf,
 					       &ctx->quit_completion);
 			break;
 		}
+		/* GV-MVP/FZ 系は、mb86 共通層の boot0 直接方式 (純正ファームウェアを使わない) */
+		if (id->idProduct == USB_PID_IODATA_GV_MVP_FZ ||
+		    id->idProduct == USB_PID_IODATA_GV_MVP_FZ_WH ||
+		    id->idProduct == USB_PID_IODATA_GV_MVP_FZ_LO ||
+		    id->idProduct == USB_PID_IODATA_GV_DTX051) {
+			ctx->type = FZ_USB_DEVICE;
+			ret = fz_device_init(&ctx->ctx.fz, dev, intf,
+					     px4_usb_chrdev_ctx[FZ_USB_DEVICE],
+					     &ctx->quit_completion);
+			break;
+		}
 		if (id->idProduct != USB_PID_IODATA_GV_MVP_XZ) {
 			ret = -EINVAL;
 			break;
@@ -572,6 +590,11 @@ static void px4_usb_disconnect(struct usb_interface *intf)
 		wait_for_completion(&ctx->quit_completion);
 		break;
 
+	case FZ_USB_DEVICE:
+		fz_device_term(&ctx->ctx.fz);
+		wait_for_completion(&ctx->quit_completion);
+		break;
+
 	case TBS5530_USB_DEVICE:
 		tbs5530_device_term(&ctx->ctx.tbs5530);
 		wait_for_completion(&ctx->quit_completion);
@@ -642,6 +665,10 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_PIXELA, USB_PID_PIX_DT295_REV02) },
 	{ USB_DEVICE(USB_VID_PIXELA, USB_PID_PIX_DT195) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_XZ) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_FZ) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_FZ_WH) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_FZ_LO) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_DTX051) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_HZ2W) },
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
 	/* 複合デバイスのうち、映像の MI_00 だけを受け持つ (MI_01 はリモコン) */
@@ -765,6 +792,14 @@ int px4_usb_register(void)
 		goto fail_xz;
 	}
 
+	ret = ptx_chrdev_context_create("fz", "fzvideo",
+					FZ_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[FZ_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"fz\") failed.\n");
+		goto fail_fz;
+	}
+
 	ret = ptx_chrdev_context_create("tbs5530", "tbs5530video",
 					TBS5530_USB_MAX_CHRDEV,
 					&px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
@@ -834,6 +869,9 @@ fail_ut100b:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
 
 fail_tbs5530:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[FZ_USB_DEVICE]);
+
+fail_fz:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[XZ_USB_DEVICE]);
 
 fail_xz:
@@ -879,6 +917,7 @@ void px4_usb_unregister(void)
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[XZ_USB_DEVICE]);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[FZ_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[DT295_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TORNE_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[ISDBT2071_USB_DEVICE]);
