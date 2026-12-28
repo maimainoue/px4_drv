@@ -19,7 +19,8 @@ static void put_be32(u8 *p, u32 v)
 
 static int target_valid(const struct mb86_target *t)
 {
-	return t && t->chip_expect && t->chip_expect_len && t->signature && t->signature_len &&
+	/* 署名は任意 (DT295 系は照合しないので、signature と signature_len は両方 0 でよい) */
+	return t && t->chip_expect && t->chip_expect_len && (!t->signature_len || t->signature) &&
 		t->hook_original && t->hook_patch && t->hook_len && t->hook_len <= MB86_HOOK_SAVE_MAX &&
 		!(t->hook_len % 4) && t->body && t->body_len && !(t->body_len % 4) &&
 		t->body_save_len >= t->body_len && t->body_save_len <= MB86_BODY_SAVE_MAX;
@@ -41,12 +42,14 @@ int mb86_check_fresh(struct mb86_bridge *b, const struct mb86_target *target)
 		b->ops->log(b->priv, MB86_LOG_ERR, "mb86 %s: chip window differs; nothing written", target->name);
 		return -ENODEV;
 	}
-	ret = mb86_read(b, target->signature_address, signature, target->signature_len);
-	if (ret)
-		return ret;
-	if (memcmp(signature, target->signature, target->signature_len)) {
-		b->ops->log(b->priv, MB86_LOG_ERR, "mb86 %s: boot0 signature differs (another revision?); nothing written", target->name);
-		return -ENODEV;
+	if (target->signature_len) {
+		ret = mb86_read(b, target->signature_address, signature, target->signature_len);
+		if (ret)
+			return ret;
+		if (memcmp(signature, target->signature, target->signature_len)) {
+			b->ops->log(b->priv, MB86_LOG_ERR, "mb86 %s: boot0 signature differs (another revision?); nothing written", target->name);
+			return -ENODEV;
+		}
 	}
 	/* 起動直後の確認: STATE が 0、hook が元の値。違えば、他の使い手が触った後なので、挿し直しを促す。 */
 	ret = mb86_read16(b, target->state_address, &state);
@@ -64,6 +67,8 @@ int mb86_check_fresh(struct mb86_bridge *b, const struct mb86_target *target)
 /* hook を元の値へ戻す (先頭側から。recmb86 の RestoreHook と同じ)。 */
 static int hook_restore(struct mb86_bridge *b, const struct mb86_target *target, const u8 *original)
 {
+	if (target->hook_single_write)
+		return mb86_write_once(b, target->hook_address, original, target->hook_len);
 	return mb86_write(b, target->hook_address, original, target->hook_len);
 }
 
@@ -90,9 +95,14 @@ int mb86_prog_install(struct mb86_bridge *b, const struct mb86_target *target)
 		ret = -EIO;
 	if (ret)
 		goto restore_body;
-	/* hook は末尾側から 4 バイト単位で書く (設置途中の IN 転送が半端な hook に当たらないための順序)。 */
-	for (off = (int)target->hook_len - 4; !ret && off >= 0; off -= 4)
-		ret = mb86_write(b, target->hook_address + (u32)off, target->hook_patch + off, 4);
+	if (target->hook_single_write) {
+		/* hook が短い系統 (DT295 は 8 バイト) は、1 回の転送で書くことが実証されている */
+		ret = mb86_write_once(b, target->hook_address, target->hook_patch, target->hook_len);
+	} else {
+		/* hook は末尾側から 4 バイト単位で書く (設置途中の IN 転送が半端な hook に当たらないための順序)。 */
+		for (off = (int)target->hook_len - 4; !ret && off >= 0; off -= 4)
+			ret = mb86_write(b, target->hook_address + (u32)off, target->hook_patch + off, 4);
+	}
 	if (!ret)
 		ret = mb86_read(b, target->hook_address, hook, target->hook_len);
 	if (!ret && memcmp(hook, target->hook_patch, target->hook_len))
@@ -165,6 +175,18 @@ int mb86_exchange(struct mb86_bridge *b, const u8 packet[MB86_PACKET_SIZE], u8 r
 
 	if (!b->program_installed || !target)
 		return -EINVAL;
+	if (target->exchange_marker) {
+		/* マーカ付き OUT で 64 バイトを 1 回で書く (その転送がディスパッチの合図)。組の間に他の制御転送を挟まない。 */
+		u8 tmp[MB86_PACKET_SIZE];
+
+		memcpy(tmp, packet, sizeof(tmp));
+		ret = b->ops->control(b->priv, 0x40, target->exchange_marker, (u16)target->staging_address, tmp, MB86_PACKET_SIZE, 2000);
+		if (ret < 0)
+			return ret;
+		if (ret != (int)MB86_PACKET_SIZE)
+			return -EIO;
+		return mb86_read(b, target->staging_address, reply, MB86_PACKET_SIZE);
+	}
 	/* 語順を逆に書く (magic が最後に届く)。対象アドレス = staging の IN 読みがディスパッチの合図。 */
 	for (off = (int)MB86_PACKET_SIZE - 4; !ret && off >= 0; off -= 4)
 		ret = mb86_write(b, target->staging_address + (u32)off, packet + off, 4);
