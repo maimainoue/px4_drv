@@ -18,6 +18,7 @@
 #include "hz2w_device.hpp"
 #include "ut100b_device.hpp"
 #include "t2hybrid_device.hpp"
+#include "fsusb2n_device.hpp"
 
 namespace px4 {
 
@@ -43,6 +44,7 @@ constexpr TypeEntry kTypes[] = {
 	{ DeviceType::ASV5211, L"ASV5211" },
 	{ DeviceType::UT100B, L"UT100B" },
 	{ DeviceType::T2HYBRID, L"T2HYBRID" },
+	{ DeviceType::FSUSB2N, L"FSUSB2N" },
 };
 
 template <typename T>
@@ -119,6 +121,9 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 	case DeviceType::T2HYBRID:
 		/* ISDB-C 専用の 1 受信機。TS は isochronous 転送 (libusb と WinUSB)。 */
 		return Make<T2hybridDevice>(path, definition, index, receiver_manager);
+	case DeviceType::FSUSB2N:
+		/* 地上波 (UHF 13〜62ch) 1 受信機と内蔵カード。EM2874 のブリッジ。 */
+		return Make<Fsusb2nDevice>(path, definition, index, receiver_manager);
 	default:
 		break;
 	}

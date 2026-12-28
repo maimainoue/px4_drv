@@ -38,6 +38,7 @@
 		<string>0x06b8</string>
 		<string>0x06b8</string>
 		<string>0x06b8</string>
+		<string>0x0511</string>
 	</array>
 
 	<key>ifdProductID</key>
@@ -63,6 +64,7 @@
 		<string>0x105c</string>
 		<string>0x103b</string>
 		<string>0x103a</string>
+		<string>0x0029</string>
 	</array>
 
 	<key>ifdFriendlyName</key>
@@ -88,6 +90,7 @@
 		<string>PIXELA PIX-DT295 Smart Card Reader</string>
 		<string>PIXELA PIX-DT295 Smart Card Reader</string>
 		<string>PIXELA PIX-DT195 Smart Card Reader</string>
+		<string>Keian KTV-FSUSB2N Smart Card Reader</string>
 	</array>
 </dict>
 </plist>

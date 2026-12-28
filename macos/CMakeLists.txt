@@ -92,6 +92,7 @@ include_directories(
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/tbs5530"
     "${DRIVER_DIR}/common/t2hybrid"
+    "${DRIVER_DIR}/common/fsusb2n"
     "${LIBUSB_INCLUDE_DIRS}"
 )
 
@@ -162,6 +163,7 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/hz2w_device.cpp"
     "${HOST_SRC}/devices/ut100b_device.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
+    "${HOST_SRC}/devices/fsusb2n_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/isdb2056_device.cpp"
     "${HOST_SRC}/devices/isdbt2071_device.cpp"
@@ -207,6 +209,10 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/tuner/r828d.c"
     "${DRIVER_DIR}/common/demod/mn88473.c"
     "${DRIVER_DIR}/common/t2hybrid/t2hybrid_core.c"
+    "${DRIVER_DIR}/common/bridge/em2874.c"
+    "${DRIVER_DIR}/common/bridge/em2874_card.c"
+    "${DRIVER_DIR}/common/fsusb2n/fsusb2n_rx.c"
+    "${DRIVER_DIR}/common/fsusb2n/fsusb2n_tuner.c"
     "${DRIVER_DIR}/common/signal/signal_stat.c"
     "${DRIVER_DIR}/common/demod/cxd2856er.c"
     "${DRIVER_DIR}/common/demod/cxd2858er.c"
@@ -440,6 +446,24 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/bridge/cx23102.c")
     target_include_directories(cx23102_test PRIVATE "${DRIVER_DIR}/common/bridge")
     add_test(NAME cx23102_test COMMAND cx23102_test)
+
+    # 慶安 KTV-FSUSB2N / KTV-FSPCIE (EM2874) のブリッジ共通層 (模擬機材) の自動試験。
+    add_executable(em2874_test
+        "${REPO_ROOT}/tests/em2874_test.c"
+        "${DRIVER_DIR}/common/bridge/em2874.c"
+        "${DRIVER_DIR}/common/bridge/em2874_card.c")
+    target_include_directories(em2874_test PRIVATE "${DRIVER_DIR}/common/bridge")
+    add_test(NAME em2874_test COMMAND em2874_test)
+
+    # KTV-FSUSB2N / KTV-FSPCIE の受信の手順 (観測した I2C の列の再現) の自動試験。
+    add_executable(fsusb2n_rx_test
+        "${REPO_ROOT}/tests/fsusb2n_rx_test.c"
+        "${DRIVER_DIR}/common/fsusb2n/fsusb2n_rx.c"
+        "${DRIVER_DIR}/common/fsusb2n/fsusb2n_tuner.c"
+        "${DRIVER_DIR}/common/bridge/em2874.c"
+        "${DRIVER_DIR}/common/bridge/em2874_card.c")
+    target_include_directories(fsusb2n_rx_test PRIVATE "${DRIVER_DIR}/common/bridge" "${DRIVER_DIR}/common/fsusb2n")
+    add_test(NAME fsusb2n_rx_test COMMAND fsusb2n_rx_test)
 
     # T2hybrid のチューナー (R828D) と復調器 (MN88473) の共通層 (模擬機材) の自動試験。
     add_executable(r828d_test

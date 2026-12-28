@@ -149,6 +149,7 @@ static ssize_t ptx_chrdev_read(struct file *file,
 	struct ptx_chrdev_group *group = chrdev->parent;
 	u8 __user *p = buf;
 	size_t remain = count;
+	size_t snapshot;
 
 	if (unlikely(!atomic_read_acquire(&group->available)))
 		return -EIO;
@@ -168,16 +169,39 @@ static ssize_t ptx_chrdev_read(struct file *file,
 			break;
 		}
 
-		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
-		if (unlikely(atomic_read(&chrdev->stale_pending)) && atomic_xchg(&chrdev->stale_pending, 0)) {
-			/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */
-			if (!ringbuffer_discard_until(chrdev->ringbuf, (unsigned long)atomic_long_read(&chrdev->stale_end)))
-				atomic_set(&chrdev->stale_pending, 1);
-			if (!ringbuffer_is_readable(chrdev->ringbuf))
+		/*
+		 * 再選局の境界の確認より先に、読める量を確定する。確認の後に境界が公開され、新チャンネルの TS が書かれても、
+		 * この量には入らない (境界を確認した時点で、これより前の書き込みはすべて境界の前の TS)。
+		 */
+		snapshot = ringbuffer_readable_size(chrdev->ringbuf);
+		smp_mb();
+		/*
+		 * この read() がすでに旧チャンネルの TS をコピーしている間に、再選局の境界が公開された場合は、コピーした分だけで返す。
+		 * 続けると、同じ read() の戻りへ、旧チャンネルの TS の後に新チャンネルの TS が連なる。境界は残し、次の read() が、
+		 * 未読の旧 TS を捨てる。
+		 */
+		if (unlikely(atomic_read(&chrdev->stale_pending))) {
+			/*
+			 * 境界の有無は 1 回だけ読み、その結果で返すか捨てるかを決める。2 回読むと、1 回目と 2 回目の間に公開された
+			 * 境界を、すでに旧 TS をコピーした read() が消費し、同じ戻りへ新チャンネルの TS が続く。
+			 */
+			if (remain != count)
+				break;
+			/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
+			if (atomic_xchg(&chrdev->stale_pending, 0)) {
+				/* 境界までの書き込みの一部がまだ見えないときは、見え始めた後にもう一度捨てる */
+				if (!ringbuffer_discard_until(chrdev->ringbuf, (unsigned long)atomic_long_read(&chrdev->stale_end)))
+					atomic_set(&chrdev->stale_pending, 1);
+				/* 捨てた後は、読める量が変わっている。確定し直す */
+				cond_resched();
 				continue;
+			}
 		}
 
-		len = remain;
+		/* 読めるデータがない (受信の停止や切断で起こされた) ときは、従来どおり、ここまでの分で返す */
+		if (!snapshot)
+			break;
+		len = min(remain, snapshot);
 		ret = ringbuffer_read_user(chrdev->ringbuf, p, &len);
 		if (unlikely(ret || !len))
 			break;
@@ -212,6 +236,33 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 		ringbuffer_stop(chrdev->ringbuf);
 		wake_up(&chrdev->ringbuf_wait);
 		chrdev->streaming = false;
+	}
+
+	/*
+	 * 未読の TS を残して閉じると、次に開いた FD が START_STREAMING の前に read() しても、停止したリングの残りを読める。
+	 * 開けるのは 1 つの FD だけで、ここで読む者はいないため、前の利用者のデータは閉じるときに捨てる。
+	 */
+	ringbuffer_reset(chrdev->ringbuf);
+	/*
+	 * 再選局の境界 (stale_pending と stale_end) は、リングの累積の書き込み量で表す。リセットで累積量が 0 に戻るため、
+	 * 境界を残すと、次の FD の read() が、空のリングで届かない古い境界まで捨てようとして、戻れなくなる。
+	 * TSMF の書き込み側 (別の受信機が稼働中の PXMLT では、この受信機を止めても動く) は、stream->lock の下で、
+	 * リセット前の累積量の読み取りから境界の公開までを行う。その途中で上のリセットが入ると、消した後に古い境界が公開されるため、
+	 * 境界の消去は同じ lock の下で、リセットの後に行う (リセットは眠るため、lock の中には入れられない)。
+	 * 消去の後に始まる書き込みは、リセット後の累積量 0 を読む。
+	 */
+	if (chrdev->tsmf) {
+		struct ptx_tsmf_stream *stream = chrdev->tsmf;
+		unsigned long flags;
+
+		spin_lock_irqsave(&stream->lock, flags);
+		atomic_set(&chrdev->stale_pending, 0);
+		atomic_long_set(&chrdev->stale_end, 0);
+		stream->mark_boundary = false;
+		spin_unlock_irqrestore(&stream->lock, flags);
+	} else {
+		atomic_set(&chrdev->stale_pending, 0);
+		atomic_long_set(&chrdev->stale_end, 0);
 	}
 
 	if (chrdev->ops && chrdev->ops->release)
@@ -476,6 +527,9 @@ static int ptx_chrdev_tune(struct ptx_chrdev *chrdev, enum ptx_system_type syste
 	 * TS を失わないため。
 	 */
 
+	if (ret && chrdev->ops->tune_failed)
+		chrdev->ops->tune_failed(chrdev);
+
 	return ret;
 }
 
@@ -654,6 +708,14 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 			ringbuffer_reset(chrdev->ringbuf);
 			ringbuffer_start(chrdev->ringbuf);
 			chrdev->streaming = true;
+		} else {
+			/*
+			 * 開始に失敗したとき、上で消した境界 (選局が立てた旧チャンネルの捨て要求) を立て直す。
+			 * 残すと、同じ FD の次の read() が、境界の消えた旧チャンネルの TS を返す。
+			 * ここで ringbuffer_reset() はしない。同じ FD で並行する read() が、リセットの後に読み出し量を引き、
+			 * 読める量が負になる。境界は、次の read() が自分のスレッドで旧 TS を捨てる (次の START の成功は境界を消して初期化する)。
+			 */
+			ptx_chrdev_discard_pending(chrdev);
 		}
 
 		break;
@@ -949,8 +1011,9 @@ int ptx_chrdev_context_create(const char *name, const char *devname,
 	if (IS_ERR(ctx->class)) {
 		pr_err("ptx_chrdev_context_create: class_create(\"%s\") failed.\n",
 		       name);
+		ret = PTR_ERR(ctx->class);
 		kfree(ctx);
-		return PTR_ERR(ctx->class);
+		return ret;
 	}
 
 	ret = alloc_chrdev_region(&ctx->dev_base, 0, total_num, name);
@@ -1468,6 +1531,17 @@ static int ptx_chrdev_put_stream_tsmf(struct ptx_chrdev *chrdev, u8 *buf, size_t
 	spin_unlock_irqrestore(&stream->lock, flags);
 
 	return ret;
+}
+
+/*
+ * 受信機が、受信を止めた後、次の受信を始める前に呼ぶ。ここまでにリングバッファへ書かれた TS (前の搬送波の TS) は、
+ * 次の read() が読まずに捨てる (TSMF の再選局と同じ仕組み)。受信中のリングバッファは reset できないため、
+ * 書き込みの累積量で境界を記録する。呼び出しの後に書かれた TS は捨てない。
+ */
+void ptx_chrdev_discard_pending(struct ptx_chrdev *chrdev)
+{
+	atomic_long_set(&chrdev->stale_end, (long)ringbuffer_written_total(chrdev->ringbuf));
+	atomic_set_release(&chrdev->stale_pending, 1);
 }
 
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len)

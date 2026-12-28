@@ -50,6 +50,8 @@ struct ptx_chrdev_operations {
 	int (*read_signal_strength)(struct ptx_chrdev *chrdev, u32 *value);
 	int (*read_cnr)(struct ptx_chrdev *chrdev, u32 *value);
 	int (*read_cnr_raw)(struct ptx_chrdev *chrdev, u32 *value);
+	/* 選局の要求が失敗を返すときに呼ぶ (任意)。tune() が成功した後のロックの失敗でも呼ぶため、周波数は設定済みのことがある。 */
+	void (*tune_failed)(struct ptx_chrdev *chrdev);
 };
 
 #define PTX_CHRDEV_SAT_SET_STREAM_ID_BEFORE_TUNE	0x00000010
@@ -155,5 +157,6 @@ int ptx_chrdev_context_remove_group(struct ptx_chrdev_context *chrdev_ctx,
 				    unsigned int minor_base);
 void ptx_chrdev_group_destroy(struct ptx_chrdev_group *chrdev_group);
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len);
+void ptx_chrdev_discard_pending(struct ptx_chrdev *chrdev);
 
 #endif

@@ -64,6 +64,7 @@ static const struct {
 	{ 0x0854, "{28ec1517-6150-4025-acfb-a5447add0a57}" },
 	{ 0x0855, "{a3303a3b-ea2c-467f-beae-8e72fb158714}" },
 	{ 0x0052, "{ac1e5fa2-e265-4819-9b29-2be8a44ce4c9}" },
+	{ 0x0029, "{1e72ff25-5d21-4c8d-9c95-d6dc752db026}" },
 };
 
 static struct class *px4_card_class;
@@ -141,7 +142,7 @@ static int px4_card_request(struct px4_card *card, unsigned int command,
 
 	/* 電源を入れていない UART を操作すると、前回の電源投入時の状態を読み書きしてしまう */
 	if (command != PX4_CARD_POWER_ON && command != PX4_CARD_POWER_OFF &&
-	    command != PX4_CARD_SET_TIMEOUT &&
+	    command != PX4_CARD_SET_TIMEOUT && command != PX4_CARD_GET_MAX_BLOCK &&
 	    command != PX4_CARD_DETECT && !card->powered)
 		return -EHOSTDOWN;
 
@@ -176,6 +177,8 @@ static int px4_card_request(struct px4_card *card, unsigned int command,
 			return operations->read ? operations->read(card->backend.context, frame) : -ENOSYS;
 		case PX4_CARD_WRITE:
 			return operations->write ? operations->write(card->backend.context, frame) : -ENOSYS;
+		case PX4_CARD_GET_MAX_BLOCK:
+			return operations->max_block ? operations->max_block(card->backend.context, value) : -ENOTTY;
 		default:
 			return -ENOTTY;
 		}
@@ -311,6 +314,7 @@ static long px4_card_ioctl(struct file *file, unsigned int command,
 	case PX4_CARD_DETECT:
 	case PX4_CARD_RESET:
 	case PX4_CARD_RX_READY:
+	case PX4_CARD_GET_MAX_BLOCK:
 		break;
 
 	case PX4_CARD_SET_BAUDRATE:
@@ -355,6 +359,7 @@ static long px4_card_ioctl(struct file *file, unsigned int command,
 	switch (command) {
 	case PX4_CARD_DETECT:
 	case PX4_CARD_RX_READY:
+	case PX4_CARD_GET_MAX_BLOCK:
 		return put_user(value, (u32 __user *)ptr);
 
 	case PX4_CARD_READ:
