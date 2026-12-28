@@ -276,7 +276,7 @@ static void mock_log(void *priv, int level, const char *fmt, ...)
 		M.error_logs++;
 }
 
-static const struct mb86_ops ops = { mock_control, mock_msleep, mock_now, mock_log };
+static const struct mb86_ops ops = { mock_control, mock_msleep, mock_now, mock_log, NULL, NULL };
 
 static struct mb86_bridge bridge;
 
@@ -867,7 +867,22 @@ static void mock_d_log(void *priv, int level, const char *fmt, ...)
 	(void)fmt;
 }
 
-static const struct mb86_ops ops_d = { mock_d_control, mock_d_msleep, mock_d_now, mock_d_log };
+static unsigned int d_locks, d_unlocks;
+
+static int mock_d_lock(void *priv)
+{
+	(void)priv;
+	d_locks++;
+	return 0;
+}
+
+static void mock_d_unlock(void *priv)
+{
+	(void)priv;
+	d_unlocks++;
+}
+
+static const struct mb86_ops ops_d = { mock_d_control, mock_d_msleep, mock_d_now, mock_d_log, mock_d_lock, mock_d_unlock };
 static struct mb86_bridge bridge_d;
 
 static void fresh_d(void)
@@ -914,8 +929,10 @@ static void test_dt295_program(void)
 	CHECK(count_outs(mb86_dt295_target.hook_address, 8) == 1 && count_outs(mb86_dt295_target.hook_address, 4) == 0);
 	CHECK(!memcmp(D.mem + mb86_dt295_target.body_address, mb86_dt295_program, MB86_DT295_PROGRAM_BYTES));
 	CHECK(!memcmp(D.mem + mb86_dt295_target.hook_address, mb86_dt295_target.hook_patch, 8));
-	/* 交換はマーカ OUT (staging への 64 バイト一括書き) で起動する */
+	/* 交換はマーカ OUT (staging への 64 バイト一括書き) で起動し、組の間は ops の lock で囲む */
+	d_locks = d_unlocks = 0;
 	CHECK(mb86_ping(&bridge_d) == 0);
+	CHECK(d_locks == 1 && d_unlocks == 1);
 	CHECK(count_outs(mb86_dt295_target.staging_address, 64) >= 1);
 	/* DT295 の body に PEEK は無い (未知の操作は状態 5) */
 	mb86_build_packet(&mb86_dt295_target, 9, MB86_OP_PEEK, 0xf02008, 0, packet);

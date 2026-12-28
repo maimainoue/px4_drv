@@ -67,7 +67,7 @@ static void usb_log(void *priv, int level, const char *fmt, ...)
 	va_end(ap);
 }
 
-static const struct mb86_ops ops = { usb_control, usb_msleep, usb_now, usb_log };
+static const struct mb86_ops ops = { usb_control, usb_msleep, usb_now, usb_log, NULL, NULL };
 
 int main(int argc, char **argv)
 {
