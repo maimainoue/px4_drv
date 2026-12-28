@@ -106,6 +106,12 @@ struct mb86_ops {
 	void (*msleep)(void *priv, unsigned int ms);
 	u64 (*now_ms)(void *priv); /* 単調増加のミリ秒 */
 	void (*log)(void *priv, int level, const char *fmt, ...);
+	/*
+	 * 任意: パケット交換の組 (書き込みと応答の読み) の間、他の制御転送を挟まないためのロック。
+	 * DT295 系のマーカ OUT は組の原子性が要るため、カーネル側が提供する。NULL なら使わない。
+	 */
+	int (*lock)(void *priv);
+	void (*unlock)(void *priv);
 };
 
 struct mb86_bridge {

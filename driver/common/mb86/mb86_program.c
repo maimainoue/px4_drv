@@ -175,24 +175,32 @@ int mb86_exchange(struct mb86_bridge *b, const u8 packet[MB86_PACKET_SIZE], u8 r
 
 	if (!b->program_installed || !target)
 		return -EINVAL;
+	/* ops の lock があれば、組の間は他の制御転送を挟まない */
+	if (b->ops->lock) {
+		ret = b->ops->lock(b->priv);
+		if (ret)
+			return ret;
+	}
 	if (target->exchange_marker) {
 		/* マーカ付き OUT で 64 バイトを 1 回で書く (その転送がディスパッチの合図)。組の間に他の制御転送を挟まない。 */
 		u8 tmp[MB86_PACKET_SIZE];
 
 		memcpy(tmp, packet, sizeof(tmp));
 		ret = b->ops->control(b->priv, 0x40, target->exchange_marker, (u16)target->staging_address, tmp, MB86_PACKET_SIZE, 2000);
-		if (ret < 0)
-			return ret;
-		if (ret != (int)MB86_PACKET_SIZE)
-			return -EIO;
-		return mb86_read(b, target->staging_address, reply, MB86_PACKET_SIZE);
+		if (ret >= 0 && ret != (int)MB86_PACKET_SIZE)
+			ret = -EIO;
+		if (ret >= 0)
+			ret = mb86_read(b, target->staging_address, reply, MB86_PACKET_SIZE);
+	} else {
+		/* 語順を逆に書く (magic が最後に届く)。対象アドレス = staging の IN 読みがディスパッチの合図。 */
+		for (off = (int)MB86_PACKET_SIZE - 4; !ret && off >= 0; off -= 4)
+			ret = mb86_write(b, target->staging_address + (u32)off, packet + off, 4);
+		if (!ret)
+			ret = mb86_read(b, target->staging_address, reply, MB86_PACKET_SIZE);
 	}
-	/* 語順を逆に書く (magic が最後に届く)。対象アドレス = staging の IN 読みがディスパッチの合図。 */
-	for (off = (int)MB86_PACKET_SIZE - 4; !ret && off >= 0; off -= 4)
-		ret = mb86_write(b, target->staging_address + (u32)off, packet + off, 4);
-	if (ret)
-		return ret;
-	return mb86_read(b, target->staging_address, reply, MB86_PACKET_SIZE);
+	if (b->ops->lock)
+		b->ops->unlock(b->priv);
+	return ret < 0 ? ret : 0;
 }
 
 int mb86_ping(struct mb86_bridge *b)
