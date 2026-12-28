@@ -12,8 +12,9 @@
  *  - 0x80000 <= addr < 0xA0000 の窓アドレスは、boot0 が (addr & 0x3FFFF) + 0xF00000 の CPU アドレスへ変換する。
  *    機材内プログラムへ渡すアドレスは、窓ではなく変換後の CPU アドレスで渡す。
  *  - マスク付き書き込み (wValue の最下位ビット 1) は、値 4 バイト + マスク 4 バイトの 8 バイトを 1 回で送る。
- *  - 機種差 (チップ窓、STATE、hook、署名、body、staging、magic、カードの判定) は struct mb86_target に閉じ込める。
- *    最初に使うのは FZ だけ (fz_target.c)。xz / dt295 / torne はまだこの層へ移していない。
+ *  - 機種差 (チップ窓、STATE、hook、署名、body、staging、magic、交換の起動方法、カードの判定) は
+ *    struct mb86_target に閉じ込める。使うのは FZ (fz_target.c) と DT295 系 (dt295_target.c)。
+ *    xz / torne はまだこの層へ移していない。
  */
 #ifndef MB86_CORE_H
 #define MB86_CORE_H
@@ -55,6 +56,16 @@ typedef uint64_t u64;
 enum mb86_card_present_mode {
 	/* IRQ 語 (0xFEA01C) の bit10 単独 (MB8AC018 系: FZ / XZ で実証) */
 	MB86_CARD_PRESENT_IRQ_BIT10 = 0,
+	/* IRQ bit10 と挿入端子語 (0xF00224 の上位バイト) の XOR (MB8AC031 系: DT295 で実証) */
+	MB86_CARD_PRESENT_IRQ_XOR_INSERT = 1,
+};
+
+/* カードのリセット列で使う third の決め方。 */
+enum mb86_card_third_mode {
+	/* 記述子の card_third をそのまま使う (MB8AC018 系は 0) */
+	MB86_CARD_THIRD_FIXED = 0,
+	/* 端子語 (極性 0xF00220 / 挿入 0xF00224 / 第 3 0xF0022C) から導出する (MB8AC031 系) */
+	MB86_CARD_THIRD_PIN_WORDS = 1,
 };
 
 /* 機種 1 件の記述子。hook_patch は hook_len バイト全体のパッチ済みバイト列 (スタブ + 埋め草を含む)。 */
@@ -77,8 +88,15 @@ struct mb86_target {
 	unsigned int body_save_len;	/* 原状保存する長さ (body_len 以上、MB86_BODY_SAVE_MAX 以下) */
 	u32 staging_address;		/* パケット交換型の staging (制御ブロック) */
 	u32 packet_magic;
-	u32 card_third;			/* カードのリセット列の途中で LINES へ書く値 (MB8AC018 系は 0 固定) */
+	/*
+	 * 交換の起動方法。0 なら、staging へ語順を逆に書いて IN 読みで起動する (FZ)。
+	 * 非 0 なら、その値を wValue にした OUT で 64 バイトを 1 回で書き、IN 読みで応答を取る (DT295 系。値はアドレス上位とマーカの下位バイト)。
+	 */
+	u16 exchange_marker;
+	bool hook_single_write;		/* hook を 1 回の転送で書く (DT295 系。FZ は末尾側から 4 バイト単位) */
+	u32 card_third;			/* カードのリセット列の途中で LINES へ書く値 (third_mode が FIXED のとき) */
 	enum mb86_card_present_mode card_present_mode;
+	enum mb86_card_third_mode card_third_mode;
 };
 
 /* ホストから見た機材: USB の制御転送、時間、ログ。排他は呼び出し側 (1 転送ずつ完結させる) が持つ。 */
@@ -88,6 +106,12 @@ struct mb86_ops {
 	void (*msleep)(void *priv, unsigned int ms);
 	u64 (*now_ms)(void *priv); /* 単調増加のミリ秒 */
 	void (*log)(void *priv, int level, const char *fmt, ...);
+	/*
+	 * 任意: パケット交換の組 (書き込みと応答の読み) の間、他の制御転送を挟まないためのロック。
+	 * DT295 系のマーカ OUT は組の原子性が要るため、カーネル側が提供する。NULL なら使わない。
+	 */
+	int (*lock)(void *priv);
+	void (*unlock)(void *priv);
 };
 
 struct mb86_bridge {
@@ -109,6 +133,7 @@ void mb86_bridge_init(struct mb86_bridge *b, const struct mb86_ops *ops, void *p
 /* ---- リンク (mb86_link.c): 24 ビットのアドレス ---- */
 int mb86_read(struct mb86_bridge *b, u32 address, void *buf, unsigned int len);		/* 64 バイトずつに分ける */
 int mb86_write(struct mb86_bridge *b, u32 address, const void *buf, unsigned int len);	/* 4 バイトずつに分ける */
+int mb86_write_once(struct mb86_bridge *b, u32 address, const void *buf, unsigned int len);	/* 1 回の転送で書く (64 バイトまで) */
 int mb86_read32(struct mb86_bridge *b, u32 address, u32 *value);
 int mb86_write32(struct mb86_bridge *b, u32 address, u32 value);
 int mb86_read16(struct mb86_bridge *b, u32 address, u16 *value);
@@ -130,8 +155,8 @@ int mb86_prog_remove(struct mb86_bridge *b);
 void mb86_build_packet(const struct mb86_target *target, u32 seq, u32 op, u32 arg0, u32 arg1, u8 packet[MB86_PACKET_SIZE]);
 u32 mb86_packet_word(const u8 packet[MB86_PACKET_SIZE], unsigned int offset);
 /*
- * パケットを 1 往復させる: staging へ語順を逆に書いて (magic が最後に届く)、対象アドレス = staging の
- * IN 読み (64 バイト) でディスパッチを起動し、応答 64 バイトを返す。
+ * パケットを 1 往復させ、応答 64 バイトを返す。起動方法は記述子の exchange_marker で決まる
+ * (0: staging へ語順を逆に書いて IN 読みで起動、非 0: マーカ付き OUT の一括書きで起動)。
  */
 int mb86_exchange(struct mb86_bridge *b, const u8 packet[MB86_PACKET_SIZE], u8 reply[MB86_PACKET_SIZE]);
 /* PING (操作 1)。応答の状態が 0 で、+12 と +20 が 1 のときだけ成功。 */

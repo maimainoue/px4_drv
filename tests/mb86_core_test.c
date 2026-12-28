@@ -10,10 +10,14 @@
  * 実機の代用ではない (値の出どころは recmb86 の FZ 実機確認)。
  *
  * build: gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/mb86 tests/mb86_core_test.c \
- *            driver/common/mb86/mb86_{link,program,card,i2c}.c driver/common/mb86/fz_{target,board,frontend}.c -o mb86_core_test
+ *            driver/common/mb86/mb86_{link,program,card,i2c}.c driver/common/mb86/fz_{target,board,frontend}.c driver/common/mb86/dt295_{target,board,frontend}.c -o mb86_core_test
  */
 #include "mb86_core.h"
 #include "mb86_card.h"
+#include "dt295_board.h"
+#include "dt295_frontend.h"
+#include "dt295_target.h"
+#include "dt295_program_gen.h"
 #include "fz_target.h"
 #include "fz_board.h"
 #include "fz_frontend.h"
@@ -272,7 +276,7 @@ static void mock_log(void *priv, int level, const char *fmt, ...)
 		M.error_logs++;
 }
 
-static const struct mb86_ops ops = { mock_control, mock_msleep, mock_now, mock_log };
+static const struct mb86_ops ops = { mock_control, mock_msleep, mock_now, mock_log, NULL, NULL };
 
 static struct mb86_bridge bridge;
 
@@ -693,6 +697,354 @@ static void test_pump(void)
 	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO);
 }
 
+/* ---- DT295 系の模擬機材 (FZ とは別に、マーカ OUT と 1 回書きの hook を確かめる) ---- */
+
+static struct mock_d {
+	u8 mem[16 * 1024 * 1024];
+	struct {
+		u32 address, value;
+		unsigned int len;
+	} outs[512];
+	unsigned int nouts;
+	/* I2C コントローラの模型 (復調器 0x10 と、その中継の先のチューナー) */
+	u8 i2c_data, i2c_status, demod[256], tuner[256], wbuf[8];
+	unsigned int phase, wlen, ptr;
+} D;
+
+static void i2c_d_finish(void)
+{
+	if (D.wlen == 2)
+		D.demod[D.wbuf[0]] = D.wbuf[1];
+	else if (D.wlen == 4 && D.wbuf[0] == 0xfe && D.wbuf[1] == 0xc0)
+		D.tuner[D.wbuf[2]] = D.wbuf[3];
+	D.phase = 0;
+	D.wlen = 0;
+}
+
+static void i2c_d_control(u8 c)
+{
+	D.i2c_status = 0;
+	if (c == 0x42) {
+		i2c_d_finish();
+		return;
+	}
+	if (D.phase == 0 || (D.phase == 1 && c == 0x72)) {
+		u8 byte = D.i2c_data;
+
+		if ((byte >> 1) != 0x10) {
+			D.i2c_status = 0x10;
+			D.phase = 1;
+			return;
+		}
+		D.phase = (byte & 1) ? 2 : 1;
+		return;
+	}
+	if (D.phase == 1) {
+		if (D.wlen < sizeof(D.wbuf))
+			D.wbuf[D.wlen] = D.i2c_data;
+		D.wlen++;
+		if (D.wlen == 1)
+			D.ptr = D.i2c_data;
+		return;
+	}
+	D.i2c_data = D.demod[D.ptr++];
+}
+
+static u32 drd32(u32 a)
+{
+	return (u32)D.mem[a] << 24 | (u32)D.mem[a + 1] << 16 | (u32)D.mem[a + 2] << 8 | D.mem[a + 3];
+}
+
+static void dwr32(u32 a, u32 v)
+{
+	D.mem[a] = (u8)(v >> 24);
+	D.mem[a + 1] = (u8)(v >> 16);
+	D.mem[a + 2] = (u8)(v >> 8);
+	D.mem[a + 3] = (u8)v;
+}
+
+/* 機材内プログラムの代行: hook が入っていて magic が合うときだけ、staging のパケットへ応答する */
+static void dispatch_d(void)
+{
+	u32 op;
+
+	if (memcmp(D.mem + mb86_dt295_target.hook_address, mb86_dt295_target.hook_patch, mb86_dt295_target.hook_len))
+		return;
+	if (drd32(mb86_dt295_target.staging_address) != mb86_dt295_target.packet_magic)
+		return;
+	op = drd32(mb86_dt295_target.staging_address + 8);
+	switch (op) {
+	case MB86_OP_PING:
+		dwr32(mb86_dt295_target.staging_address + 8, 0);
+		dwr32(mb86_dt295_target.staging_address + 12, 1);
+		dwr32(mb86_dt295_target.staging_address + 20, 1);
+		break;
+	case MB86_OP_MEMTEST:
+		/* 本物はリング先頭へ 0xDEADBEEF を書いて読み戻し、読み値を +24 へ置く */
+		dwr32(mb86_dt295_target.staging_address + 24, 0xdeadbeef);
+		dwr32(mb86_dt295_target.staging_address + 8, 0);
+		break;
+	case MB86_OP_PUMP:
+		dwr32(mb86_dt295_target.staging_address + 16, drd32(mb86_dt295_target.staging_address + 20));
+		dwr32(mb86_dt295_target.staging_address + 8, 0);
+		break;
+	default:
+		dwr32(mb86_dt295_target.staging_address + 8, MB86_STATUS_INVALID);
+		break;
+	}
+}
+
+static int mock_d_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
+{
+	u32 address = ((u32)(value & 0xff00) << 8) | index;
+
+	(void)priv;
+	(void)timeout_ms;
+	if (address + len > sizeof(D.mem))
+		return -EIO;
+	if (request_type == 0xc0) {
+		unsigned int i;
+
+		if (address == mb86_dt295_target.staging_address && len == 64)
+			dispatch_d();
+		for (i = 0; i < len; ++i) {
+			u32 a = address + i;
+
+			if (a >= 0xfd8fe0u && a < 0xfd9000u) {
+				u32 word = 0;
+
+				if ((a & ~3u) == 0xfd8fe4u)
+					word = 1;	/* 完了ビット */
+				else if ((a & ~3u) == 0xfd8fe0u)
+					word = D.i2c_status;
+				else if ((a & ~3u) == 0xfd8ff0u)
+					word = D.i2c_data;
+				((u8 *)buf)[i] = (u8)(word >> (8 * (3 - (a & 3u))));
+			} else {
+				((u8 *)buf)[i] = D.mem[a];
+			}
+		}
+		return len;
+	}
+	if (D.nouts < sizeof(D.outs) / sizeof(D.outs[0])) {
+		D.outs[D.nouts].address = address;
+		D.outs[D.nouts].len = len;
+		D.outs[D.nouts].value = len >= 4 ? (u32)((u8 *)buf)[0] << 24 | (u32)((u8 *)buf)[1] << 16 | (u32)((u8 *)buf)[2] << 8 | ((u8 *)buf)[3] : 0;
+		D.nouts++;
+	}
+	if ((value & 1) && len == 8) {
+		/* マスク付き書き込み: 模型のメモリへも反映する (取り込みブロックの確認用) */
+		u32 val = D.outs[D.nouts - 1].value;
+		u32 mask = (u32)((u8 *)buf)[4] << 24 | (u32)((u8 *)buf)[5] << 16 | (u32)((u8 *)buf)[6] << 8 | ((u8 *)buf)[7];
+
+		dwr32(address, (drd32(address) & ~mask) | (val & mask));
+		return len;
+	}
+	memcpy(D.mem + address, buf, len);
+	if (len == 4 && address == 0xfd8ff0u)
+		D.i2c_data = (u8)D.outs[D.nouts - 1].value;
+	else if (len == 4 && address == 0xfd8fe4u)
+		i2c_d_control((u8)D.outs[D.nouts - 1].value);
+	return len;
+}
+
+static void mock_d_msleep(void *priv, unsigned int ms)
+{
+	(void)priv;
+	(void)ms;
+}
+
+static u64 mock_d_now(void *priv)
+{
+	(void)priv;
+	return 0;
+}
+
+static void mock_d_log(void *priv, int level, const char *fmt, ...)
+{
+	(void)priv;
+	(void)level;
+	(void)fmt;
+}
+
+static unsigned int d_locks, d_unlocks;
+
+static int mock_d_lock(void *priv)
+{
+	(void)priv;
+	d_locks++;
+	return 0;
+}
+
+static void mock_d_unlock(void *priv)
+{
+	(void)priv;
+	d_unlocks++;
+}
+
+static const struct mb86_ops ops_d = { mock_d_control, mock_d_msleep, mock_d_now, mock_d_log, mock_d_lock, mock_d_unlock };
+static struct mb86_bridge bridge_d;
+
+static void fresh_d(void)
+{
+	memset(&D, 0, sizeof(D));
+	memset(&bridge_d, 0, sizeof(bridge_d));
+	mb86_bridge_init(&bridge_d, &ops_d, NULL);
+	memcpy(D.mem + 0x80000, "MB8AC031", 8);
+	memcpy(D.mem + mb86_dt295_target.hook_address, mb86_dt295_target.hook_original, mb86_dt295_target.hook_len);
+}
+
+/* address への OUT 転送の回数 (len が want_len のもの。want_len が 0 なら全部) */
+static unsigned int count_outs(u32 address, unsigned int want_len)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < D.nouts; ++i)
+		if (D.outs[i].address == address && (!want_len || D.outs[i].len == want_len))
+			n++;
+	return n;
+}
+
+static void test_dt295_program(void)
+{
+	u32 sent = 0, next = 0;
+	u8 packet[MB86_PACKET_SIZE], reply[MB86_PACKET_SIZE];
+
+	/* 記述子の形: 署名なし、hook 8 バイト、body 368 バイト */
+	CHECK(MB86_DT295_PROGRAM_BYTES == 368 && mb86_dt295_target.body_len == 368 && mb86_dt295_target.hook_len == 8);
+	CHECK(mb86_dt295_target.signature_len == 0 && mb86_dt295_target.exchange_marker == 0x0c7d && mb86_dt295_target.hook_single_write);
+
+	fresh_d();
+	CHECK(mb86_check_fresh(&bridge_d, &mb86_dt295_target) == 0);
+	/* チップ窓が違うと -ENODEV、hook が違うと -EBUSY (署名が無くても判定できる) */
+	D.mem[0x80000] ^= 1;
+	CHECK(mb86_check_fresh(&bridge_d, &mb86_dt295_target) == -ENODEV);
+	fresh_d();
+	D.mem[mb86_dt295_target.hook_address] ^= 0xff;
+	CHECK(mb86_check_fresh(&bridge_d, &mb86_dt295_target) == -EBUSY);
+
+	/* 導入: hook は 8 バイトを 1 回の転送で書く */
+	fresh_d();
+	CHECK(mb86_prog_install(&bridge_d, &mb86_dt295_target) == 0);
+	CHECK(count_outs(mb86_dt295_target.hook_address, 8) == 1 && count_outs(mb86_dt295_target.hook_address, 4) == 0);
+	CHECK(!memcmp(D.mem + mb86_dt295_target.body_address, mb86_dt295_program, MB86_DT295_PROGRAM_BYTES));
+	CHECK(!memcmp(D.mem + mb86_dt295_target.hook_address, mb86_dt295_target.hook_patch, 8));
+	/* 交換はマーカ OUT (staging への 64 バイト一括書き) で起動し、組の間は ops の lock で囲む */
+	d_locks = d_unlocks = 0;
+	CHECK(mb86_ping(&bridge_d) == 0);
+	CHECK(d_locks == 1 && d_unlocks == 1);
+	CHECK(count_outs(mb86_dt295_target.staging_address, 64) >= 1);
+	/* DT295 の body に PEEK は無い (未知の操作は状態 5) */
+	mb86_build_packet(&mb86_dt295_target, 9, MB86_OP_PEEK, 0xf02008, 0, packet);
+	CHECK(mb86_exchange(&bridge_d, packet, reply) == 0 && mb86_packet_word(reply, 8) == MB86_STATUS_INVALID);
+	mb86_build_packet(&mb86_dt295_target, 10, MB86_OP_MEMTEST, 0, 0, packet);
+	CHECK(mb86_exchange(&bridge_d, packet, reply) == 0 && mb86_packet_word(reply, 8) == MB86_STATUS_OK &&
+	      mb86_packet_word(reply, 24) == 0xdeadbeef);
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == 0 && sent == 4 && next == 0x8138ec00);
+	/* 復元: hook は 1 回の転送で戻り、復元後の照合が通る */
+	CHECK(mb86_prog_remove(&bridge_d) == 0);
+	CHECK(count_outs(mb86_dt295_target.hook_address, 8) == 2);
+	CHECK(mb86_check_fresh(&bridge_d, &mb86_dt295_target) == 0);
+}
+
+static void test_dt295_card(void)
+{
+	bool present = false;
+
+	/* 検出は XOR: IRQ bit10 と挿入端子 (0xF00224 の上位バイト) が違うときに present */
+	fresh_d();
+	dwr32(0xfea01c, 0);
+	dwr32(0xf00224, 0x01000000);
+	CHECK(mb86_card_detect(&bridge_d, &mb86_dt295_target, &present) == 0 && present);
+	dwr32(0xfea01c, 1u << 10);
+	CHECK(mb86_card_detect(&bridge_d, &mb86_dt295_target, &present) == 0 && !present);
+	dwr32(0xf00224, 0);
+	CHECK(mb86_card_detect(&bridge_d, &mb86_dt295_target, &present) == 0 && present);
+	/* third の導出: 極性 0 -> 8 (LINES へ 8、8|2、8|6 の順で書く) */
+	fresh_d();
+	dwr32(0xf00220, 0);
+	dwr32(0xf00224, 0x01000000);
+	dwr32(0xf0022c, 0x00000100);
+	CHECK(mb86_card_reset(&bridge_d, &mb86_dt295_target) == 0);
+	{
+		unsigned int i, seen = 0;
+		u32 vals[4] = { 0 };
+
+		for (i = 0; i < D.nouts && seen < 4; ++i)
+			if (D.outs[i].address == 0xfea004)
+				vals[seen++] = D.outs[i].value;
+		/* 最初の 1 回は steps[1] (lines & ~4 = 0)、続いて 8、10、14 */
+		CHECK(seen == 4 && vals[1] == 8 && vals[2] == 10 && vals[3] == 14);
+	}
+	/* 極性 1 -> third 0 */
+	fresh_d();
+	dwr32(0xf00220, 1);
+	dwr32(0xf00224, 0);
+	dwr32(0xf0022c, 0x00000100);
+	CHECK(mb86_card_reset(&bridge_d, &mb86_dt295_target) == 0);
+	{
+		unsigned int i, seen = 0;
+		u32 vals[4] = { 0 };
+
+		for (i = 0; i < D.nouts && seen < 4; ++i)
+			if (D.outs[i].address == 0xfea004)
+				vals[seen++] = D.outs[i].value;
+		CHECK(seen == 4 && vals[1] == 0 && vals[2] == 2 && vals[3] == 6);
+	}
+	/* 範囲外の端子語と未対応の組み合わせはエラーで、列を始めない */
+	fresh_d();
+	dwr32(0xf00220, 2);
+	CHECK(mb86_card_reset(&bridge_d, &mb86_dt295_target) == -EIO && count_outs(0xfea01c, 4) == 0);
+	fresh_d();
+	dwr32(0xf00220, 1);
+	dwr32(0xf00224, 0x01000000);
+	dwr32(0xf0022c, 0);
+	CHECK(mb86_card_reset(&bridge_d, &mb86_dt295_target) == -EIO && count_outs(0xfea01c, 4) == 0);
+}
+
+static void test_dt295_board_frontend(void)
+{
+	bool locked = false;
+	u32 raw = 0, wptr = 0;
+
+	/* board_open: チップ側は上位 16 ビットだけ、I2C 準備は語の値で書く */
+	fresh_d();
+	CHECK(mb86_dt295_board_open(&bridge_d) == 0);
+	CHECK(drd32(0xf10118) == 0xffff0000 && drd32(0xf10014) == 0xd0820000 && drd32(0xf10018) == 0x00020000);
+	CHECK(drd32(0xf10114) == 0x80200000);
+	CHECK(drd32(0xfd8fe8) == 0x3c && drd32(0xfd8ff4) == 0x10 && drd32(0xfd8010) == 0x10);
+	/* fe_init の 6 書き (復調器 3、チューナー 3) */
+	CHECK(mb86_dt295_fe_init(&bridge_d) == 0);
+	CHECK(D.demod[0x0e] == 0x71 && D.demod[0x1d] == 0x02 && D.demod[0x1c] == 0x20);
+	CHECK(D.tuner[0x03] == 0x01 && D.tuner[0x05] == 0x1b && D.tuner[0x08] == 0x05);
+	/* 選局 ch27: 分周値 (557143*64+500)/1000 = 35657 = 0x8B49、バンドは UHF 側 */
+	CHECK(mb86_dt295_fe_tune(&bridge_d, 27) == 0);
+	CHECK(D.tuner[0x10] == 0x49 && D.tuner[0x11] == 0x8b && D.tuner[0x31] == 0x81 && D.tuner[0x7c] == 0x1f && D.tuner[0x12] == 0x01);
+	CHECK(D.demod[0x01] == 0x40);
+	CHECK(mb86_dt295_fe_tune(&bridge_d, 12) == -EINVAL && mb86_dt295_fe_tune(&bridge_d, 53) == -EINVAL);
+	CHECK(mb86_dt295_fe_tune_freq(&bridge_d, 80000) == -EINVAL);
+	/* ロック判定と C/N 生値 */
+	D.demod[0x80] = 0x00;
+	D.demod[0xb0] = 0x0a;
+	CHECK(mb86_dt295_fe_locked(&bridge_d, &locked) == 0 && locked);
+	D.demod[0x80] = 0x08;
+	CHECK(mb86_dt295_fe_locked(&bridge_d, &locked) == 0 && !locked);
+	D.demod[0x8b] = 0x01;
+	D.demod[0x8c] = 0x02;
+	D.demod[0x8d] = 0x03;
+	CHECK(mb86_dt295_fe_signal_raw(&bridge_d, &raw) == 0 && raw == 0x010203);
+	/* 取り込み: 窓即値の差し替え、設定列 (リング)、読み書き位置 */
+	CHECK(mb86_dt295_cap_start(&bridge_d) == 0);
+	CHECK(drd32(0xea3d8) == 0x01900000 && drd32(0xe9ebc) == 0x01900000);
+	CHECK(drd32(0x80000 + 0x2020) == MB86_DT295_RING_BASE && drd32(0x80000 + 0x2024) == MB86_DT295_RING_SIZE);
+	dwr32(0x80000 + 0x2028, 12345);
+	CHECK(mb86_dt295_cap_wptr(&bridge_d, &wptr) == 0 && wptr == 12345);
+	CHECK(mb86_dt295_cap_set_rptr(&bridge_d, 192 * 7) == 0 && drd32(0x80000 + 0x202c) == 192 * 7);
+	CHECK(mb86_dt295_cap_run(&bridge_d) == 0 && drd32(0x80000 + 0x2010) == 0x02000000);
+	CHECK(mb86_dt295_cap_stop(&bridge_d) == 0 && drd32(0x80000 + 0x2010) == 0x04000000);
+	CHECK(mb86_dt295_window_restore_base(&bridge_d) == 0 && drd32(0xea3d8) == 0x00f00000);
+}
+
 int main(void)
 {
 	test_link();
@@ -704,6 +1056,9 @@ int main(void)
 	test_board();
 	test_frontend();
 	test_pump();
+	test_dt295_program();
+	test_dt295_card();
+	test_dt295_board_frontend();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }

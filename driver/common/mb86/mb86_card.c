@@ -20,6 +20,11 @@
 #define STEP_WAIT_MS 20u
 #define COUNT_WAIT_MS 50u
 
+/* カード端子語 (MB8AC031 系の検出と third の導出で使う) */
+#define PIN_WORD_POLARITY 0xf00220u	/* 下位バイトが極性 */
+#define PIN_WORD_INSERT 0xf00224u	/* 上位バイトが挿入 */
+#define PIN_WORD_OTHER 0xf0022cu	/* bit15-8 が第 3 の端子 */
+
 struct card_step {
 	u32 address;
 	u32 value;
@@ -54,9 +59,41 @@ int mb86_card_detect(struct mb86_bridge *b, const struct mb86_target *target, bo
 	case MB86_CARD_PRESENT_IRQ_BIT10:
 		*present = ((irq >> CARD_PRESENT_BIT) & 1u) != 0;
 		break;
+	case MB86_CARD_PRESENT_IRQ_XOR_INSERT: {
+		u32 insert = 0;
+
+		ret = mb86_read32(b, PIN_WORD_INSERT, &insert);
+		if (ret)
+			return ret;
+		*present = (((irq >> CARD_PRESENT_BIT) ^ (insert >> 24)) & 1u) != 0;
+		break;
+	}
 	default:
 		return -EINVAL;
 	}
+	return 0;
+}
+
+/* 端子語から third を導出する (MB8AC031 系。px4_drv の dt295_card_reset の前段と同じ検査)。 */
+static int card_third_pin_words(struct mb86_bridge *b, u32 *third)
+{
+	u32 polarity_word = 0, insert_word = 0, other_word = 0, polarity, insert, other;
+	int ret = mb86_read32(b, PIN_WORD_POLARITY, &polarity_word);
+
+	if (!ret)
+		ret = mb86_read32(b, PIN_WORD_INSERT, &insert_word);
+	if (!ret)
+		ret = mb86_read32(b, PIN_WORD_OTHER, &other_word);
+	if (ret)
+		return ret;
+	polarity = polarity_word & 0xffu;
+	insert = insert_word >> 24;
+	other = (other_word >> 8) & 0xffu;
+	if (polarity > 1 || insert > 1 || other > 1)
+		return -EIO;
+	if (polarity == 1 && insert == 1 && other == 0)
+		return -EIO;
+	*third = polarity == 0 ? 8u : 0u;
 	return 0;
 }
 
@@ -68,7 +105,13 @@ int mb86_card_reset(struct mb86_bridge *b, const struct mb86_target *target)
 
 	if (!target)
 		return -EINVAL;
-	third = target->card_third;
+	if (target->card_third_mode == MB86_CARD_THIRD_PIN_WORDS) {
+		ret = card_third_pin_words(b, &third);
+		if (ret)
+			return ret;
+	} else {
+		third = target->card_third;
+	}
 	ret = mb86_read32(b, CARD_LINES, &lines);
 	if (ret)
 		return ret;

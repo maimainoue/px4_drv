@@ -10,8 +10,8 @@
 #include <linux/spinlock.h>
 #include <linux/usb.h>
 
-#include "dt295_core.h"
 #include "itedtv_bus.h"
+#include "mb86_core.h"
 #include "px4_card.h"
 #include "ptx_chrdev.h"
 #include "torne_card.h"
@@ -37,7 +37,9 @@ struct dt295_device {
 	/* 制御転送の順番待ちの数。ポンプのスレッドは、待ちがいるとき次の周期を遅らせて譲る。 */
 	atomic_t control_waiters;
 	struct itedtv_bus stream_bus;
-	struct dt295_bridge bridge;
+	struct mb86_bridge bridge;
+	/* パケット交換の組の間、control_lock を持っているスレッド (mb86 ops の lock 用) */
+	struct task_struct *control_owner;
 	struct torne_card_port card_port;
 	struct px4_card *card;
 	struct torne_framer *framer;

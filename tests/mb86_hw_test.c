@@ -67,7 +67,7 @@ static void hw_log(void *priv, int level, const char *fmt, ...)
 	va_end(ap);
 }
 
-static const struct mb86_ops ops = { hw_control, hw_msleep, hw_now_ms, hw_log };
+static const struct mb86_ops ops = { hw_control, hw_msleep, hw_now_ms, hw_log, NULL, NULL };
 
 int main(int argc, char **argv)
 {

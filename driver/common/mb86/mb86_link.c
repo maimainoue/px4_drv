@@ -68,6 +68,17 @@ int mb86_write(struct mb86_bridge *b, u32 address, const void *buf, unsigned int
 	return 0;
 }
 
+int mb86_write_once(struct mb86_bridge *b, u32 address, const void *buf, unsigned int len)
+{
+	u8 tmp[LINK_READ_CHUNK];
+
+	if (!b || !buf || !len || len > sizeof(tmp) || address >= LINK_ADDRESS_LIMIT || len > LINK_ADDRESS_LIMIT - address)
+		return -EINVAL;
+	/* 書き込み可能な一時の領域から送る (mb86_write と同じ理由) */
+	memcpy(tmp, buf, len);
+	return link_transfer(b, 0x40, address, tmp, len, 0);
+}
+
 int mb86_read32(struct mb86_bridge *b, u32 address, u32 *value)
 {
 	u8 data[4];
