@@ -20,6 +20,12 @@ extern "C" {
 int mb86_fz_fe_init(struct mb86_bridge *b, u8 *reg03);
 /* 物理チャンネル (UHF 13..52) へ選局し、ロックを最大 2 秒待つ。*raw には信号強度の生値 (レジスタ 0x8B-0x8D) を返す。 */
 int mb86_fz_fe_tune(struct mb86_bridge *b, unsigned int channel, bool *locked, u32 *raw);
+/* 中心周波数 (kHz) で選局する版。周波数から物理チャンネルへ換算し、チャンネルの中心と 3 MHz 以上ずれる周波数は -EINVAL。 */
+int mb86_fz_fe_tune_freq(struct mb86_bridge *b, u32 freq_khz, bool *locked, u32 *raw);
+/* ロック状態を 1 回だけ判定する (判定中は未ロックとして返す)。 */
+int mb86_fz_fe_locked(struct mb86_bridge *b, bool *locked);
+/* 信号強度の生値 (レジスタ 0x8B-0x8D を 1 つの値に並べたもの)。 */
+int mb86_fz_fe_signal_raw(struct mb86_bridge *b, u32 *raw);
 /* 物理チャンネルから中心周波数 (kHz) と PLL 分周値を返す。 */
 void mb86_fz_pll_divider(unsigned int channel, u32 *freq_khz, u32 *divider);
 

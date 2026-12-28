@@ -142,6 +142,36 @@ static int signal_raw(struct mb86_bridge *b, u32 *raw)
 	return 0;
 }
 
+int mb86_fz_fe_locked(struct mb86_bridge *b, bool *locked)
+{
+	int lock = 2, ret = check_lock(b, &lock);
+
+	if (ret)
+		return ret;
+	*locked = lock == 0;
+	return 0;
+}
+
+int mb86_fz_fe_signal_raw(struct mb86_bridge *b, u32 *raw)
+{
+	return signal_raw(b, raw);
+}
+
+int mb86_fz_fe_tune_freq(struct mb86_bridge *b, u32 freq_khz, bool *locked, u32 *raw)
+{
+	u32 center, divider, channel;
+
+	if (freq_khz < 395143u + 13u * 6000u - 3000u)
+		return -EINVAL;
+	channel = (freq_khz - 395143u + 3000u) / 6000u;
+	if (channel < 13 || channel > 52)
+		return -EINVAL;
+	mb86_fz_pll_divider((unsigned int)channel, &center, &divider);
+	if (freq_khz > center + 3000u || center > freq_khz + 3000u)
+		return -EINVAL;
+	return mb86_fz_fe_tune(b, (unsigned int)channel, locked, raw);
+}
+
 int mb86_fz_fe_tune(struct mb86_bridge *b, unsigned int channel, bool *locked, u32 *raw)
 {
 	u32 freq, divider;

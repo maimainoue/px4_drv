@@ -654,6 +654,27 @@ static void test_frontend(void)
 	fresh();
 	M.demod[0x80] = 0x08;	/* 0x28 のビットが立ち、0x80 が立たない = 未ロック */
 	CHECK(mb86_fz_fe_tune(&bridge, 27, &locked, &raw) == 0 && !locked);
+	/* 周波数での選局は ch27 の中心 (557143 kHz) と同じ列になり、中心から外れた周波数は断る */
+	fresh();
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 557143, &locked, &raw) == 0 && locked);
+	CHECK(M.xfers[7].w[3] == (35657 & 0xff));
+	fresh();
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 100000, &locked, &raw) == -EINVAL && M.nxfers == 0);
+	CHECK(mb86_fz_fe_tune_freq(&bridge, 557143 + 6000, &locked, &raw) != -EINVAL || M.nxfers == 0);	/* 隣のチャンネルの中心は ch28 として通る */
+	/* ロックの単発判定と信号の生値 */
+	fresh();
+	M.demod[0xb0] = 0xa9;
+	M.demod[0x96] = 0xe0;
+	M.demod[0x8b] = 0x02;
+	M.demod[0x8c] = 0x03;
+	M.demod[0x8d] = 0x04;
+	CHECK(mb86_fz_fe_locked(&bridge, &locked) == 0 && locked);
+	CHECK(mb86_fz_fe_signal_raw(&bridge, &raw) == 0 && raw == 0x020304);
+	fresh();
+	M.demod[0x80] = 0x08;
+	CHECK(mb86_fz_fe_locked(&bridge, &locked) == 0 && !locked);
 }
 
 static void test_pump(void)
