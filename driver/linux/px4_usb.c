@@ -461,7 +461,8 @@ static int px4_usb_probe(struct usb_interface *intf,
 		if (id->idProduct == USB_PID_IODATA_GV_MVP_FZ ||
 		    id->idProduct == USB_PID_IODATA_GV_MVP_FZ_WH ||
 		    id->idProduct == USB_PID_IODATA_GV_MVP_FZ_LO ||
-		    id->idProduct == USB_PID_IODATA_GV_DTX051) {
+		    id->idProduct == USB_PID_IODATA_GV_DTX051 ||
+		    id->idProduct == USB_PID_IODATA_GV_M2TV) {
 			ctx->type = FZ_USB_DEVICE;
 			ret = fz_device_init(&ctx->ctx.fz, dev, intf,
 					     px4_usb_chrdev_ctx[FZ_USB_DEVICE],
@@ -669,6 +670,7 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_FZ_WH) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_FZ_LO) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_DTX051) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_M2TV) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_HZ2W) },
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
 	/* 複合デバイスのうち、映像の MI_00 だけを受け持つ (MI_01 はリモコン) */
