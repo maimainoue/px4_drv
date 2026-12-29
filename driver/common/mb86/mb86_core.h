@@ -13,8 +13,9 @@
  *    機材内プログラムへ渡すアドレスは、窓ではなく変換後の CPU アドレスで渡す。
  *  - マスク付き書き込み (wValue の最下位ビット 1) は、値 4 バイト + マスク 4 バイトの 8 バイトを 1 回で送る。
  *  - 機種差 (チップ窓、STATE、hook、署名、body、staging、magic、交換の起動方法、カードの判定) は
- *    struct mb86_target に閉じ込める。使うのは FZ (fz_target.c) と DT295 系 (dt295_target.c)。
- *    xz / torne はまだこの層へ移していない。
+ *    struct mb86_target に閉じ込める。使うのは FZ (fz_target.c)、DT295 系 (dt295_target.c)、
+ *    XZ 系 (xz_target.c。交換はパケット型ではなく郵便受け方式で、操作は xz_mailbox.c)。
+ *    torne はまだこの層へ移していない。
  */
 #ifndef MB86_CORE_H
 #define MB86_CORE_H
@@ -60,6 +61,16 @@ enum mb86_card_present_mode {
 	MB86_CARD_PRESENT_IRQ_XOR_INSERT = 1,
 };
 
+/* hook の書き方。復元は、導入と逆の順序で書く。 */
+enum mb86_hook_write {
+	/* 末尾側から 4 バイト単位 (FZ。設置途中の IN 転送が半端な hook に当たらない順序) */
+	MB86_HOOK_TAIL_FIRST = 0,
+	/* 1 回の転送で全体を書く (DT295 系) */
+	MB86_HOOK_SINGLE = 1,
+	/* 先頭側から 4 バイト単位 (XZ 系。hook が次の書き込み要求自身の経路にあるための順序) */
+	MB86_HOOK_FRONT_FIRST = 2,
+};
+
 /* カードのリセット列で使う third の決め方。 */
 enum mb86_card_third_mode {
 	/* 記述子の card_third をそのまま使う (MB8AC018 系は 0) */
@@ -93,7 +104,14 @@ struct mb86_target {
 	 * 非 0 なら、その値を wValue にした OUT で 64 バイトを 1 回で書き、IN 読みで応答を取る (DT295 系。値はアドレス上位とマーカの下位バイト)。
 	 */
 	u16 exchange_marker;
-	bool hook_single_write;		/* hook を 1 回の転送で書く (DT295 系。FZ は末尾側から 4 バイト単位) */
+	enum mb86_hook_write hook_write;
+	/*
+	 * 郵便受け方式 (XZ 系) の置き場。0 以外なら、導入のとき body の書き込みの後・hook の前に、
+	 * mailbox + 0 へ 0、+ 0x10 へリング先頭 (CPU アドレス)、+ 0x14 へその終わりを書く。
+	 */
+	u32 mailbox_address;
+	u32 mailbox_ring_base;
+	u32 mailbox_ring_size;
 	u32 card_third;			/* カードのリセット列の途中で LINES へ書く値 (third_mode が FIXED のとき) */
 	enum mb86_card_present_mode card_present_mode;
 	enum mb86_card_third_mode card_third_mode;
