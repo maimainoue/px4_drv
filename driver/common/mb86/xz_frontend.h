@@ -20,6 +20,8 @@ extern "C" {
 int mb86_xz_fe_init(struct mb86_bridge *b);
 /* 選局の列 (18 件)。ch は UHF 物理チャンネル (13〜62)、中心 = 473143+(ch-13)*6000 kHz */
 int mb86_xz_fe_tune(struct mb86_bridge *b, unsigned int ch);
+/* 周波数 (kHz) で選局する。確認済みの範囲 (UHF 470000〜770000 kHz) の外は -EINVAL */
+int mb86_xz_fe_tune_freq(struct mb86_bridge *b, u32 freq_khz);
 /* ロック判定: (0x80 & 0x28) == 0 かつ (0xB0 & 0x0F) >= 8 */
 int mb86_xz_fe_locked(struct mb86_bridge *b, bool *locked);
 /* C/N の生の値 (復調器 0x8B から 3 バイト。小さいほど良い) */

@@ -10,7 +10,7 @@
 #include <linux/spinlock.h>
 #include <linux/usb.h>
 
-#include "xz_core.h"
+#include "mb86_core.h"
 #include "itedtv_bus.h"
 #include "px4_card.h"
 #include "ptx_chrdev.h"
@@ -38,7 +38,7 @@ struct xz_device {
 	struct mutex control_lock;
 	struct mutex card_uart_lock;
 	struct itedtv_bus stream_bus;
-	struct xz_bridge bridge;
+	struct mb86_bridge bridge;
 	struct torne_card_port card_port;
 	struct px4_card *card;
 	struct torne_framer *framer;

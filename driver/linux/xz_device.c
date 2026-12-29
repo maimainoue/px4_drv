@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * GV-MVP/XZ2 (04bb:0530) の Linux バックエンド (地上波)。mAgicVISION ファームウェアを使わない。
+ * GV-MVP/XZ 系 (04bb:0530、XZ / XZ2 / XZ3) の Linux バックエンド (地上波)。mAgicVISION ファームウェアを使わない。
  *
- * 機材の仕組みと検証の範囲は docs/devices/xz.md。USB の制御転送は共通層 (driver/common/xz/) へ ops で渡す。
+ * 機材の仕組みと検証の範囲は docs/devices/xz.md。内部は MB86 共通層 (driver/common/mb86) を使う
+ * (2026-12-29 に driver/common/xz から差し替えた。従来方式はユーザーランド用に残る)。
+ * probe では起動直後の照合 (mb86_check_fresh) に通った機材だけを受け付ける。
+ * USB の制御転送は共通層へ ops で渡す。
  * TS は、機材内の自作プログラムが SDRAM のリングから bulk IN (0x81) へ送り、ホスト側のスレッドが
- * 書き込み位置と読み出し位置を直接のレジスタ読み書きで扱う。ストリームの整形は torne と同じ形式 (192 バイトのユニット)。
- * DT295 (dt295_device.c) との違いは、ポンプの要求が組の間のロックを要さないこと、取り込みブロックへ窓なしで届くこと、
- * カードの電源投入の列と検出が違うこと。
+ * 書き込み位置と読み出し位置を直接のレジスタ読み書きで扱う。取り込みブロックは FZ と共通。
+ * ストリームの整形は torne と同じ形式 (192 バイトのユニット)。
+ * ポンプの要求 (郵便受け) は組の間のロックを要さない (郵便受けは別々の場所を通る 1 転送ずつの組のため)。
  */
 
 #include "print_format.h"
@@ -25,7 +28,13 @@
 #include <linux/usb.h>
 #include <linux/vmalloc.h>
 
-#include "xz_card.h"
+#include "mb86_card.h"
+#include "mb86_core.h"
+#include "xz_target.h"
+#include "xz_mailbox.h"
+#include "xz_board.h"
+#include "xz_frontend.h"
+#include "fz_board.h"
 #include "px4_device_params.h"
 #include "px4_usb_params.h"
 
@@ -39,6 +48,16 @@
 #define XZ_DRAIN_TIMEOUT_MS 20U
 #define XZ_OUTPUT_SIZE (XZ_STREAM_URB_SIZE + XZ_TS_PACKET_SIZE)
 #define XZ_PUMP_ERROR_LIMIT 3
+/* ポンプの待ちの上限 (回)。旧 xz 層の PUMP_WAIT_LIMIT と同じ値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
+#define XZ_PUMP_WAIT_LIMIT 5000000u
+/* リングと単位 (mb86 側の値と同じ。取り込みブロックは FZ と共通) */
+#define XZ_RING_BASE MB86_XZ_RING_CPU
+#define XZ_RING_SIZE MB86_XZ_RING_SIZE
+#define XZ_PACKET_BYTES 512u
+#define XZ_PUMP_MAX_PACKETS 128u
+#define XZ_PUMP_UNIT_PACKETS 16u
+#define XZ_UNIT_SIZE MB86_FZ_UNIT_SIZE
+#define XZ_TS_PACKET_SIZE 188u
 /* ロックしてから復調が安定するまでの待ち (XZ2 の実機の試験: 抜き差し直後の 10 秒で、TEI は開始直後の 1 秒目に 3 個だけ出た。DT295 と同じ値を使う) */
 #define XZ_LOCK_SETTLE_MS 500U
 
@@ -124,23 +143,23 @@ static void xz_ops_log(void *priv, int level, const char *format, ...)
 	va_start(args, format);
 	vaf.fmt = format;
 	vaf.va = &args;
-	if (level <= XZ_LOG_ERR && READ_ONCE(device->stopping))
+	if (level <= MB86_LOG_ERR && READ_ONCE(device->stopping))
 		dev_dbg(device->dev, "%pV\n", &vaf);
-	else if (level <= XZ_LOG_ERR)
+	else if (level <= MB86_LOG_ERR)
 		dev_err(device->dev, "%pV\n", &vaf);
 	else
 		dev_info(device->dev, "%pV\n", &vaf);
 	va_end(args);
 }
 
-static const struct xz_ops xz_operations = {
+static const struct mb86_ops xz_operations = {
 	.control = xz_ops_control,
 	.msleep = xz_ops_msleep,
 	.now_ms = xz_ops_now_ms,
 	.log = xz_ops_log,
 };
 
-/* ---- カード (UART は torne と同じ配置。電源投入と検出は xz_card.c) ---- */
+/* ---- カード (UART は torne と同じ配置。電源投入と検出は mb86_card) ---- */
 
 static int xz_card_read32(void *context, u32 address, u32 *value, unsigned int timeout_ms)
 {
@@ -226,7 +245,7 @@ static int xz_card_power_off(void *context)
 	struct xz_device *device = context;
 
 	/* USB 切断後は、解放済みの機材へ転送しない。 */
-	return !atomic_read(&device->available) ? 0 : xz_card_power_down(&device->card_port);
+	return !atomic_read(&device->available) ? 0 : mb86_card_power_down(&device->bridge);
 }
 
 static int xz_backend_card_set_timeout(void *context, u32 timeout_ms)
@@ -240,14 +259,14 @@ static int xz_backend_card_detect(void *context, bool *present)
 {
 	struct xz_device *device = context;
 
-	return xz_card_detect(&device->card_port, present);
+	return mb86_card_detect(&device->bridge, &mb86_xz_target, present);
 }
 
 static int xz_backend_card_reset(void *context)
 {
 	struct xz_device *device = context;
 
-	return xz_card_reset(&device->card_port);
+	return mb86_card_reset(&device->bridge, &mb86_xz_target);
 }
 
 static int xz_backend_card_set_baudrate(void *context, u32 baudrate)
@@ -338,7 +357,7 @@ static int xz_pump_thread(void *data)
 		u32 wptr, avail, packets, floor_pos;
 		int ret;
 
-		ret = xz_cap_wptr(&device->bridge, &wptr);
+		ret = mb86_fz_cap_wptr(&device->bridge, &wptr);
 		if (ret) {
 			if (!atomic_read(&device->available) || ++errors >= XZ_PUMP_ERROR_LIMIT)
 				break;
@@ -353,7 +372,11 @@ static int xz_pump_thread(void *data)
 		}
 		if (packets > XZ_PUMP_MAX_PACKETS)
 			packets = XZ_PUMP_MAX_PACKETS;
-		ret = xz_prog_pump(&device->bridge, ring_pos, packets);
+		{
+			u32 sent = 0, next = 0;
+
+			ret = mb86_xz_pump(&device->bridge, packets, XZ_PUMP_WAIT_LIMIT, XZ_RING_BASE + ring_pos, &sent, &next);
+		}
 		if (ret) {
 			if (!atomic_read(&device->available) || ++errors >= XZ_PUMP_ERROR_LIMIT)
 				break;
@@ -363,7 +386,7 @@ static int xz_pump_thread(void *data)
 		ring_pos = (ring_pos + packets * XZ_PACKET_BYTES) % XZ_RING_SIZE;
 		floor_pos = ring_pos / XZ_UNIT_SIZE * XZ_UNIT_SIZE;
 		if (floor_pos != rptr) {
-			ret = xz_cap_set_rptr(&device->bridge, floor_pos);
+			ret = mb86_fz_cap_set_rptr(&device->bridge, floor_pos);
 			if (ret) {
 				if (!atomic_read(&device->available) || ++errors >= XZ_PUMP_ERROR_LIMIT)
 					break;
@@ -439,10 +462,10 @@ static int xz_start_stream(struct xz_device *device)
 	}
 	xz_stream_reset(device);
 	xz_drain_stream(device);
-	ret = xz_cap_start(&device->bridge);
+	ret = mb86_fz_cap_start(&device->bridge);
 	if (ret)
 		return ret;
-	ret = xz_prog_install(&device->bridge);
+	ret = mb86_prog_install(&device->bridge, &mb86_xz_target);
 	if (ret)
 		goto fail_capture;
 	ret = itedtv_bus_start_streaming(&device->stream_bus, xz_stream_handler, device);
@@ -455,7 +478,7 @@ static int xz_start_stream(struct xz_device *device)
 		goto fail_urb;
 	}
 	/* ライタは、読み出し側が動いてから開始する (先に開始すると、約 50 ms でリングが 1 周して、未読のデータを上書きする) */
-	ret = xz_cap_run(&device->bridge);
+	ret = mb86_fz_cap_run(&device->bridge);
 	if (ret)
 		goto fail_pump;
 	device->streaming = true;
@@ -467,10 +490,10 @@ fail_pump:
 fail_urb:
 	itedtv_bus_stop_streaming(&device->stream_bus);
 fail_program:
-	if (xz_prog_remove(&device->bridge))
+	if (mb86_prog_remove(&device->bridge))
 		device->needs_replug = true;
 fail_capture:
-	xz_cap_stop(&device->bridge);
+	mb86_fz_cap_stop(&device->bridge);
 	return ret;
 }
 
@@ -487,10 +510,10 @@ static int xz_stop_stream(struct xz_device *device)
 		ret = itedtv_bus_stop_streaming(&device->stream_bus);
 	if (device->streaming && atomic_read(&device->available)) {
 		/* ライタを止めて、hook を先に元へ戻し、本体の領域を戻す */
-		step = xz_cap_stop(&device->bridge);
+		step = mb86_fz_cap_stop(&device->bridge);
 		if (!ret)
 			ret = step;
-		step = xz_prog_remove(&device->bridge);
+		step = mb86_prog_remove(&device->bridge);
 		if (step) {
 			device->needs_replug = true;
 			if (!ret)
@@ -559,7 +582,7 @@ static int xz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 	if (resume)
 		xz_stop_stream(device);
 	device->lock_seen = false;
-	ret = xz_fe_tune(&device->bridge, params->freq);
+	ret = mb86_xz_fe_tune_freq(&device->bridge, params->freq);
 	if (resume) {
 		const int restart_ret = xz_start_stream(device);
 
@@ -580,7 +603,7 @@ static int xz_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 		return -EINVAL;
 	*locked = false;
 	mutex_lock(&device->operation_lock);
-	ret = atomic_read(&device->available) && device->ready ? xz_fe_locked(&device->bridge, locked) : -ENODEV;
+	ret = atomic_read(&device->available) && device->ready ? mb86_xz_fe_locked(&device->bridge, locked) : -ENODEV;
 	if (!ret && *locked && !device->lock_seen) {
 		device->lock_seen = true;
 		device->lock_time = jiffies;
@@ -632,11 +655,11 @@ static int xz_chrdev_read_cnr_raw(struct ptx_chrdev *chrdev, u32 *value)
 	if (!atomic_read(&device->available) || !device->ready) {
 		ret = -ENODEV;
 	} else {
-		ret = xz_fe_locked(&device->bridge, &locked);
+		ret = mb86_xz_fe_locked(&device->bridge, &locked);
 		if (!ret && !locked)
 			ret = -EAGAIN;
 		if (!ret)
-			ret = xz_fe_cnr_raw(&device->bridge, value);
+			ret = mb86_xz_fe_signal_raw(&device->bridge, value);
 	}
 	mutex_unlock(&device->operation_lock);
 	return ret;
@@ -730,16 +753,21 @@ int xz_device_init(struct xz_device *device, struct device *dev, struct usb_inte
 	device->bus_initialized = true;
 	/* 起動中も制御転送を受け付ける。probe 失敗時は fail_bus で戻す。 */
 	atomic_set(&device->available, 1);
-	xz_bridge_init(&device->bridge, &xz_operations, device);
+	mb86_bridge_init(&device->bridge, &xz_operations, device);
 	torne_card_port_init(&device->card_port, &xz_card_io_operations, device);
 	/* 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化。失敗したら、機材を挿し直すまで受け付けない。 */
-	ret = xz_board_open(&device->bridge);
+	ret = mb86_check_fresh(&device->bridge, &mb86_xz_target);
+	if (ret) {
+		dev_err(dev, "XZ is not in the fresh boot0 state: %d\n", ret);
+		goto fail_bus;
+	}
+	ret = mb86_xz_board_open(&device->bridge);
 	if (ret) {
 		dev_err(dev, "XZ board setup failed: %d\n", ret);
 		goto fail_bus;
 	}
 	device->board_up = true;
-	ret = xz_fe_init(&device->bridge);
+	ret = mb86_xz_fe_init(&device->bridge);
 	if (ret) {
 		dev_err(dev, "XZ frontend initialization failed: %d\n", ret);
 		goto fail_bus;
@@ -810,7 +838,7 @@ void xz_device_term(struct xz_device *device)
 	xz_stop_stream(device);
 	/* 復調器を休止させる (機材がある場合のみ)。クロックの復元はしない (前面が動作中の復元が、周辺のレジスタブロックを止めた事故があった)。 */
 	if (device->ready && atomic_read(&device->available))
-		xz_fe_sleep(&device->bridge);
+		mb86_xz_fe_sleep(&device->bridge);
 	atomic_xchg(&device->available, 0);
 	mutex_unlock(&device->operation_lock);
 	ptx_chrdev_group_destroy(device->chrdev_group);

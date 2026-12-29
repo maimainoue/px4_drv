@@ -30,10 +30,17 @@ int mb86_xz_fe_init(struct mb86_bridge *b)
 
 int mb86_xz_fe_tune(struct mb86_bridge *b, unsigned int ch)
 {
-	u32 freq_khz = 473143u + (ch - 13) * 6000u, value;
+	if (ch < 13 || ch > 62)
+		return -EINVAL;
+	return mb86_xz_fe_tune_freq(b, 473143u + (ch - 13) * 6000u);
+}
+
+int mb86_xz_fe_tune_freq(struct mb86_bridge *b, u32 freq_khz)
+{
+	u32 value;
 	unsigned int i;
 
-	if (ch < 13 || ch > 62)
+	if (freq_khz < 470000u || freq_khz > 770000u)
 		return -EINVAL;
 	value = freq_khz * 64 / 1000;
 	for (i = 0; i < MB86_XZ_FE_TUNE_COUNT; ++i) {
