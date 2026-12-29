@@ -14,8 +14,8 @@
  *  - マスク付き書き込み (wValue の最下位ビット 1) は、値 4 バイト + マスク 4 バイトの 8 バイトを 1 回で送る。
  *  - 機種差 (チップ窓、STATE、hook、署名、body、staging、magic、交換の起動方法、カードの判定) は
  *    struct mb86_target に閉じ込める。使うのは FZ (fz_target.c)、DT295 系 (dt295_target.c)、
- *    XZ 系 (xz_target.c。交換はパケット型ではなく郵便受け方式で、操作は xz_mailbox.c)。
- *    torne はまだこの層へ移していない。
+ *    XZ 系 (xz_target.c。交換はパケット型ではなく郵便受け方式で、操作は xz_mailbox.c)、
+ *    torne (torne_target.c。郵便受け方式で、操作は torne_mailbox.c、カードのリセット列は専用)。
  */
 #ifndef MB86_CORE_H
 #define MB86_CORE_H
@@ -59,6 +59,8 @@ enum mb86_card_present_mode {
 	MB86_CARD_PRESENT_IRQ_BIT10 = 0,
 	/* IRQ bit10 と挿入端子語 (0xF00224 の上位バイト) の XOR (MB8AC031 系: DT295 で実証) */
 	MB86_CARD_PRESENT_IRQ_XOR_INSERT = 1,
+	/* IRQ bit10 が立っていないときに挿入 (torne。FZ / XZ と極性が逆) */
+	MB86_CARD_PRESENT_IRQ_BIT10_INVERTED = 2,
 };
 
 /* hook の書き方。復元は、導入と逆の順序で書く。 */

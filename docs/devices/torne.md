@@ -12,7 +12,7 @@ CECH-ZD1 J は地上デジタル専用です。BS / CS の受信とカード利�
 
 ## 制御、カード UART、ストリーム
 
-MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化はブリッジ起動、復調器 reset、DiB8096 初期化の順です。選局時は TS bridge を停止して設定し直し、受信中なら選局後にストリームを再開します。
+MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化はブリッジ起動、復調器 reset、DiB8096 初期化の順です。選局時は TS bridge を停止して設定し直し、受信中なら選局後にストリームを再開します。Linux の kernel module は、2026-12-29 の差し替え以降、この経路ではなく MB86 共通層の経路を使います (「Linux の実装を MB86 共通層へ差し替えた (2026-12-29)」の節を参照)。
 
 受信 TS は bulk IN endpoint `0x81` の192-byte単位で届きます。各単位の先頭4-byte timestampを除き、188-byte MPEG-TS packetを共通ストリームバッファーへ渡します。endpoint 値は `torne_drv` のコードと `coax` の公開資料を参照しており、実機の endpoint descriptor の直接取得は未完了です。
 
@@ -30,7 +30,7 @@ MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行
 
 ## 実装元と検証
 
-Linux 用 C 制御コアは [mihalinn/torne_drv](https://github.com/mihalinn/torne_drv) (`fc662902a3e4ad56566b00cae4a0ead922e3dd02`) から移植しました。ブリッジと DiB8096 のプロトコル資料は [Till0196/coax](https://github.com/Till0196/coax) (`6aaa1899991c875ba0482fa9098adc6c83b01fd8`) を参照しています。
+Linux 用 C 制御コアは [mihalinn/torne_drv](https://github.com/mihalinn/torne_drv) (`fc662902a3e4ad56566b00cae4a0ead922e3dd02`) から移植しました。ブリッジと DiB8096 のプロトコル資料は [Till0196/coax](https://github.com/Till0196/coax) (`6aaa1899991c875ba0482fa9098adc6c83b01fd8`) を参照しています。2026-12-29 の差し替え以降の Linux 実装は、recmb86 で実証した boot0 直接方式が元です。
 
 自動試験は vendor control の値・index・big-endian データ、分割 USB input の TS framing、模擬ブリッジ起動、TS start/stop、カード UART の reset / baud rate / FIFO と lock-release を確認します。共通 SmartCard の模擬試験では ATR 完了待ち、T=1 I/R/S ブロック、NAD、再送、絶対期限、抜去後の再初期化を確認します。自動試験は実機の RF lock、カード応答、TS との同時負荷を証明しません。
 
@@ -49,6 +49,26 @@ Apple Silicon Mac に CECH-ZD1 J を1台接続し、地上波 T21 のアンテ�
 | リアルタイム復号 | T21 を120秒受信し、libaribb25 が torne のカードを使って復号 | 1,377,578 パケットでスクランブル残り・同期エラー・TEI・CC 欠落はすべて0。ECM の APDU 61回で失敗0 |
 
 DriverHost_PX4 は各試験の後に SIGINT で正常終了しました。T28 の TS 品質の個別計測、カードを使いながらの長時間受信、抜き差し後の再利用、Windows の実機受信、Windows の TVTest での復号、Linux の PC/SC 経路は未確認です。Linux の実機受信は次の節に記録しています。
+
+### Linux の実装を MB86 共通層へ差し替えた (2026-12-29)
+
+Linux の `torne_device` は、内部を MB86 共通層 (`driver/common/mb86`) へ差し替えました。純正ファームウェアは使わず、起動直後の boot0 を直接操作する方式 (recmb86 で実証) です。`probe` は起動直後の照合を通った機材だけを受け付け、別の版の boot0 や使用済みの機材には何も書かずに辞退します。
+
+機材内の自作プログラムは torne 専用の 316 バイトで、SDRAM のリング (CPU `0x80AE4000`、6 MiB、192 バイト単位) から bulk IN `0x81` へ TS を送ります。ホストとのやり取りは郵便受け (本体領域内の固定アドレス) で、書き込み位置は `0xD02038`、読み出し位置は `0xD0202C` です。フロントエンドは DiB8096 (復調器 DiB8000、チューナー DiB0090) で、recmb86 の実装を C へ移植したものを使います。カードの検出は IRQ bit10 の極性が逆 (立っていないとき挿入) で、リセットと電源切断は torne 専用のレジスタ列です。C/N は従来の torne 実装に合わせて 0.01 dB 単位で返します。
+
+差し替え前の `driver/common/torne` のファイルは、Windows / macOS のユーザーランド用に残してあります。Linux のビルドからは DiB の制御 (`torne_dib`) を外しました。ブリッジ側 (`torne_bridge`) は TS の framer が GV-MVP/XZ と共通で同じファイルにあるため、Linux でも引き続きビルド対象です。
+
+確認は、Debian 12 (カーネル 6.1.0-59) の仮想マシンへ USB パススルーした CECH-ZD1 J 1 台と、UHF 27ch のアンテナ入力、B-CAS カードを挿した状態で行いました。
+
+| 試験 | 条件 | 結果 |
+|---|---|---|
+| ユーザーランド record (カーネル経由なし) | 選局後に取り込みとポンプを回して 5 秒 | ロックし、C/N 25.25 dB。57,385 パケットで TEI・連続性の飛び・重複はすべて 0。終了後の復元も照合を通った |
+| カーネル経由の受信 10 秒 | `ptx_chrdev_test -c 27 /dev/tornevideo0 10` | 114,688 パケットで TEI・連続性の飛び・重複はすべて 0、17.23 Mbps |
+| カーネル経由の受信 30 秒 | 同じ条件で 30 秒 | 344,412 パケットで TEI・連続性の飛び・重複はすべて 0、17.26 Mbps。`GET_CNR` は 2580 (25.80 dB) |
+| カーネル経由のカード | `px4card_test` で ATR と IFS の往復 25 回 | ATR 13 バイトが一致し、往復は失敗 0 |
+| 復元 | `rmmod` の後にユーザーランドの照合試験 | 全項目を通った (hook と本体が元の状態に戻っている) |
+
+これより後の Linux の実機記録は、差し替え前の実装 (純正ファーム経路) での結果です。
 
 ### Linux の実機試験 (2026-11)
 

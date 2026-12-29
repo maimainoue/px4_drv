@@ -59,6 +59,9 @@ int mb86_card_detect(struct mb86_bridge *b, const struct mb86_target *target, bo
 	case MB86_CARD_PRESENT_IRQ_BIT10:
 		*present = ((irq >> CARD_PRESENT_BIT) & 1u) != 0;
 		break;
+	case MB86_CARD_PRESENT_IRQ_BIT10_INVERTED:
+		*present = ((irq >> CARD_PRESENT_BIT) & 1u) == 0;
+		break;
 	case MB86_CARD_PRESENT_IRQ_XOR_INSERT: {
 		u32 insert = 0;
 
