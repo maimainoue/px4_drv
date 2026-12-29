@@ -23,6 +23,9 @@
 #include "xz_mailbox.h"
 #include "xz_board.h"
 #include "xz_frontend.h"
+#include "torne_target.h"
+#include "torne_program_gen.h"
+#include "torne_mailbox.h"
 #include "fz_board.h"
 #include "fz_target.h"
 #include "fz_board.h"
@@ -1312,6 +1315,203 @@ static void test_xz_program(void)
 	CHECK(mb86_check_fresh(&bridge_x, &mb86_xz_target) == 0);
 }
 
+
+/* ---- torne の模擬機材 (XZ と同じ郵便受け方式。I2C は段階2で足す) ---- */
+
+static struct mock_t {
+	u8 mem[16 * 1024 * 1024];
+	struct {
+		u32 address;
+		unsigned int len;
+	} outs[1024];
+	unsigned int nouts;
+} T;
+
+static u32 trd32(u32 address)
+{
+	return (u32)T.mem[address] << 24 | (u32)T.mem[address + 1] << 16 | (u32)T.mem[address + 2] << 8 | T.mem[address + 3];
+}
+
+static void twr32(u32 address, u32 value)
+{
+	T.mem[address] = (u8)(value >> 24);
+	T.mem[address + 1] = (u8)(value >> 16);
+	T.mem[address + 2] = (u8)(value >> 8);
+	T.mem[address + 3] = (u8)value;
+}
+
+static void dispatch_t(void)
+{
+	const u32 mb = MB86_TORNE_MAILBOX_ADDRESS;
+	u32 op = trd32(mb), arg0 = trd32(mb + 4), arg1 = trd32(mb + 8), arg2 = trd32(mb + 0xc);
+
+	if (memcmp(T.mem + mb86_torne_target.hook_address, mb86_torne_target.hook_patch, mb86_torne_target.hook_len))
+		return;	/* 結果は初期値 (0xFFFFFFFF) のまま */
+	switch (op) {
+	case MB86_TORNE_OP_READ: {
+		unsigned int i;
+
+		for (i = 0; i < arg1 && i < MB86_TORNE_READ_MAX_WORDS; i++)
+			twr32(mb + 0x40 + i * 4, trd32(arg0 + i * 4));
+		twr32(mb + 0x20, 0);
+		break;
+	}
+	case MB86_TORNE_OP_WRITE:
+		twr32(arg0, arg1);
+		twr32(mb + 0x24, arg1);
+		twr32(mb + 0x20, 0);
+		break;
+	case MB86_TORNE_OP_PUMP:
+		twr32(mb + 0x24, arg0);
+		twr32(mb + 0x28, arg2 + arg0 * 512);
+		twr32(mb + 0x20, 0);
+		break;
+	default:
+		twr32(mb + 0x20, 5);
+		break;
+	}
+}
+
+static int mock_t_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
+{
+	u32 address = ((u32)(value & 0xff00) << 8) | index;
+
+	(void)priv;
+	(void)timeout_ms;
+	if (address + len > sizeof(T.mem))
+		return -EIO;
+	if (request_type == 0xc0) {
+		memcpy(buf, T.mem + address, len);
+		return len;
+	}
+	if (T.nouts < sizeof(T.outs) / sizeof(T.outs[0])) {
+		T.outs[T.nouts].address = address;
+		T.outs[T.nouts].len = len;
+		T.nouts++;
+	}
+	if ((value & 1) && len == 8) {
+		u32 val = (u32)((u8 *)buf)[0] << 24 | (u32)((u8 *)buf)[1] << 16 | (u32)((u8 *)buf)[2] << 8 | ((u8 *)buf)[3];
+		u32 mask = (u32)((u8 *)buf)[4] << 24 | (u32)((u8 *)buf)[5] << 16 | (u32)((u8 *)buf)[6] << 8 | ((u8 *)buf)[7];
+
+		twr32(address, (trd32(address) & ~mask) | (val & mask));
+		return len;
+	}
+	memcpy(T.mem + address, buf, len);
+	if (address == MB86_TORNE_TRIGGER_ADDRESS && value == MB86_TORNE_TRIGGER_VALUE)
+		dispatch_t();
+	return len;
+}
+
+static void mock_t_msleep(void *priv, unsigned int ms)
+{
+	(void)priv;
+	(void)ms;
+}
+
+static u64 mock_t_now(void *priv)
+{
+	static u64 now;
+
+	(void)priv;
+	return now += 10;
+}
+
+static void mock_t_log(void *priv, int level, const char *fmt, ...)
+{
+	(void)priv;
+	(void)level;
+	(void)fmt;
+}
+
+static const struct mb86_ops ops_t = { mock_t_control, mock_t_msleep, mock_t_now, mock_t_log, NULL, NULL };
+static struct mb86_bridge bridge_t;
+
+static void fresh_t(void)
+{
+	memset(&T, 0, sizeof(T));
+	memset(&bridge_t, 0, sizeof(bridge_t));
+	mb86_bridge_init(&bridge_t, &ops_t, NULL);
+	memcpy(T.mem + 0x80000, "MB8AC018", 8);
+	memcpy(T.mem + 0xf00000, "MB8AC018", 8);	/* 窓の変換先 (READ 操作で読む) */
+	memcpy(T.mem + mb86_torne_target.signature_address, mb86_torne_target.signature, mb86_torne_target.signature_len);
+	memcpy(T.mem + mb86_torne_target.hook_address, mb86_torne_target.hook_original, mb86_torne_target.hook_len);
+}
+
+static int out_index_t(u32 address, unsigned int len)
+{
+	unsigned int i;
+
+	for (i = 0; i < T.nouts; ++i)
+		if (T.outs[i].address == address && T.outs[i].len == len)
+			return (int)i;
+	return -1;
+}
+
+static void test_torne_program(void)
+{
+	u32 value = 0, sent = 0, next = 0;
+	int hook_front, hook_back;
+	bool present = false;
+
+	/* 記述子の形: 署名あり (0xE9D94)、hook 8 バイト (0xE9E08)、body 316 バイト、郵便受け方式 */
+	CHECK(MB86_TORNE_PROGRAM_BYTES == 316 && mb86_torne_target.body_len == 316 && mb86_torne_target.hook_len == 8);
+	CHECK(mb86_torne_target.signature_address == 0xe9d94 && mb86_torne_target.hook_address == 0xe9e08);
+	CHECK(mb86_torne_target.hook_write == MB86_HOOK_FRONT_FIRST);
+	CHECK(mb86_torne_target.mailbox_address == MB86_TORNE_MAILBOX_ADDRESS);
+	CHECK(mb86_torne_target.mailbox_ring_base == MB86_TORNE_RING_CPU && mb86_torne_target.mailbox_ring_size == 0x600000);
+
+	fresh_t();
+	CHECK(mb86_check_fresh(&bridge_t, &mb86_torne_target) == 0);
+	T.mem[mb86_torne_target.signature_address] ^= 1;
+	CHECK(mb86_check_fresh(&bridge_t, &mb86_torne_target) == -ENODEV);
+	fresh_t();
+	T.mem[mb86_torne_target.hook_address] ^= 0xff;
+	CHECK(mb86_check_fresh(&bridge_t, &mb86_torne_target) == -EBUSY);
+
+	/* 導入: 郵便受けの初期化 (リングは 0x80AE4000 / 0x600000) が hook より先で、hook は先頭側 → 後半の順 */
+	fresh_t();
+	CHECK(mb86_prog_install(&bridge_t, &mb86_torne_target) == 0);
+	CHECK(trd32(MB86_TORNE_MAILBOX_ADDRESS + 0x10) == MB86_TORNE_RING_CPU);
+	CHECK(trd32(MB86_TORNE_MAILBOX_ADDRESS + 0x14) == MB86_TORNE_RING_CPU + MB86_TORNE_RING_SIZE);
+	CHECK(!memcmp(T.mem + mb86_torne_target.body_address, mb86_torne_program, MB86_TORNE_PROGRAM_BYTES));
+	CHECK(!memcmp(T.mem + mb86_torne_target.hook_address, mb86_torne_target.hook_patch, 8));
+	hook_front = out_index_t(mb86_torne_target.hook_address, 4);
+	hook_back = out_index_t(mb86_torne_target.hook_address + 4, 4);
+	CHECK(hook_front >= 0 && hook_back > hook_front);
+	CHECK(out_index_t(MB86_TORNE_MAILBOX_ADDRESS + 0x10, 4) >= 0 &&
+	      out_index_t(MB86_TORNE_MAILBOX_ADDRESS + 0x10, 4) < hook_front);
+
+	/* 操作: PING の代替、読み出し、書き込み、ポンプ */
+	CHECK(mb86_torne_ping(&bridge_t) == 0);
+	CHECK(mb86_torne_read_word(&bridge_t, 0xf02008, &value) == 0 && value == 0);
+	CHECK(mb86_torne_write_word(&bridge_t, 0xf02008, 0x12345678) == 0);
+	CHECK(mb86_torne_read_word(&bridge_t, 0xf02008, &value) == 0 && value == 0x12345678);
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU + 192, &sent, &next) == 0);
+	CHECK(sent == 16 && next == MB86_TORNE_RING_CPU + 192 + 16 * 512);
+	CHECK(mb86_torne_read_words(&bridge_t, 0xf00000, &value, MB86_TORNE_READ_MAX_WORDS + 1) == -EINVAL);
+
+	/* 復元: hook は末尾側 → 先頭側の順で戻り、原状照合も通る */
+	T.nouts = 0;
+	CHECK(mb86_prog_remove(&bridge_t) == 0);
+	hook_front = out_index_t(mb86_torne_target.hook_address, 4);
+	hook_back = out_index_t(mb86_torne_target.hook_address + 4, 4);
+	CHECK(hook_back >= 0 && hook_front > hook_back);
+	CHECK(mb86_check_fresh(&bridge_t, &mb86_torne_target) == 0);
+
+	/* カード: 検出は極性が逆 (bit10 が立っていないとき挿入) */
+	fresh_t();
+	CHECK(mb86_card_detect(&bridge_t, &mb86_torne_target, &present) == 0 && present);
+	twr32(0xfea01c, 1u << 10);
+	CHECK(mb86_card_detect(&bridge_t, &mb86_torne_target, &present) == 0 && !present);
+	/* 専用列: リセット後は LINES のビット 1/2/3 が立ち、電源と BAUD が入る */
+	CHECK(mb86_torne_card_reset(&bridge_t) == 0);
+	CHECK(trd32(0xfea004) == 0xe && trd32(0xfea034) == 1 && trd32(0xfea008) == 0xba7f && trd32(0xfea018) == 0x1ff);
+	CHECK(trd32(0xfea000) == 7 && trd32(0xfea020) == 9600);
+	/* 電源切断の専用列: POWER 0、IRQ_MASK 1、LINES は部分更新で全ビットが落ち、ENABLE は 3 */
+	CHECK(mb86_torne_card_power_down(&bridge_t) == 0);
+	CHECK(trd32(0xfea034) == 0 && trd32(0xfea018) == 1 && trd32(0xfea004) == 0 && trd32(0xfea000) == 3);
+}
+
 static void test_xz_board_frontend(void)
 {
 	bool locked = false;
@@ -1366,6 +1566,7 @@ int main(void)
 	test_dt295_board_frontend();
 	test_xz_program();
 	test_xz_board_frontend();
+	test_torne_program();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }
