@@ -395,7 +395,7 @@ static int torne_pump_thread(void *data)
 		}
 	}
 	if (!kthread_should_stop() && !READ_ONCE(device->stopping))
-		dev_err(device->dev, "XZ pump thread stopped on errors (device %s)\n",
+		dev_err(device->dev, "torne pump thread stopped on errors (device %s)\n",
 			atomic_read(&device->available) ? "available" : "removed");
 	/* kthread_stop() が来るまで待つ (自分で終了すると、kthread_stop() が解放済みの領域に触れる) */
 	while (!kthread_should_stop())
@@ -427,7 +427,7 @@ static void torne_drain_stream(struct torne_device *device)
 	}
 	kfree(buffer);
 	if (total)
-		dev_dbg(device->dev, "XZ drained %u stale bytes from bulk IN\n", total);
+		dev_dbg(device->dev, "torne drained %u stale bytes from bulk IN\n", total);
 }
 
 /* 取り込みを始める: 取り込みブロックの設定 -> 機材内プログラムの導入 -> URB -> ポンプのスレッド -> ライタの開始。失敗したら逆順に戻す。 */
@@ -772,18 +772,18 @@ int torne_device_init(struct torne_device *device, struct device *dev, struct us
 	/* 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化。失敗したら、機材を挿し直すまで受け付けない。 */
 	ret = mb86_check_fresh(&device->bridge, &mb86_torne_target);
 	if (ret) {
-		dev_err(dev, "XZ is not in the fresh boot0 state: %d\n", ret);
+		dev_err(dev, "torne is not in the fresh boot0 state: %d\n", ret);
 		goto fail_bus;
 	}
 	ret = mb86_torne_board_open(&device->bridge);
 	if (ret) {
-		dev_err(dev, "XZ board setup failed: %d\n", ret);
+		dev_err(dev, "torne board setup failed: %d\n", ret);
 		goto fail_bus;
 	}
 	device->board_up = true;
 	ret = mb86_torne_fe_init(&device->bridge, &device->fe);
 	if (ret) {
-		dev_err(dev, "XZ frontend initialization failed: %d\n", ret);
+		dev_err(dev, "torne frontend initialization failed: %d\n", ret);
 		goto fail_bus;
 	}
 	device->ready = true;
@@ -819,7 +819,7 @@ int torne_device_init(struct torne_device *device, struct device *dev, struct us
 		if (ret)
 			dev_warn(dev, "Card reader registration failed: %d\n", ret);
 	}
-	dev_info(dev, "XZ receiver registered (bulk IN 0x81, no firmware)\n");
+	dev_info(dev, "torne receiver registered (bulk IN 0x81, no firmware)\n");
 	return 0;
 
 fail_bus:
