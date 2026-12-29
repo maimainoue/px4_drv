@@ -64,18 +64,50 @@ int mb86_check_fresh(struct mb86_bridge *b, const struct mb86_target *target)
 	return 0;
 }
 
-/* hook を元の値へ戻す (先頭側から。recmb86 の RestoreHook と同じ)。 */
+/* hook へバイト列を書く。順序は記述子の hook_write に従う (導入用)。 */
+static int hook_write_patch(struct mb86_bridge *b, const struct mb86_target *target, const u8 *bytes)
+{
+	int ret = 0, off;
+
+	switch (target->hook_write) {
+	case MB86_HOOK_SINGLE:
+		/* hook が短い系統 (DT295 は 8 バイト) は、1 回の転送で書くことが実証されている */
+		return mb86_write_once(b, target->hook_address, bytes, target->hook_len);
+	case MB86_HOOK_FRONT_FIRST:
+		/* 先頭側から 4 バイト単位 (XZ 系。hook が次の書き込み要求自身の経路にあるための順序) */
+		for (off = 0; !ret && off < (int)target->hook_len; off += 4)
+			ret = mb86_write(b, target->hook_address + (u32)off, bytes + off, 4);
+		return ret;
+	default: /* MB86_HOOK_TAIL_FIRST */
+		/* 末尾側から 4 バイト単位 (設置途中の IN 転送が半端な hook に当たらないための順序) */
+		for (off = (int)target->hook_len - 4; !ret && off >= 0; off -= 4)
+			ret = mb86_write(b, target->hook_address + (u32)off, bytes + off, 4);
+		return ret;
+	}
+}
+
+/* hook を元の値へ戻す。導入と逆の順序で書く (FZ は先頭側から一括。recmb86 の RestoreHook と同じ)。 */
 static int hook_restore(struct mb86_bridge *b, const struct mb86_target *target, const u8 *original)
 {
-	if (target->hook_single_write)
+	int ret = 0, off;
+
+	switch (target->hook_write) {
+	case MB86_HOOK_SINGLE:
 		return mb86_write_once(b, target->hook_address, original, target->hook_len);
-	return mb86_write(b, target->hook_address, original, target->hook_len);
+	case MB86_HOOK_FRONT_FIRST:
+		/* 導入 (先頭側から) の逆: 末尾側から 4 バイト単位 */
+		for (off = (int)target->hook_len - 4; !ret && off >= 0; off -= 4)
+			ret = mb86_write(b, target->hook_address + (u32)off, original + off, 4);
+		return ret;
+	default: /* MB86_HOOK_TAIL_FIRST */
+		return mb86_write(b, target->hook_address, original, target->hook_len);
+	}
 }
 
 int mb86_prog_install(struct mb86_bridge *b, const struct mb86_target *target)
 {
 	u8 back[MB86_BODY_SAVE_MAX], hook[MB86_HOOK_SAVE_MAX];
-	int ret, off;
+	int ret;
 
 	if (b->program_installed)
 		return -EALREADY;
@@ -95,14 +127,17 @@ int mb86_prog_install(struct mb86_bridge *b, const struct mb86_target *target)
 		ret = -EIO;
 	if (ret)
 		goto restore_body;
-	if (target->hook_single_write) {
-		/* hook が短い系統 (DT295 は 8 バイト) は、1 回の転送で書くことが実証されている */
-		ret = mb86_write_once(b, target->hook_address, target->hook_patch, target->hook_len);
-	} else {
-		/* hook は末尾側から 4 バイト単位で書く (設置途中の IN 転送が半端な hook に当たらないための順序)。 */
-		for (off = (int)target->hook_len - 4; !ret && off >= 0; off -= 4)
-			ret = mb86_write(b, target->hook_address + (u32)off, target->hook_patch + off, 4);
+	if (target->mailbox_address) {
+		/* 郵便受け方式 (XZ 系): hook を書く前に、郵便受けの初期値を置く */
+		ret = mb86_write32(b, target->mailbox_address, 0);
+		if (!ret)
+			ret = mb86_write32(b, target->mailbox_address + 0x10, target->mailbox_ring_base);
+		if (!ret)
+			ret = mb86_write32(b, target->mailbox_address + 0x14,
+					   target->mailbox_ring_base + target->mailbox_ring_size);
 	}
+	if (!ret)
+		ret = hook_write_patch(b, target, target->hook_patch);
 	if (!ret)
 		ret = mb86_read(b, target->hook_address, hook, target->hook_len);
 	if (!ret && memcmp(hook, target->hook_patch, target->hook_len))

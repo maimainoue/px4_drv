@@ -18,6 +18,12 @@
 #include "dt295_frontend.h"
 #include "dt295_target.h"
 #include "dt295_program_gen.h"
+#include "xz_target.h"
+#include "xz_program_gen.h"
+#include "xz_mailbox.h"
+#include "xz_board.h"
+#include "xz_frontend.h"
+#include "fz_board.h"
 #include "fz_target.h"
 #include "fz_board.h"
 #include "fz_frontend.h"
@@ -912,7 +918,7 @@ static void test_dt295_program(void)
 
 	/* 記述子の形: 署名なし、hook 8 バイト、body 368 バイト */
 	CHECK(MB86_DT295_PROGRAM_BYTES == 368 && mb86_dt295_target.body_len == 368 && mb86_dt295_target.hook_len == 8);
-	CHECK(mb86_dt295_target.signature_len == 0 && mb86_dt295_target.exchange_marker == 0x0c7d && mb86_dt295_target.hook_single_write);
+	CHECK(mb86_dt295_target.signature_len == 0 && mb86_dt295_target.exchange_marker == 0x0c7d && mb86_dt295_target.hook_write == MB86_HOOK_SINGLE);
 
 	fresh_d();
 	CHECK(mb86_check_fresh(&bridge_d, &mb86_dt295_target) == 0);
@@ -1045,6 +1051,305 @@ static void test_dt295_board_frontend(void)
 	CHECK(mb86_dt295_window_restore_base(&bridge_d) == 0 && drd32(0xea3d8) == 0x00f00000);
 }
 
+/* ---- XZ 系の模擬機材 (郵便受け方式。起動の書き込みで本体の代行が動く) ---- */
+
+static struct mock_x {
+	u8 mem[16 * 1024 * 1024];
+	struct {
+		u32 address;
+		unsigned int len;
+	} outs[1024];
+	unsigned int nouts;
+	/* I2C コントローラの模型 (復調器 0x18 / 0x19 と、その中継の先のチューナー) */
+	u8 i2c_data, i2c_status, demod_t[256], demod_s[256], tuner[256], wbuf[40];
+	unsigned int phase, wlen, ptr, dev;	/* dev: 0 = 地上波、1 = 衛星 */
+} X;
+
+static u8 *x_regs(void)
+{
+	return X.dev ? X.demod_s : X.demod_t;
+}
+
+static void i2c_x_finish(void)
+{
+	if (X.wlen >= 2 && X.wbuf[0] == 0xfe && X.wbuf[1] == 0xc0) {
+		/* 中継の先のチューナーへは (レジスタ、値) の組の列が届く */
+		unsigned int i;
+
+		for (i = 2; i + 1 < X.wlen; i += 2)
+			X.tuner[X.wbuf[i]] = X.wbuf[i + 1];
+	} else if (X.wlen >= 1) {
+		unsigned int i;
+
+		for (i = 1; i < X.wlen; ++i)
+			x_regs()[(u8)(X.wbuf[0] + i - 1)] = X.wbuf[i];
+	}
+	X.phase = 0;
+	X.wlen = 0;
+}
+
+static void i2c_x_control(u8 c)
+{
+	X.i2c_status = 0;
+	if (c == 0x42) {
+		i2c_x_finish();
+		return;
+	}
+	if (X.phase == 0 || (X.phase == 1 && c == 0x72)) {
+		u8 byte = X.i2c_data;
+
+		if ((byte >> 1) != 0x18 && (byte >> 1) != 0x19) {
+			X.i2c_status = 0x10;
+			X.phase = 1;
+			return;
+		}
+		X.dev = (byte >> 1) & 1;
+		X.phase = (byte & 1) ? 2 : 1;
+		return;
+	}
+	if (X.phase == 1) {
+		if (X.wlen < sizeof(X.wbuf))
+			X.wbuf[X.wlen] = X.i2c_data;
+		X.wlen++;
+		if (X.wlen == 1)
+			X.ptr = X.i2c_data;
+		return;
+	}
+	X.i2c_data = x_regs()[X.ptr++];
+}
+
+static u32 xrd32(u32 a)
+{
+	return (u32)X.mem[a] << 24 | (u32)X.mem[a + 1] << 16 | (u32)X.mem[a + 2] << 8 | X.mem[a + 3];
+}
+
+static void xwr32(u32 a, u32 v)
+{
+	X.mem[a] = (u8)(v >> 24);
+	X.mem[a + 1] = (u8)(v >> 16);
+	X.mem[a + 2] = (u8)(v >> 8);
+	X.mem[a + 3] = (u8)v;
+}
+
+/* 本体の代行: hook が入っているときだけ、郵便受けの操作を実行する */
+static void dispatch_x(void)
+{
+	const u32 mb = MB86_XZ_MAILBOX_ADDRESS;
+	u32 op = xrd32(mb), arg0 = xrd32(mb + 4), arg1 = xrd32(mb + 8), arg2 = xrd32(mb + 0xc);
+
+	if (memcmp(X.mem + mb86_xz_target.hook_address, mb86_xz_target.hook_patch, mb86_xz_target.hook_len))
+		return;	/* 結果は初期値 (0xFFFFFFFF) のまま */
+	switch (op) {
+	case MB86_XZ_OP_READ: {
+		unsigned int i;
+
+		for (i = 0; i < arg1 && i < MB86_XZ_READ_MAX_WORDS; i++)
+			xwr32(mb + 0x40 + i * 4, xrd32(arg0 + i * 4));
+		xwr32(mb + 0x20, 0);
+		break;
+	}
+	case MB86_XZ_OP_WRITE:
+		xwr32(arg0, arg1);
+		xwr32(mb + 0x24, arg1);
+		xwr32(mb + 0x20, 0);
+		break;
+	case MB86_XZ_OP_PUMP:
+		xwr32(mb + 0x24, arg0);
+		xwr32(mb + 0x28, arg2 + arg0 * 512);
+		xwr32(mb + 0x20, 0);
+		break;
+	default:
+		xwr32(mb + 0x20, 5);
+		break;
+	}
+}
+
+static int mock_x_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
+{
+	u32 address = ((u32)(value & 0xff00) << 8) | index;
+
+	(void)priv;
+	(void)timeout_ms;
+	if (address + len > sizeof(X.mem))
+		return -EIO;
+	if (request_type == 0xc0) {
+		unsigned int i;
+
+		for (i = 0; i < len; ++i) {
+			u32 a = address + i;
+
+			if (a >= 0xfd8fe0u && a < 0xfd9000u) {
+				u32 word = 0;
+
+				if ((a & ~3u) == 0xfd8fe4u)
+					word = 1;	/* 完了ビット */
+				else if ((a & ~3u) == 0xfd8fe0u)
+					word = X.i2c_status;
+				else if ((a & ~3u) == 0xfd8ff0u)
+					word = X.i2c_data;
+				((u8 *)buf)[i] = (u8)(word >> (8 * (3 - (a & 3u))));
+			} else {
+				((u8 *)buf)[i] = X.mem[a];
+			}
+		}
+		return len;
+	}
+	if (X.nouts < sizeof(X.outs) / sizeof(X.outs[0])) {
+		X.outs[X.nouts].address = address;
+		X.outs[X.nouts].len = len;
+		X.nouts++;
+	}
+	if ((value & 1) && len == 8) {
+		u32 val = (u32)((u8 *)buf)[0] << 24 | (u32)((u8 *)buf)[1] << 16 | (u32)((u8 *)buf)[2] << 8 | ((u8 *)buf)[3];
+		u32 mask = (u32)((u8 *)buf)[4] << 24 | (u32)((u8 *)buf)[5] << 16 | (u32)((u8 *)buf)[6] << 8 | ((u8 *)buf)[7];
+
+		xwr32(address, (xrd32(address) & ~mask) | (val & mask));
+		return len;
+	}
+	memcpy(X.mem + address, buf, len);
+	if (len == 4 && address == 0xfd8ff0u)
+		X.i2c_data = (u8)((u32)((u8 *)buf)[0] << 24 | (u32)((u8 *)buf)[1] << 16 | (u32)((u8 *)buf)[2] << 8 | ((u8 *)buf)[3]);
+	else if (len == 4 && address == 0xfd8fe4u)
+		i2c_x_control((u8)((u32)((u8 *)buf)[0] << 24 | (u32)((u8 *)buf)[1] << 16 | (u32)((u8 *)buf)[2] << 8 | ((u8 *)buf)[3]));
+	if (address == MB86_XZ_TRIGGER_ADDRESS && value == MB86_XZ_TRIGGER_VALUE)
+		dispatch_x();
+	return len;
+}
+
+static void mock_x_msleep(void *priv, unsigned int ms)
+{
+	(void)priv;
+	(void)ms;
+}
+
+static u64 mock_x_now(void *priv)
+{
+	(void)priv;
+	return 0;
+}
+
+static void mock_x_log(void *priv, int level, const char *fmt, ...)
+{
+	(void)priv;
+	(void)level;
+	(void)fmt;
+}
+
+static const struct mb86_ops ops_x = { mock_x_control, mock_x_msleep, mock_x_now, mock_x_log, NULL, NULL };
+static struct mb86_bridge bridge_x;
+
+static void fresh_x(void)
+{
+	memset(&X, 0, sizeof(X));
+	memset(&bridge_x, 0, sizeof(bridge_x));
+	mb86_bridge_init(&bridge_x, &ops_x, NULL);
+	memcpy(X.mem + 0x80000, "MB8AC018", 8);
+	memcpy(X.mem + 0xf00000, "MB8AC018", 8);	/* 窓の変換先 (READ 操作で読む) */
+	memcpy(X.mem + mb86_xz_target.signature_address, mb86_xz_target.signature, mb86_xz_target.signature_len);
+	memcpy(X.mem + mb86_xz_target.hook_address, mb86_xz_target.hook_original, mb86_xz_target.hook_len);
+}
+
+/* address への OUT の通し番号 (最初に現れる位置。無ければ -1) */
+static int out_index_x(u32 address, unsigned int len)
+{
+	unsigned int i;
+
+	for (i = 0; i < X.nouts; ++i)
+		if (X.outs[i].address == address && X.outs[i].len == len)
+			return (int)i;
+	return -1;
+}
+
+static void test_xz_program(void)
+{
+	u32 value = 0, sent = 0, next = 0;
+	int hook_front, hook_back;
+
+	/* 記述子の形: 署名あり、hook 8 バイト、body 316 バイト、郵便受け方式 */
+	CHECK(MB86_XZ_PROGRAM_BYTES == 316 && mb86_xz_target.body_len == 316 && mb86_xz_target.hook_len == 8);
+	CHECK(mb86_xz_target.signature_len == 8 && mb86_xz_target.hook_write == MB86_HOOK_FRONT_FIRST);
+	CHECK(mb86_xz_target.mailbox_address == MB86_XZ_MAILBOX_ADDRESS);
+
+	fresh_x();
+	CHECK(mb86_check_fresh(&bridge_x, &mb86_xz_target) == 0);
+	/* 署名が違うと -ENODEV、hook が違うと -EBUSY */
+	X.mem[mb86_xz_target.signature_address] ^= 1;
+	CHECK(mb86_check_fresh(&bridge_x, &mb86_xz_target) == -ENODEV);
+	fresh_x();
+	X.mem[mb86_xz_target.hook_address] ^= 0xff;
+	CHECK(mb86_check_fresh(&bridge_x, &mb86_xz_target) == -EBUSY);
+
+	/* 導入: 郵便受けの初期化が hook より先で、hook は先頭側 → 後半の順 */
+	fresh_x();
+	CHECK(mb86_prog_install(&bridge_x, &mb86_xz_target) == 0);
+	CHECK(xrd32(MB86_XZ_MAILBOX_ADDRESS) == 0);
+	CHECK(xrd32(MB86_XZ_MAILBOX_ADDRESS + 0x10) == MB86_XZ_RING_CPU);
+	CHECK(xrd32(MB86_XZ_MAILBOX_ADDRESS + 0x14) == MB86_XZ_RING_CPU + MB86_XZ_RING_SIZE);
+	CHECK(!memcmp(X.mem + mb86_xz_target.body_address, mb86_xz_program, MB86_XZ_PROGRAM_BYTES));
+	CHECK(!memcmp(X.mem + mb86_xz_target.hook_address, mb86_xz_target.hook_patch, 8));
+	hook_front = out_index_x(mb86_xz_target.hook_address, 4);
+	hook_back = out_index_x(mb86_xz_target.hook_address + 4, 4);
+	CHECK(hook_front >= 0 && hook_back > hook_front);
+	CHECK(out_index_x(MB86_XZ_MAILBOX_ADDRESS + 0x10, 4) >= 0 &&
+	      out_index_x(MB86_XZ_MAILBOX_ADDRESS + 0x10, 4) < hook_front);
+
+	/* 操作: PING の代替 (チップ窓の語)、読み出し、書き込み、ポンプ */
+	CHECK(mb86_xz_ping(&bridge_x) == 0);
+	CHECK(mb86_xz_read_word(&bridge_x, 0xf02008, &value) == 0 && value == 0);
+	CHECK(mb86_xz_write_word(&bridge_x, 0xf02008, 0x12345678) == 0);
+	CHECK(mb86_xz_read_word(&bridge_x, 0xf02008, &value) == 0 && value == 0x12345678);
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU + 192, &sent, &next) == 0);
+	CHECK(sent == 16 && next == MB86_XZ_RING_CPU + 192 + 16 * 512);
+	/* 語数の上限 */
+	CHECK(mb86_xz_read_words(&bridge_x, 0xf00000, &value, MB86_XZ_READ_MAX_WORDS + 1) == -EINVAL);
+
+	/* 復元: hook は末尾側 → 先頭側の順で戻り、原状照合も通る */
+	X.nouts = 0;
+	CHECK(mb86_prog_remove(&bridge_x) == 0);
+	hook_front = out_index_x(mb86_xz_target.hook_address, 4);
+	hook_back = out_index_x(mb86_xz_target.hook_address + 4, 4);
+	CHECK(hook_back >= 0 && hook_front > hook_back);
+	CHECK(mb86_check_fresh(&bridge_x, &mb86_xz_target) == 0);
+}
+
+static void test_xz_board_frontend(void)
+{
+	bool locked = false;
+	u32 raw = 0, wptr = 0;
+
+	fresh_x();
+	/* SoC 表 (9 件): クロックゲートは上位半語、0xFD8010 は type 0、0xFD8FE8 は type 6 */
+	CHECK(mb86_xz_board_open(&bridge_x) == 0);
+	CHECK(xrd32(0xf10118) == 0xffff0000);
+	CHECK(xrd32(0xfd8010) == 0x00000010);
+	CHECK(xrd32(0xfd8fe8) == 0x0000003c);
+	CHECK(xrd32(0xf10018) >> 16 == 0x10e4);	/* type 5: 0x1000 を足してから半語を書く */
+
+	/* フロントエンド: 初期化表と選局表が模型のレジスタへ届く */
+	CHECK(mb86_xz_fe_init(&bridge_x) == 0);
+	CHECK(X.demod_t[0x0f] == 0x34 && X.demod_t[0x03] == 0x90);
+	CHECK(X.demod_s[0x17] == 0x01);
+	CHECK(mb86_xz_fe_tune(&bridge_x, 27) == 0);
+	/* ch27: 557143 kHz × 64 / 1000 = 35657 = 0x8B49 (0x14 が下位、0x15 が上位) */
+	CHECK(X.tuner[0x14] == 0x49 && X.tuner[0x15] == 0x8b);
+	CHECK(mb86_xz_fe_tune(&bridge_x, 63) == -EINVAL);
+	X.demod_t[0xb0] = 0x08;
+	CHECK(mb86_xz_fe_locked(&bridge_x, &locked) == 0 && locked);
+	X.demod_t[0x8b] = 0x12;
+	X.demod_t[0x8c] = 0x34;
+	X.demod_t[0x8d] = 0x56;
+	CHECK(mb86_xz_fe_signal_raw(&bridge_x, &raw) == 0 && raw == 0x123456);
+	CHECK(mb86_xz_fe_sleep(&bridge_x) == 0 && X.demod_s[0x17] == 0x01);
+
+	/* 取り込みは FZ と共通 (同じ橋で動く) */
+	CHECK(mb86_fz_cap_start(&bridge_x) == 0);
+	xwr32(0xd02028, 12345);
+	CHECK(mb86_fz_cap_wptr(&bridge_x, &wptr) == 0 && wptr == 12345);
+	CHECK(mb86_fz_cap_set_rptr(&bridge_x, 192 * 7) == 0 && xrd32(0xd0202c) == 192 * 7);
+	CHECK(mb86_fz_cap_run(&bridge_x) == 0 && xrd32(0xd02010) == 0x02000000);
+	CHECK(mb86_fz_cap_stop(&bridge_x) == 0 && xrd32(0xd02010) == 0x04000000);
+}
+
 int main(void)
 {
 	test_link();
@@ -1059,6 +1364,8 @@ int main(void)
 	test_dt295_program();
 	test_dt295_card();
 	test_dt295_board_frontend();
+	test_xz_program();
+	test_xz_board_frontend();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }
