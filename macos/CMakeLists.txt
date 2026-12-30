@@ -508,6 +508,17 @@ if(BUILD_TESTING)
     target_include_directories(ut100b_core_test PRIVATE "${DRIVER_DIR}/common/ut100b" "${DRIVER_DIR}/common/asie5606" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
     add_test(NAME ut100b_core_test COMMAND ut100b_core_test)
 
+    # GV-MACTV の共通層 (模擬機材) の自動試験。
+    add_executable(mactv_core_test
+        "${REPO_ROOT}/tests/mactv_core_test.c"
+        "${DRIVER_DIR}/common/mactv/mactv_core.c"
+        "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
+        "${DRIVER_DIR}/common/asv5211/asv5211.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
+        "${DRIVER_DIR}/common/hz2w/hz2w_card.c")
+    target_include_directories(mactv_core_test PRIVATE "${DRIVER_DIR}/common/mactv" "${DRIVER_DIR}/common/asie5606" "${DRIVER_DIR}/common/hz2w" "${DRIVER_DIR}/common/asv5211")
+    add_test(NAME mactv_core_test COMMAND mactv_core_test)
+
     # DT-H11/U2 の共通層 (模擬機材) と暗号部品、楕円曲線、資格情報の読み出し、リンク暗号、番組表の自動試験。
     set(DTH11_DIR "${DRIVER_DIR}/common/dth11")
     add_executable(dth11_core_test
