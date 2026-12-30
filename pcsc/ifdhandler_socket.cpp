@@ -81,6 +81,7 @@ constexpr const wchar_t *READER_PREFIXES[] = {
 	L"I-O DATA GV-MVP/XZ Smart Card Reader (ID: ",
 	L"PIXELA PIX-DT295 Rev.01 Smart Card Reader (ID: ",
 	L"PIXELA PIX-DT295 Rev.02 Smart Card Reader (ID: ",
+	L"PIXELA PIX-DT195 Smart Card Reader (ID: ",
 	L"I-O DATA GV-MVP/HZ2W Smart Card Reader (ID: ",
 	L"Quixun QRS-UT100B Smart Card Reader (ID: ",
 	L"PIXELA PIX-DT181-PU0 Smart Card Reader (ID: ",
