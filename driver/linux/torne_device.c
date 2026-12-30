@@ -615,7 +615,8 @@ static int torne_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *
 		const int restart_ret = torne_start_stream(device);
 
 		if (restart_ret)
-			ptx_chrdev_set_stream_error(device->chrdev, restart_ret);
+			/* 失敗理由 (シグナルによる -ERESTARTSYS 等) は読み出し側へそのまま出さず、-EIO にそろえる */
+			ptx_chrdev_set_stream_error(device->chrdev, -EIO);
 		if (!ret)
 			ret = restart_ret;
 	}
@@ -658,12 +659,16 @@ static int torne_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 	if (capture) {
 		if (!atomic_read(&device->available) || !device->ready) {
 			ret = -ENODEV;
+			WRITE_ONCE(device->stream_requested, false);
 			goto out;
 		}
 		WRITE_ONCE(device->capture_enabled, true);
 		ret = torne_start_stream(device);
-		if (ret)
+		if (ret) {
 			WRITE_ONCE(device->capture_enabled, false);
+			/* 開始に失敗した受信の要求は残さない。選局の中の再開失敗では落とさず、次の選局で再開を試す */
+			WRITE_ONCE(device->stream_requested, false);
+		}
 	} else {
 		WRITE_ONCE(device->capture_enabled, false);
 		ret = torne_stop_stream(device);
