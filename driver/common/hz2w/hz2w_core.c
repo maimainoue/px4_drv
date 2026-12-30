@@ -131,7 +131,12 @@ void hz2w_board_close(struct asv5211_bridge *b)
 
 int hz2w_keepalive_card_state(struct asv5211_bridge *b)
 {
+	return hz2w_keepalive_card_state_addr(b, HZ2W_ASIE_ADDR);
+}
+
+int hz2w_keepalive_card_state_addr(struct asv5211_bridge *b, u8 addr)
+{
 	u8 value;
 
-	return asv5211_reg_read(b, HZ2W_ASIE_ADDR, 0x04, &value);
+	return asv5211_reg_read(b, addr, 0x04, &value);
 }

@@ -30,6 +30,8 @@ void hz2w_board_close(struct asv5211_bridge *bridge);
 /* 周期処理: 437.5 ms ごとに hz2w_keepalive_card_state、6.25 s ごとに asv5211_keepalive_watchdog を呼ぶ。 */
 #define HZ2W_KEEPALIVE_CARD_PERIOD_US 437500
 int hz2w_keepalive_card_state(struct asv5211_bridge *bridge);
+/* ASIE5606 系のアドレスが 0x4a でない機種 (GV-MACTV は 0x48) 用。hz2w_keepalive_card_state はアドレス 0x4a でこれを呼ぶ。 */
+int hz2w_keepalive_card_state_addr(struct asv5211_bridge *bridge, u8 addr);
 
 /* ---- カード (1 系統目の ASIE5606B。ISO 7816 のバイト列はブロック単位で交換する) ---- */
 
@@ -44,6 +46,8 @@ int hz2w_keepalive_card_state(struct asv5211_bridge *bridge);
 
 struct hz2w_card {
 	struct asv5211_bridge *bridge;
+	/* ASIE5606 系の I2C アドレス。HZ2W と QRS-UT100B は 0x4a、GV-MACTV は 0x48。 */
+	u8 addr;
 	u8 nonce[16];
 	bool nonce_valid;
 	bool powered;
@@ -62,6 +66,8 @@ struct hz2w_card {
 };
 
 void hz2w_card_init(struct hz2w_card *card, struct asv5211_bridge *bridge);
+/* アドレスが 0x4a でない機種用。hz2w_card_init はアドレス 0x4a でこれを呼ぶ。 */
+void hz2w_card_init_addr(struct hz2w_card *card, struct asv5211_bridge *bridge, u8 addr);
 /* 受信バッファと電源の状態を捨てる (抜去、再接続) */
 void hz2w_card_discard(struct hz2w_card *card);
 void hz2w_card_set_timeout(struct hz2w_card *card, unsigned int timeout_ms);
