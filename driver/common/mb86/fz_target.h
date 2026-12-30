@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * GV-MVP/FZ 系 (Fujitsu MB86H57A、チップ窓 MB8AC018) の記述子。
  * 対象は USB ID 04bb:0533 (GV-MVP/FZ)、04bb:0539 (GV-MVP/FZ/WH)、04bb:053e (GV-MVP/FZ-LO)、
@@ -18,5 +22,9 @@
 #define MB86_FZ_USB_PRODUCT_DTX051 0x053d
 
 extern const struct mb86_target mb86_fz_target;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_FZ_TARGET_H */

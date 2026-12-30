@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * PIX-DT295 Rev.01 / Rev.02 と PIX-DT195 (MB86M01、チップ窓 MB8AC031) の記述子。
  * アドレスと定数は recmb86 の DT295 ターゲット (実機確認済み) と、px4_drv の
@@ -18,5 +22,9 @@
 #define MB86_DT195_USB_PRODUCT 0x103au
 
 extern const struct mb86_target mb86_dt295_target;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_DT295_TARGET_H */

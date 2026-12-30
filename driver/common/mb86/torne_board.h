@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * torne の基板側: クロック設定、I2C 初期化、復調器リセットと、取り込みブロック。
  * 手順は torne_bridge (driver/common/torne) の clocks / i2c_init /
@@ -27,5 +31,9 @@ int mb86_torne_cap_stop(struct mb86_bridge *b);
 int mb86_torne_cap_wptr(struct mb86_bridge *b, u32 *pos);
 /* 読み出し位置は 0xD0202C へ 192 バイト単位で書く */
 int mb86_torne_cap_set_rptr(struct mb86_bridge *b, u32 rptr);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_TORNE_BOARD_H */
