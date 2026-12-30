@@ -47,7 +47,8 @@ QRS-UT100B の系列に属する、地デジ単チューナーの機種です。
 | 内蔵カード | driver/common/hz2w (hz2w_card) | アドレス欄 (hz2w_card_init_addr) を追加し、0x48 で使う |
 | 周期処理のカード状態 | driver/common/hz2w (hz2w_keepalive_card_state_addr) | アドレスを渡す形を追加 |
 | 基板とフロントエンド | driver/common/mactv (mactv_core) | 新規。模擬機材の自動試験 (tests/mactv_core_test.c) まで |
-| Linux／ホストのデバイス | driver/linux、host/devices | 未実装 (段階3で形を決める) |
+| Linux のデバイス | driver/linux (mactv_device、px4_usb の MACTV_USB_DEVICE) | 段階3で実装。QRS-UT100B のバックエンドと同じ形 (単チューナー、URB の輪、px4_card) で、デバイス名は mactvvideo。カーネル 6.1 でのモジュールのビルドを確認。実機確認は段階4 |
+| ホストのデバイス | host/devices | 未実装 |
 
 ## px4_drv での実機確認 (段階2、2026-12-30)
 
