@@ -1488,6 +1488,11 @@ void ptx_chrdev_set_stream_error(struct ptx_chrdev *chrdev, int error)
 	wake_up(&chrdev->ringbuf_wait);
 }
 
+void ptx_chrdev_clear_stream_error(struct ptx_chrdev *chrdev)
+{
+	atomic_set(&chrdev->stream_error, 0);
+}
+
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len)
 {
 	int ret = 0;

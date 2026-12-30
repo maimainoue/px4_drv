@@ -521,6 +521,10 @@ static int dt295_start_stream(struct dt295_device *device)
 	ret = mb86_dt295_cap_start(&device->bridge);
 	if (ret)
 		return ret;
+	/* 再選局での再開でも、前の受信で記録した失敗を持ち越さない */
+	ptx_chrdev_clear_stream_error(device->chrdev);
+	/* 導入と、その失敗時の復元は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	ret = mb86_prog_install(&device->bridge, &mb86_dt295_target);
 	if (ret)
 		goto fail_capture;
@@ -538,6 +542,7 @@ static int dt295_start_stream(struct dt295_device *device)
 	if (ret)
 		goto fail_pump;
 	device->streaming = true;
+	WRITE_ONCE(device->in_stop, false);
 	return 0;
 
 fail_pump:
@@ -546,13 +551,12 @@ fail_pump:
 fail_urb:
 	itedtv_bus_stop_streaming(&device->stream_bus);
 fail_program:
-	WRITE_ONCE(device->in_stop, true);
 	if (mb86_prog_remove(&device->bridge))
 		device->needs_replug = true;
-	WRITE_ONCE(device->in_stop, false);
 fail_capture:
 	mb86_dt295_cap_stop(&device->bridge);
 	mb86_dt295_window_restore_base(&device->bridge);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
