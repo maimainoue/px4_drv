@@ -54,7 +54,7 @@ static void fz_device_release(struct kref *kref);
 /* ---- 制御転送 (xz_device.c と同じ作法: ロックは眠って待ち、期限はロックを取った後に決める) ---- */
 
 static int fz_usb_control(struct fz_device *device, u8 request_type, u16 value, u16 index, void *buffer, u16 length,
-			  unsigned int timeout_ms)
+			  unsigned int timeout_ms, bool locked)
 {
 	unsigned long deadline, remaining;
 	unsigned int pipe;
@@ -69,13 +69,27 @@ static int fz_usb_control(struct fz_device *device, u8 request_type, u16 value, 
 		return -ETIMEDOUT;
 	if (timeout_ms > FZ_CTRL_TIMEOUT_MAX_MS)
 		timeout_ms = FZ_CTRL_TIMEOUT_MAX_MS;
-	if (mutex_lock_interruptible(&device->control_lock))
-		return -ERESTARTSYS;
-	if (!atomic_read(&device->available)) {
-		mutex_unlock(&device->control_lock);
-		return -ENODEV;
-	}
 	deadline = jiffies + max_t(unsigned long, 1, msecs_to_jiffies(timeout_ms));
+	if (!locked) {
+		atomic_inc(&device->control_waiters);
+		if (READ_ONCE(device->in_stop)) {
+			/* 停止と復元の経路は、シグナルで中断しない (DT295 と同じ) */
+			mutex_lock(&device->control_lock);
+		} else if (mutex_lock_interruptible(&device->control_lock)) {
+			atomic_dec(&device->control_waiters);
+			return -ERESTARTSYS;
+		}
+		atomic_dec(&device->control_waiters);
+		if (!atomic_read(&device->available)) {
+			mutex_unlock(&device->control_lock);
+			return -ENODEV;
+		}
+		deadline = jiffies + max_t(unsigned long, 1, msecs_to_jiffies(timeout_ms));
+	}
+	if (time_after_eq(jiffies, deadline)) {
+		ret = -ETIMEDOUT;
+		goto out_unlock;
+	}
 	remaining = deadline - jiffies;
 	timeout_ms = max_t(unsigned int, 1, jiffies_to_msecs(remaining));
 	pipe = (request_type & USB_DIR_IN) ? usb_rcvctrlpipe(device->usb_dev, 0) : usb_sndctrlpipe(device->usb_dev, 0);
@@ -96,13 +110,46 @@ static int fz_usb_control(struct fz_device *device, u8 request_type, u16 value, 
 		kfree(bounce);
 	}
 out_unlock:
-	mutex_unlock(&device->control_lock);
+	if (!locked)
+		mutex_unlock(&device->control_lock);
 	return ret;
 }
 
 static int fz_ops_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
 {
-	return fz_usb_control(priv, request_type, value, index, buf, len, timeout_ms);
+	struct fz_device *device = priv;
+
+	/* パケット交換の組の中 (ops の lock を持っている) では、ロックを取り直さない */
+	return fz_usb_control(device, request_type, value, index, buf, len, timeout_ms,
+			      READ_ONCE(device->control_owner) == current);
+}
+
+static int fz_ops_lock(void *priv)
+{
+	struct fz_device *device = priv;
+
+	atomic_inc(&device->control_waiters);
+	if (READ_ONCE(device->in_stop)) {
+		mutex_lock(&device->control_lock);
+	} else if (mutex_lock_interruptible(&device->control_lock)) {
+		atomic_dec(&device->control_waiters);
+		return -ERESTARTSYS;
+	}
+	atomic_dec(&device->control_waiters);
+	if (!atomic_read(&device->available)) {
+		mutex_unlock(&device->control_lock);
+		return -ENODEV;
+	}
+	WRITE_ONCE(device->control_owner, current);
+	return 0;
+}
+
+static void fz_ops_unlock(void *priv)
+{
+	struct fz_device *device = priv;
+
+	WRITE_ONCE(device->control_owner, NULL);
+	mutex_unlock(&device->control_lock);
 }
 
 static void fz_ops_msleep(void *priv, unsigned int milliseconds)
@@ -137,6 +184,8 @@ static void fz_ops_log(void *priv, int level, const char *format, ...)
 
 static const struct mb86_ops fz_operations = {
 	.control = fz_ops_control,
+	.lock = fz_ops_lock,
+	.unlock = fz_ops_unlock,
 	.msleep = fz_ops_msleep,
 	.now_ms = fz_ops_now_ms,
 	.log = fz_ops_log,
@@ -152,7 +201,7 @@ static int fz_card_read32(void *context, u32 address, u32 *value, unsigned int t
 
 	if (!device || !value || !atomic_read(&device->available) || !device->board_up)
 		return -ENODEV;
-	ret = fz_usb_control(device, 0xc0, (u16)((address >> 8) & 0xff00), (u16)address, data, sizeof(data), timeout_ms);
+	ret = fz_usb_control(device, 0xc0, (u16)((address >> 8) & 0xff00), (u16)address, data, sizeof(data), timeout_ms, false);
 	if (ret < 0)
 		return ret;
 	if (ret != (int)sizeof(data))
@@ -169,7 +218,7 @@ static int fz_card_write32(void *context, u32 address, u32 value, unsigned int t
 
 	if (!device || !atomic_read(&device->available) || !device->board_up)
 		return -ENODEV;
-	ret = fz_usb_control(device, 0x40, (u16)((address >> 8) & 0xff00), (u16)address, data, sizeof(data), timeout_ms);
+	ret = fz_usb_control(device, 0x40, (u16)((address >> 8) & 0xff00), (u16)address, data, sizeof(data), timeout_ms, false);
 	if (ret < 0)
 		return ret;
 	return ret == (int)sizeof(data) ? 0 : -EIO;
@@ -356,6 +405,14 @@ static int fz_pump_thread(void *data)
 			packets = FZ_PUMP_MAX_PACKETS;
 		ret = mb86_pump(&device->bridge, packets, FZ_PUMP_WAIT_LIMIT, MB86_FZ_RING_BASE + ring_pos, &sent, &next);
 		if (ret) {
+			if (sent && next >= MB86_FZ_RING_BASE && next - MB86_FZ_RING_BASE < MB86_FZ_RING_SIZE) {
+				/* 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+				 * 機材が返した次の位置 (CPU アドレス) から続ける */
+				ring_pos = next - MB86_FZ_RING_BASE;
+				floor_pos = ring_pos / MB86_FZ_UNIT_SIZE * MB86_FZ_UNIT_SIZE;
+				if (floor_pos != rptr && !mb86_fz_cap_set_rptr(&device->bridge, floor_pos))
+					rptr = floor_pos;
+			}
 			if (!atomic_read(&device->available) || ++errors >= FZ_PUMP_ERROR_LIMIT)
 				break;
 			continue;
@@ -372,10 +429,15 @@ static int fz_pump_thread(void *data)
 			}
 			rptr = floor_pos;
 		}
+		if (atomic_read(&device->control_waiters))
+			usleep_range(300, 400);
 	}
-	if (!kthread_should_stop() && !READ_ONCE(device->stopping))
+	if (!kthread_should_stop() && !READ_ONCE(device->stopping)) {
 		dev_err(device->dev, "FZ pump thread stopped on errors (device %s)\n",
 			atomic_read(&device->available) ? "available" : "removed");
+		/* 読み出し側が待ち続けないよう、失敗を記録する */
+		ptx_chrdev_set_stream_error(device->chrdev, -EIO);
+	}
 	/* kthread_stop() が来るまで待つ (XZ と同じ) */
 	while (!kthread_should_stop())
 		msleep(10);
@@ -416,9 +478,11 @@ static int fz_start_stream(struct fz_device *device)
 		return -EIO;
 	if (device->lock_seen) {
 		unsigned long until = device->lock_time + msecs_to_jiffies(FZ_LOCK_SETTLE_MS);
+		unsigned long now = jiffies;
 
-		if (time_before(jiffies, until))
-			msleep(jiffies_to_msecs(until - jiffies));
+		/* 判定と減算で同じ値を読む (間に期限を過ぎると差が折り返し、極端に長い msleep になる) */
+		if (time_before(now, until))
+			msleep(jiffies_to_msecs(until - now));
 	}
 	if (!device->framer) {
 		device->framer = kvzalloc(sizeof(*device->framer), GFP_KERNEL);
@@ -436,6 +500,10 @@ static int fz_start_stream(struct fz_device *device)
 	ret = mb86_fz_cap_start(&device->bridge);
 	if (ret)
 		return ret;
+	/* 再選局での再開でも、前の受信で記録した失敗を持ち越さない */
+	ptx_chrdev_clear_stream_error(device->chrdev);
+	/* 導入と、その失敗時の復元は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	ret = mb86_prog_install(&device->bridge, &mb86_fz_target);
 	if (ret)
 		goto fail_capture;
@@ -453,6 +521,7 @@ static int fz_start_stream(struct fz_device *device)
 	if (ret)
 		goto fail_pump;
 	device->streaming = true;
+	WRITE_ONCE(device->in_stop, false);
 	return 0;
 
 fail_pump:
@@ -465,6 +534,7 @@ fail_program:
 		device->needs_replug = true;
 fail_capture:
 	mb86_fz_cap_stop(&device->bridge);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
@@ -473,6 +543,8 @@ static int fz_stop_stream(struct fz_device *device)
 {
 	int ret = 0, step;
 
+	/* 停止と復元の経路は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	if (device->pump_task) {
 		kthread_stop(device->pump_task);
 		device->pump_task = NULL;
@@ -492,6 +564,7 @@ static int fz_stop_stream(struct fz_device *device)
 	}
 	device->streaming = false;
 	fz_stream_reset(device);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
@@ -528,6 +601,7 @@ static int fz_chrdev_release(struct ptx_chrdev *chrdev)
 
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	fz_stop_stream(device);
 	mutex_unlock(&device->operation_lock);
 	kref_put(&device->kref, fz_device_release);
@@ -548,8 +622,9 @@ static int fz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 		ret = -ENODEV;
 		goto out;
 	}
-	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う */
-	resume = device->streaming;
+	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う。
+	 * 再開の要否は受信の要求で判断する (再開に失敗しても、次の選局で再開を試す) */
+	resume = READ_ONCE(device->stream_requested);
 	if (resume)
 		fz_stop_stream(device);
 	device->lock_seen = false;
@@ -561,6 +636,8 @@ static int fz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 	if (resume) {
 		const int restart_ret = fz_start_stream(device);
 
+		if (restart_ret)
+			ptx_chrdev_set_stream_error(device->chrdev, restart_ret);
 		if (!ret)
 			ret = restart_ret;
 	}
@@ -599,6 +676,7 @@ static int fz_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 	int ret = 0;
 
 	mutex_lock(&device->operation_lock);
+	WRITE_ONCE(device->stream_requested, capture);
 	if (capture) {
 		if (!atomic_read(&device->available) || !device->ready) {
 			ret = -ENODEV;
@@ -712,6 +790,7 @@ int fz_device_init(struct fz_device *device, struct device *dev, struct usb_inte
 	device->usb_dev = usb_dev;
 	device->quit_completion = quit_completion;
 	mutex_init(&device->operation_lock);
+	atomic_set(&device->control_waiters, 0);
 	mutex_init(&device->control_lock);
 	mutex_init(&device->card_uart_lock);
 	spin_lock_init(&device->stream_lock);
@@ -810,6 +889,7 @@ void fz_device_term(struct fz_device *device)
 	device->card = NULL;
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	fz_stop_stream(device);
 	atomic_xchg(&device->available, 0);
 	mutex_unlock(&device->operation_lock);

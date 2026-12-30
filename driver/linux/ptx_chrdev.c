@@ -161,11 +161,24 @@ static ssize_t ptx_chrdev_read(struct file *file,
 		if (wait_event_interruptible(chrdev->ringbuf_wait,
 					     likely(ringbuffer_is_readable(chrdev->ringbuf)) ||
 					     unlikely(!ringbuffer_is_running(chrdev->ringbuf)) ||
+					     unlikely(atomic_read(&chrdev->stream_error)) ||
 					     unlikely(!atomic_read(&group->available)))) {
 			if (unlikely(remain == count))
 				ret = -EINTR;
 
 			break;
+		}
+
+		/* デバイス側が記録した失敗は、溜まった分を先に返し、読み切った後の read() で返す。
+		 * 判定と戻り値には同じ値を使う (再選局での解除と競合しても、EOF の 0 を返さない) */
+		{
+			const int stream_error = atomic_read(&chrdev->stream_error);
+
+			if (unlikely(stream_error) && !ringbuffer_is_readable(chrdev->ringbuf)) {
+				if (remain == count)
+					ret = stream_error;
+				break;
+			}
 		}
 
 		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
@@ -635,6 +648,7 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		}
 
 		chrdev->ringbuf_write_size = 0;
+		atomic_set(&chrdev->stream_error, 0);
 		atomic_set(&chrdev->stale_pending, 0);
 		/* 前の受信で立てた記録の要求を、リングバッファの初期化の後の受信へ持ち越さない */
 		if (chrdev->tsmf)
@@ -1468,6 +1482,20 @@ static int ptx_chrdev_put_stream_tsmf(struct ptx_chrdev *chrdev, u8 *buf, size_t
 	spin_unlock_irqrestore(&stream->lock, flags);
 
 	return ret;
+}
+
+void ptx_chrdev_set_stream_error(struct ptx_chrdev *chrdev, int error)
+{
+	if (!error)
+		return;
+	atomic_set(&chrdev->stream_error, error);
+	/* 溜まった分の読み出しは妨げない。読み切った read() が失敗を返す */
+	wake_up(&chrdev->ringbuf_wait);
+}
+
+void ptx_chrdev_clear_stream_error(struct ptx_chrdev *chrdev)
+{
+	atomic_set(&chrdev->stream_error, 0);
 }
 
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len)

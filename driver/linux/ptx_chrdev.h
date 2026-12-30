@@ -91,6 +91,8 @@ struct ptx_chrdev {
 	wait_queue_head_t ringbuf_wait;
 	size_t ringbuf_threshold_size;
 	size_t ringbuf_write_size;
+	/* デバイス側の受信経路が回復不能な失敗を記録する場所 (0 は失敗なし)。read() は溜まった分を返した後、この値を返す。 */
+	atomic_t stream_error;
 	/* 受信中の再選局の完了時に、リングバッファへ書き込み済みの累積量 (stale_end) までを、読み出し側が次の read() で捨てる。 */
 	atomic_t stale_pending;
 	atomic_long_t stale_end;
@@ -155,5 +157,9 @@ int ptx_chrdev_context_remove_group(struct ptx_chrdev_context *chrdev_ctx,
 				    unsigned int minor_base);
 void ptx_chrdev_group_destroy(struct ptx_chrdev_group *chrdev_group);
 int ptx_chrdev_put_stream(struct ptx_chrdev *chrdev, void *buf, size_t len);
+/* 受信経路の回復不能な失敗を記録し、read() で待つ側を起こして失敗を返させる。次の受信開始で解除される。 */
+void ptx_chrdev_set_stream_error(struct ptx_chrdev *chrdev, int error);
+/* 記録した失敗を解除する。再選局で受信を再開するときにも、新しいポンプの起動前に呼ぶ。 */
+void ptx_chrdev_clear_stream_error(struct ptx_chrdev *chrdev);
 
 #endif

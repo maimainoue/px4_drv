@@ -443,7 +443,7 @@ if(BUILD_TESTING)
     target_include_directories(dt295_card_uart_test PRIVATE "${DRIVER_DIR}/common/dt295" "${DRIVER_DIR}/common/torne")
     add_test(NAME dt295_card_uart_test COMMAND dt295_card_uart_test)
 
-    # MB86 共通層 (模擬機材) の自動試験と、DT295 系コアの C++ からのリンク試験。
+    # MB86 系共通層 (GV-MVP/FZ 系、PIX-DT295 系、GV-MVP/XZ 系、torne) の模擬機材での自動試験。
     add_executable(mb86_core_test
         "${REPO_ROOT}/tests/mb86_core_test.c"
         "${DRIVER_DIR}/common/mb86/mb86_link.c"
@@ -464,7 +464,7 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/mb86/torne_mailbox.c"
         "${DRIVER_DIR}/common/mb86/torne_board.c"
         "${DRIVER_DIR}/common/mb86/torne_frontend.c")
-    # dt295_program_gen.h は旧 common/dt295 にも同名があるため、mb86 側を先に探させる
+    # 生成ヘッダー (dt295_program_gen.h、xz_program_gen.h) は旧層と同名のため、mb86 を先に探す
     target_include_directories(mb86_core_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
     add_test(NAME mb86_core_test COMMAND mb86_core_test)
 
