@@ -47,7 +47,7 @@ QRS-UT100B の系列に属する、地デジ単チューナーの機種です。
 | 内蔵カード | driver/common/hz2w (hz2w_card) | アドレス欄 (hz2w_card_init_addr) を追加し、0x48 で使う |
 | 周期処理のカード状態 | driver/common/hz2w (hz2w_keepalive_card_state_addr) | アドレスを渡す形を追加 |
 | 基板とフロントエンド | driver/common/mactv (mactv_core) | 新規。模擬機材の自動試験 (tests/mactv_core_test.c) まで |
-| Linux のデバイス | driver/linux (mactv_device、px4_usb の MACTV_USB_DEVICE) | 段階3で実装。QRS-UT100B のバックエンドと同じ形 (単チューナー、URB の輪、px4_card) で、デバイス名は mactvvideo。カーネル 6.1 でのモジュールのビルドを確認。実機確認は段階4 |
+| Linux のデバイス | driver/linux (mactv_device、px4_usb の MACTV_USB_DEVICE) | 段階3で実装。QRS-UT100B のバックエンドと同じ形 (単チューナー、URB の輪、px4_card) で、デバイス名は mactvvideo。段階4でカーネル経由の実機確認まで完了 |
 | ホストのデバイス | host/devices | 未実装 |
 
 ## px4_drv での実機確認 (段階2、2026-12-30)
@@ -71,7 +71,19 @@ QRS-UT100B の系列に属する、地デジ単チューナーの機種です。
   初回は、転送の境界ごとに FIFO が溢れて再同期が多発した (15 秒で 527 回)。
   カーネル側は URB の輪で受けるため、この問題はユーザーランド側の実装の話
 
+## カーネル経由の実機確認 (段階4、2026-12-30)
+
+VM の Linux (カーネル 6.1) で px4_drv を読み込み、/dev/mactvvideo0 と
+/dev/px4card 経由で確認した。確認できた事項:
+
+- モジュールの読み込みで機器が掴まれ、受信機とカードリーダーが登録される
+- カード (tools/px4card_test): ATR が一致し、往復 13 回が失敗なし
+- 受信 (tools/ptx_chrdev_test、ch27、15 秒): 161,748 パケット、TEI 0、
+  連続性の飛び 0、同期外れ 0。C/N の生値は 5403 (約 29.3 dB)
+- モジュールを外した後も機器は USB に残り、ユーザーランドの確認プログラムが
+  そのまま使えた (閉じる手順が効いている)
+
 ## 未確認の事項
 
 - 長時間の受信と、ch24 の受信量が少ない原因 (recasv でも未調査)
-- Linux／ホストのデバイス実装を通した確認 (段階3以降)
+- ホスト (DriverHost) 側のデバイス実装
