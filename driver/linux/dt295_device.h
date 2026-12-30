@@ -10,8 +10,8 @@
 #include <linux/spinlock.h>
 #include <linux/usb.h>
 
-#include "dt295_core.h"
 #include "itedtv_bus.h"
+#include "mb86_core.h"
 #include "px4_card.h"
 #include "ptx_chrdev.h"
 #include "torne_card.h"
@@ -37,7 +37,9 @@ struct dt295_device {
 	/* 制御転送の順番待ちの数。ポンプのスレッドは、待ちがいるとき次の周期を遅らせて譲る。 */
 	atomic_t control_waiters;
 	struct itedtv_bus stream_bus;
-	struct dt295_bridge bridge;
+	struct mb86_bridge bridge;
+	/* パケット交換の組の間、control_lock を持っているスレッド (mb86 ops の lock 用) */
+	struct task_struct *control_owner;
 	struct torne_card_port card_port;
 	struct px4_card *card;
 	struct torne_framer *framer;
@@ -48,12 +50,15 @@ struct dt295_device {
 	bool board_up;
 	bool ready;
 	bool capture_enabled;
+	bool stream_requested;
 	bool streaming;
 	/*
 	 * 切断または unbind の処理に入った。USB コアは disconnect の前に URB を止めるので、止める最中のポンプは待ち時間切れになる。
 	 * その失敗は想定内なので、エラーとして記録しない。
 	 */
 	bool stopping;
+	/* 停止と復元の処理中。制御ロックをシグナルで中断しない形で取る */
+	bool in_stop;
 	/* hook や窓を元へ戻せなかった。機材を挿し直すまで、受信を開始しない。 */
 	bool needs_replug;
 	/* 選局の後、最初にロックを確認した時刻。ロックの直後は、TMCC が確定するまで TEI 付きのパケットが出るので、受信の開始を遅らせる。 */

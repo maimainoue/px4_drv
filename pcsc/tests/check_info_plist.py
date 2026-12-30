@@ -34,8 +34,16 @@ for model, (vendor_name, product_name) in required.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'
 
-# DT195 は Linux の px4_drv だけが対応する (DriverHost_PX4 は未対応のため、Info-macos.plist には載せない)
-linux_only = {'PIX-DT195': ('USB_VID_PIXELA', 'USB_PID_PIX_DT195')}
+# Linux のカーネルドライバが px4card を登録し、Info-macos.plist には載せない機種
+# (DT195 は DriverHost_PX4 が未対応。FZ 系と GV-M2TV は、macOS のホストが内蔵カードをこの IFD ハンドラーでは扱わない)
+linux_only = {
+    'PIX-DT195': ('USB_VID_PIXELA', 'USB_PID_PIX_DT195'),
+    'GV-MVP/FZ': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_MVP_FZ'),
+    'GV-MVP/FZ/WH': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_MVP_FZ_WH'),
+    'GV-MVP/FZ-LO': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_MVP_FZ_LO'),
+    'GV-DTX051': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_DTX051'),
+    'GV-M2TV': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_M2TV'),
+}
 for model, (vendor_name, product_name) in linux_only.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'

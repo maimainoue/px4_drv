@@ -2,9 +2,11 @@
 /*
  * PIX-DT295 (06b8:103b、06b8:105c) と PIX-DT195 (06b8:103a) の Linux バックエンド (地上波)。
  *
- * 設計: dt295_kernel_design.md。USB の制御転送は共通層 (driver/common/dt295/) へ ops で渡す。
+ * USB の制御転送は MB86 系共通層 (driver/common/mb86/) へ ops で渡す (段階3で
+ * driver/common/dt295/ から差し替えた。共通層はユーザーランドの試験と共有する)。
  * TS は、機材内の自作プログラムが SDRAM のリングから bulk IN (0x81) へ送り、ホスト側のスレッドが
  * 書き込み位置と読み出し位置を窓越しに扱う。ストリームの整形は torne と同じ形式 (192 バイトのユニット)。
+ * probe では起動直後の照合 (mb86_check_fresh) に通った機材だけを受け付ける。
  */
 
 #include "print_format.h"
@@ -23,13 +25,20 @@
 #include <linux/usb.h>
 #include <linux/vmalloc.h>
 
-#include "dt295_card.h"
+#include "dt295_board.h"
+#include "dt295_frontend.h"
+#include "dt295_target.h"
+#include "mb86_card.h"
 #include "px4_device_params.h"
 #include "px4_usb_params.h"
 
 #define DT295_CTRL_TIMEOUT_MS 1000U
 #define DT295_CTRL_TIMEOUT_MAX_MS 5000U
 #define DT295_STREAM_ENDPOINT 0x81U
+#define DT295_PACKET_BYTES 512U		/* PUMP の 1 単位 */
+#define DT295_PUMP_UNIT_PACKETS 16U	/* PUMP は 16 単位の倍数で送らせる */
+#define DT295_PUMP_MAX_PACKETS 128U
+#define DT295_TS_PACKET_SIZE 188U
 /* 非同期転送は 8 KiB (16 パケット) の 16 本。512 バイトずつの同期読み出しは、約 29 Mbps で頭打ちになる。 */
 #define DT295_STREAM_URB_SIZE (DT295_PACKET_BYTES * DT295_PUMP_UNIT_PACKETS)
 #define DT295_STREAM_URB_NUM 16U
@@ -70,7 +79,10 @@ static int dt295_usb_control(struct dt295_device *device, u8 request_type, u16 v
 		 * 転送そのものの期限は、ロックを取った後に決める。
 		 */
 		atomic_inc(&device->control_waiters);
-		if (mutex_lock_interruptible(&device->control_lock)) {
+		if (READ_ONCE(device->in_stop)) {
+			/* 停止と復元の経路は、シグナルで中断しない */
+			mutex_lock(&device->control_lock);
+		} else if (mutex_lock_interruptible(&device->control_lock)) {
 			atomic_dec(&device->control_waiters);
 			return -ERESTARTSYS;
 		}
@@ -112,13 +124,11 @@ out_unlock:
 
 static int dt295_ops_control(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len, unsigned int timeout_ms)
 {
-	return dt295_usb_control(priv, request_type, value, index, buf, len, timeout_ms, false);
-}
+	struct dt295_device *device = priv;
 
-static int dt295_ops_control_locked(void *priv, u8 request_type, u16 value, u16 index, void *buf, u16 len,
-				    unsigned int timeout_ms)
-{
-	return dt295_usb_control(priv, request_type, value, index, buf, len, timeout_ms, true);
+	/* パケット交換の組の中 (ops の lock を持っている) では、ロックを取り直さない */
+	return dt295_usb_control(device, request_type, value, index, buf, len, timeout_ms,
+				 READ_ONCE(device->control_owner) == current);
 }
 
 static int dt295_ops_lock(void *priv)
@@ -126,7 +136,9 @@ static int dt295_ops_lock(void *priv)
 	struct dt295_device *device = priv;
 
 	atomic_inc(&device->control_waiters);
-	if (mutex_lock_interruptible(&device->control_lock)) {
+	if (READ_ONCE(device->in_stop)) {
+		mutex_lock(&device->control_lock);
+	} else if (mutex_lock_interruptible(&device->control_lock)) {
 		atomic_dec(&device->control_waiters);
 		return -ERESTARTSYS;
 	}
@@ -135,6 +147,7 @@ static int dt295_ops_lock(void *priv)
 		mutex_unlock(&device->control_lock);
 		return -ENODEV;
 	}
+	WRITE_ONCE(device->control_owner, current);
 	return 0;
 }
 
@@ -142,6 +155,7 @@ static void dt295_ops_unlock(void *priv)
 {
 	struct dt295_device *device = priv;
 
+	WRITE_ONCE(device->control_owner, NULL);
 	mutex_unlock(&device->control_lock);
 }
 
@@ -166,26 +180,25 @@ static void dt295_ops_log(void *priv, int level, const char *format, ...)
 	va_start(args, format);
 	vaf.fmt = format;
 	vaf.va = &args;
-	if (level <= DT295_LOG_ERR && READ_ONCE(device->stopping))
+	if (level <= MB86_LOG_ERR && READ_ONCE(device->stopping))
 		dev_dbg(device->dev, "%pV\n", &vaf);
-	else if (level <= DT295_LOG_ERR)
+	else if (level <= MB86_LOG_ERR)
 		dev_err(device->dev, "%pV\n", &vaf);
 	else
 		dev_info(device->dev, "%pV\n", &vaf);
 	va_end(args);
 }
 
-static const struct dt295_ops dt295_operations = {
+static const struct mb86_ops dt295_operations = {
 	.control = dt295_ops_control,
-	.lock = dt295_ops_lock,
-	.unlock = dt295_ops_unlock,
-	.control_locked = dt295_ops_control_locked,
 	.msleep = dt295_ops_msleep,
 	.now_ms = dt295_ops_now_ms,
 	.log = dt295_ops_log,
+	.lock = dt295_ops_lock,
+	.unlock = dt295_ops_unlock,
 };
 
-/* ---- カード (UART は torne と同じ配置。電源投入と検出は dt295_card.c) ---- */
+/* ---- カード (UART は torne と同じ配置。電源投入と検出は mb86_card) ---- */
 
 static int dt295_card_read32(void *context, u32 address, u32 *value, unsigned int timeout_ms)
 {
@@ -273,7 +286,7 @@ static int dt295_card_power_off(void *context)
 	struct dt295_device *device = context;
 
 	/* USB 切断後は、解放済みの機材へ転送しない。 */
-	return !atomic_read(&device->available) ? 0 : dt295_card_power_down(&device->card_port);
+	return !atomic_read(&device->available) ? 0 : mb86_card_power_down(&device->bridge);
 }
 
 static int dt295_backend_card_set_timeout(void *context, u32 timeout_ms)
@@ -287,14 +300,14 @@ static int dt295_backend_card_detect(void *context, bool *present)
 {
 	struct dt295_device *device = context;
 
-	return dt295_card_detect(&device->card_port, present);
+	return mb86_card_detect(&device->bridge, &mb86_dt295_target, present);
 }
 
 static int dt295_backend_card_reset(void *context)
 {
 	struct dt295_device *device = context;
 
-	return dt295_card_reset(&device->card_port);
+	return mb86_card_reset(&device->bridge, &mb86_dt295_target);
 }
 
 static int dt295_backend_card_set_baudrate(void *context, u32 baudrate)
@@ -383,18 +396,18 @@ static int dt295_pump_thread(void *data)
 	int errors = 0;
 
 	while (!kthread_should_stop()) {
-		u32 wptr, avail, packets, floor_pos;
+		u32 wptr, avail, packets, floor_pos, sent = 0, next = 0;
 		int ret;
 
-		ret = dt295_cap_wptr(&device->bridge, &wptr);
+		ret = mb86_dt295_cap_wptr(&device->bridge, &wptr);
 		if (ret) {
 			if (!atomic_read(&device->available) || ++errors >= DT295_PUMP_ERROR_LIMIT)
 				break;
 			msleep(5);
 			continue;
 		}
-		wptr %= DT295_RING_SIZE;
-		avail = (wptr + DT295_RING_SIZE - ring_pos) % DT295_RING_SIZE;
+		wptr %= MB86_DT295_RING_SIZE;
+		avail = (wptr + MB86_DT295_RING_SIZE - ring_pos) % MB86_DT295_RING_SIZE;
 		packets = avail / DT295_PACKET_BYTES / DT295_PUMP_UNIT_PACKETS * DT295_PUMP_UNIT_PACKETS;
 		if (!packets) {
 			usleep_range(1000, 2000);
@@ -402,17 +415,25 @@ static int dt295_pump_thread(void *data)
 		}
 		if (packets > DT295_PUMP_MAX_PACKETS)
 			packets = DT295_PUMP_MAX_PACKETS;
-		ret = dt295_prog_pump(&device->bridge, ring_pos, packets);
+		ret = mb86_pump(&device->bridge, packets, 0x200000, MB86_DT295_RING_CPU + ring_pos, &sent, &next);
 		if (ret) {
+			if (sent && next >= MB86_DT295_RING_CPU && next - MB86_DT295_RING_CPU < MB86_DT295_RING_SIZE) {
+				/* 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+				 * 機材が返した次の位置 (CPU アドレス) から続ける */
+				ring_pos = next - MB86_DT295_RING_CPU;
+				floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
+				if (floor_pos != rptr && !mb86_dt295_cap_set_rptr(&device->bridge, floor_pos))
+					rptr = floor_pos;
+			}
 			if (!atomic_read(&device->available) || ++errors >= DT295_PUMP_ERROR_LIMIT)
 				break;
 			continue;
 		}
 		errors = 0;
-		ring_pos = (ring_pos + packets * DT295_PACKET_BYTES) % DT295_RING_SIZE;
-		floor_pos = ring_pos / DT295_UNIT_SIZE * DT295_UNIT_SIZE;
+		ring_pos = (ring_pos + packets * DT295_PACKET_BYTES) % MB86_DT295_RING_SIZE;
+		floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
 		if (floor_pos != rptr) {
-			ret = dt295_cap_set_rptr(&device->bridge, floor_pos);
+			ret = mb86_dt295_cap_set_rptr(&device->bridge, floor_pos);
 			if (ret) {
 				if (!atomic_read(&device->available) || ++errors >= DT295_PUMP_ERROR_LIMIT)
 					break;
@@ -423,9 +444,12 @@ static int dt295_pump_thread(void *data)
 		if (atomic_read(&device->control_waiters))
 			usleep_range(300, 400);
 	}
-	if (!kthread_should_stop() && !READ_ONCE(device->stopping))
+	if (!kthread_should_stop() && !READ_ONCE(device->stopping)) {
 		dev_err(device->dev, "DT295 pump thread stopped on errors (device %s)\n",
 			atomic_read(&device->available) ? "available" : "removed");
+		/* 読み出し側が待ち続けないよう、失敗を記録する */
+		ptx_chrdev_set_stream_error(device->chrdev, -EIO);
+	}
 	/* kthread_stop() が来るまで待つ (自分で終了すると、kthread_stop() が解放済みの領域に触れる) */
 	while (!kthread_should_stop())
 		msleep(10);
@@ -475,8 +499,11 @@ static int dt295_start_stream(struct dt295_device *device)
 	if (device->lock_seen) {
 		unsigned long until = device->lock_time + msecs_to_jiffies(DT295_LOCK_SETTLE_MS);
 
-		if (time_before(jiffies, until))
-			msleep(jiffies_to_msecs(until - jiffies));
+		unsigned long now = jiffies;
+
+		/* 判定と減算で同じ値を読む (間に期限を過ぎると差が折り返し、極端に長い msleep になる) */
+		if (time_before(now, until))
+			msleep(jiffies_to_msecs(until - now));
 	}
 	if (!device->framer) {
 		device->framer = kvzalloc(sizeof(*device->framer), GFP_KERNEL);
@@ -491,10 +518,14 @@ static int dt295_start_stream(struct dt295_device *device)
 	}
 	dt295_stream_reset(device);
 	dt295_drain_stream(device);
-	ret = dt295_cap_start(&device->bridge);
+	ret = mb86_dt295_cap_start(&device->bridge);
 	if (ret)
 		return ret;
-	ret = dt295_prog_install(&device->bridge);
+	/* 再選局での再開でも、前の受信で記録した失敗を持ち越さない */
+	ptx_chrdev_clear_stream_error(device->chrdev);
+	/* 導入と、その失敗時の復元は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
+	ret = mb86_prog_install(&device->bridge, &mb86_dt295_target);
 	if (ret)
 		goto fail_capture;
 	ret = itedtv_bus_start_streaming(&device->stream_bus, dt295_stream_handler, device);
@@ -507,10 +538,11 @@ static int dt295_start_stream(struct dt295_device *device)
 		goto fail_urb;
 	}
 	/* ライタは、読み出し側が動いてから開始する (先に開始すると、約 50 ms でリングが 1 周して、未読のデータを上書きする) */
-	ret = dt295_cap_run(&device->bridge);
+	ret = mb86_dt295_cap_run(&device->bridge);
 	if (ret)
 		goto fail_pump;
 	device->streaming = true;
+	WRITE_ONCE(device->in_stop, false);
 	return 0;
 
 fail_pump:
@@ -519,11 +551,12 @@ fail_pump:
 fail_urb:
 	itedtv_bus_stop_streaming(&device->stream_bus);
 fail_program:
-	if (dt295_prog_remove(&device->bridge))
+	if (mb86_prog_remove(&device->bridge))
 		device->needs_replug = true;
 fail_capture:
-	dt295_cap_stop(&device->bridge);
-	dt295_window_restore(&device->bridge);
+	mb86_dt295_cap_stop(&device->bridge);
+	mb86_dt295_window_restore_base(&device->bridge);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
@@ -532,6 +565,8 @@ static int dt295_stop_stream(struct dt295_device *device)
 {
 	int ret = 0, step;
 
+	/* 停止と復元の経路は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	if (device->pump_task) {
 		kthread_stop(device->pump_task);
 		device->pump_task = NULL;
@@ -540,16 +575,16 @@ static int dt295_stop_stream(struct dt295_device *device)
 		ret = itedtv_bus_stop_streaming(&device->stream_bus);
 	if (device->streaming && atomic_read(&device->available)) {
 		/* ライタを止めて、hook を先に元へ戻し、本体の領域を戻し、最後に窓を戻す */
-		step = dt295_cap_stop(&device->bridge);
+		step = mb86_dt295_cap_stop(&device->bridge);
 		if (!ret)
 			ret = step;
-		step = dt295_prog_remove(&device->bridge);
+		step = mb86_prog_remove(&device->bridge);
 		if (step) {
 			device->needs_replug = true;
 			if (!ret)
 				ret = step;
 		}
-		step = dt295_window_restore(&device->bridge);
+		step = mb86_dt295_window_restore_base(&device->bridge);
 		if (step) {
 			device->needs_replug = true;
 			if (!ret)
@@ -558,6 +593,7 @@ static int dt295_stop_stream(struct dt295_device *device)
 	}
 	device->streaming = false;
 	dt295_stream_reset(device);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
@@ -594,6 +630,7 @@ static int dt295_chrdev_release(struct ptx_chrdev *chrdev)
 
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	dt295_stop_stream(device);
 	mutex_unlock(&device->operation_lock);
 	kref_put(&device->kref, dt295_device_release);
@@ -613,15 +650,18 @@ static int dt295_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *
 		ret = -ENODEV;
 		goto out;
 	}
-	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う */
-	resume = device->streaming;
+	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う。
+	 * 再開の要否は受信の要求で判断する (再開に失敗しても、次の選局で再開を試す) */
+	resume = READ_ONCE(device->stream_requested);
 	if (resume)
 		dt295_stop_stream(device);
 	device->lock_seen = false;
-	ret = dt295_fe_tune(&device->bridge, params->freq);
+	ret = mb86_dt295_fe_tune_freq(&device->bridge, params->freq);
 	if (resume) {
 		const int restart_ret = dt295_start_stream(device);
 
+		if (restart_ret)
+			ptx_chrdev_set_stream_error(device->chrdev, restart_ret);
 		if (!ret)
 			ret = restart_ret;
 	}
@@ -639,7 +679,7 @@ static int dt295_chrdev_check_lock(struct ptx_chrdev *chrdev, bool *locked)
 		return -EINVAL;
 	*locked = false;
 	mutex_lock(&device->operation_lock);
-	ret = atomic_read(&device->available) && device->ready ? dt295_fe_locked(&device->bridge, locked) : -ENODEV;
+	ret = atomic_read(&device->available) && device->ready ? mb86_dt295_fe_locked(&device->bridge, locked) : -ENODEV;
 	if (!ret && *locked && !device->lock_seen) {
 		device->lock_seen = true;
 		device->lock_time = jiffies;
@@ -660,6 +700,7 @@ static int dt295_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 	int ret = 0;
 
 	mutex_lock(&device->operation_lock);
+	WRITE_ONCE(device->stream_requested, capture);
 	if (capture) {
 		if (!atomic_read(&device->available) || !device->ready) {
 			ret = -ENODEV;
@@ -691,11 +732,11 @@ static int dt295_chrdev_read_cnr_raw(struct ptx_chrdev *chrdev, u32 *value)
 	if (!atomic_read(&device->available) || !device->ready) {
 		ret = -ENODEV;
 	} else {
-		ret = dt295_fe_locked(&device->bridge, &locked);
+		ret = mb86_dt295_fe_locked(&device->bridge, &locked);
 		if (!ret && !locked)
 			ret = -EAGAIN;
 		if (!ret)
-			ret = dt295_fe_cnr_raw(&device->bridge, value);
+			ret = mb86_dt295_fe_signal_raw(&device->bridge, value);
 	}
 	mutex_unlock(&device->operation_lock);
 	return ret;
@@ -790,15 +831,21 @@ int dt295_device_init(struct dt295_device *device, struct device *dev, struct us
 	device->bus_initialized = true;
 	/* 起動中も制御転送を受け付ける。probe 失敗時は fail_bus で戻す。 */
 	atomic_set(&device->available, 1);
-	dt295_bridge_init(&device->bridge, &dt295_operations, device);
+	mb86_bridge_init(&device->bridge, &dt295_operations, device);
 	torne_card_port_init(&device->card_port, &dt295_card_io_operations, device);
-	ret = dt295_board_open(&device->bridge);
+	/* mb86 方式は起動直後の機材だけを受け付ける (使用中・使用済みには何も書かない) */
+	ret = mb86_check_fresh(&device->bridge, &mb86_dt295_target);
+	if (ret) {
+		dev_err(dev, "DT295 is not in the fresh boot0 state (%d); replug the device\n", ret);
+		goto fail_bus;
+	}
+	ret = mb86_dt295_board_open(&device->bridge);
 	if (ret) {
 		dev_err(dev, "DT295 board setup failed: %d\n", ret);
 		goto fail_bus;
 	}
 	device->board_up = true;
-	ret = dt295_fe_init(&device->bridge);
+	ret = mb86_dt295_fe_init(&device->bridge);
 	if (ret) {
 		dev_err(dev, "DT295 frontend initialization failed: %d\n", ret);
 		goto fail_bus;
@@ -841,9 +888,9 @@ int dt295_device_init(struct dt295_device *device, struct device *dev, struct us
 		const u16 product = le16_to_cpu(usb_dev->descriptor.idProduct);
 
 		dev_info(dev, "DT295 %s (%04x:%04x) receiver registered (bulk IN 0x81)\n",
-			 product == DT295_USB_PRODUCT_REV01 ? "Rev.01" :
-			 product == DT295_USB_PRODUCT_REV02 ? "Rev.02" :
-			 product == DT295_USB_PRODUCT_DT195 ? "(PIX-DT195)" : "unknown revision",
+			 product == MB86_DT295_USB_PRODUCT_REV01 ? "Rev.01" :
+			 product == MB86_DT295_USB_PRODUCT_REV02 ? "Rev.02" :
+			 product == MB86_DT195_USB_PRODUCT ? "(PIX-DT195)" : "unknown revision",
 			 le16_to_cpu(usb_dev->descriptor.idVendor), product);
 	}
 	return 0;
@@ -875,6 +922,7 @@ void dt295_device_term(struct dt295_device *device)
 	device->card = NULL;
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	dt295_stop_stream(device);
 	atomic_xchg(&device->available, 0);
 	mutex_unlock(&device->operation_lock);
