@@ -13,14 +13,20 @@
 #include "itedtv_bus.h"
 #include "torne_card.h"
 #include "torne_core.h"
-#include "dt295_card.h"
-#include "dt295_core.h"
+#include "mb86_core.h"
+#include "mb86_card.h"
+#include "dt295_target.h"
+#include "dt295_board.h"
+#include "dt295_frontend.h"
 
 namespace px4 {
 
 /*
- * PIXELA PIX-DT295 (USB 06b8:103b / 06b8:105c) のホスト側の実装 (地上波 1 受信機と内蔵カード)。
- * 公式ファームウェアを使わず、共通層 (driver/common/dt295) がホストから SoC を直接操作する。
+ * PIXELA PIX-DT295 (USB 06b8:103b / 06b8:105c) と PIX-DT195 (06b8:103a) のホスト側の実装
+ * (地上波 1 受信機と内蔵カード)。
+ * 公式ファームウェアを使わず、MB86 共通層 (driver/common/mb86) がホストから boot0 を直接操作する。
+ * Linux のカーネル版 (driver/linux/dt295_device.c) と同じ共通層と記述子 (mb86_dt295_target) を使う。
+ * カードの検出と電源列は mb86_card、ATR と T=1 は torne_card のポート層が担当する。
  * 設計と検証の範囲は docs/devices/dt295.md を参照。
  */
 class Dt295Device final : public DeviceBase {
@@ -49,8 +55,6 @@ private:
 
 	static int ControlCallback(void *context, u8 request_type, u16 value,
 		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
-	static int ControlLockedCallback(void *context, u8 request_type, u16 value,
-		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
 	static int LockCallback(void *context);
 	static void UnlockCallback(void *context);
 	static void SleepCallback(void *context, unsigned int milliseconds);
@@ -66,9 +70,13 @@ private:
 	static u64 CardNowCallback(void *context);
 	static int StreamHandler(void *context, void *data, u32 size);
 
-	/* locked が真のときは、呼び出し側が control_mutex_ を保持している (ポンプの要求と応答の組。LockCallback で取る)。 */
+	/*
+	 * パケット交換の組の間は、共通層が LockCallback / UnlockCallback で control_mutex_ を保持したまま
+	 * ControlCallback を呼ぶ。同じスレッドからの再入を許すため、control_mutex_ は recursive にしてある
+	 * (カーネル版が制御転送の所有スレッドを確認してロックを取り直さないのと同じ契約)。
+	 */
 	int Control(u8 request_type, u16 value, u16 index, void *buffer, u16 length,
-		    unsigned int timeout_ms = 0, bool locked = false);
+		    unsigned int timeout_ms = 0);
 	int CardRead32(u32 address, u32 *value, unsigned int timeout_ms);
 	int CardWrite32(u32 address, u32 value, unsigned int timeout_ms);
 	unsigned int ControlTimeout() const noexcept;
@@ -82,7 +90,7 @@ private:
 	 * 制御転送を 1 つずつ通す。PIX-DT295 のポンプの要求と応答は、同じ 64 バイトの場所 (0xC4620) を通るので、
 	 * 組の間は、共通層が lock / unlock で保持する (組の間に別の制御転送が入ると壊れる)。
 	 */
-	std::timed_mutex control_mutex_;
+	std::recursive_timed_mutex control_mutex_;
 	std::mutex card_uart_mutex_;
 	/*
 	 * OpenCard() と CloseCard() を直列化する。CloseCard() の電源断が済む前に次のセッションが開いて電源を入れると、
@@ -92,7 +100,7 @@ private:
 	std::mutex card_session_mutex_;
 	std::unique_ptr<Receiver> receiver_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
-	struct dt295_bridge bridge_ = {};
+	struct mb86_bridge bridge_ = {};
 	struct torne_card_port card_port_ = {};
 	struct torne_framer framer_ = {};
 	struct itedtv_bus stream_bus_ = {};
