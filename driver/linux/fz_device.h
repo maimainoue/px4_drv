@@ -32,10 +32,15 @@ struct fz_device {
 	/* ptx_chrdev の open / release / tune / set_capture / 読み出しを直列化する */
 	struct mutex operation_lock;
 	/*
-	 * USB 制御転送を 1 つずつ通す。ポンプの要求と応答は同じ staging を通る組なので、組の間は保持しない
-	 * (mb86_exchange が 1 回の交換で完結する)。カードの転送は、ポンプの転送の合間に割り込める。
+	 * USB 制御転送を 1 つずつ通す。パケット交換の組の間は、mb86 ops の lock で保持する
+	 * (組の最後の書き込みと応答の読みの間に別の読みが入ると、本体が staging の先頭語を
+	 * 通常コピーの対象として上書きし、交換が壊れるため)。カードの転送は組の外で割り込める。
 	 */
 	struct mutex control_lock;
+	/* 制御ロックを待っている数 (ポンプのスレッドが譲れるように数える) */
+	atomic_t control_waiters;
+	/* パケット交換の組の間、control_lock を持っているスレッド (mb86 ops の lock 用) */
+	struct task_struct *control_owner;
 	struct mutex card_uart_lock;
 	struct itedtv_bus stream_bus;
 	struct mb86_bridge bridge;
@@ -52,6 +57,8 @@ struct fz_device {
 	bool streaming;
 	/* 切断または unbind の処理に入った (xz_device と同じ理由で、止める最中の失敗をエラーとして記録しない) */
 	bool stopping;
+	/* 停止と復元の処理中。制御ロックをシグナルで中断しない形で取る */
+	bool in_stop;
 	/* hook を元へ戻せなかった。機材を挿し直すまで、受信を開始しない */
 	bool needs_replug;
 	/* 選局の後、最初にロックを確認した時刻 (復調が安定するまで受信の開始を遅らせる) */

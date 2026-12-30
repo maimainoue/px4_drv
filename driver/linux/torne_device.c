@@ -85,8 +85,12 @@ static int torne_usb_control(struct torne_device *device, u8 request_type, u16 v
 	 * ポンプのスレッドの 1 周期とカードの転送が衝突するたびに伸び、リングが溢れる (DT295 の実機で確認)。
 	 * 待つ時間は、ロックを持つ側の転送の期限 (最長 TORNE_CTRL_TIMEOUT_MAX_MS) で抑えられる。転送そのものの期限は、ロックを取った後に決める。
 	 */
-	if (mutex_lock_interruptible(&device->control_lock))
+	if (READ_ONCE(device->in_stop)) {
+		/* 停止と復元の経路は、シグナルで中断しない */
+		mutex_lock(&device->control_lock);
+	} else if (mutex_lock_interruptible(&device->control_lock)) {
 		return -ERESTARTSYS;
+	}
 	if (!atomic_read(&device->available)) {
 		mutex_unlock(&device->control_lock);
 		return -ENODEV;
@@ -375,6 +379,14 @@ static int torne_pump_thread(void *data)
 			u32 sent = 0, next = 0;
 
 			ret = mb86_torne_pump(&device->bridge, packets, TORNE_PUMP_WAIT_LIMIT, TORNE_RING_BASE + ring_pos, &sent, &next);
+			if (ret && sent && next >= TORNE_RING_BASE && next - TORNE_RING_BASE < TORNE_RING_SIZE) {
+				/* 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+				 * 機材が返した次の位置 (CPU アドレス) から続ける */
+				ring_pos = next - TORNE_RING_BASE;
+				floor_pos = ring_pos / TORNE_UNIT_SIZE * TORNE_UNIT_SIZE;
+				if (floor_pos != rptr && !mb86_torne_cap_set_rptr(&device->bridge, floor_pos))
+					rptr = floor_pos;
+			}
 		}
 		if (ret) {
 			if (!atomic_read(&device->available) || ++errors >= TORNE_PUMP_ERROR_LIMIT)
@@ -394,9 +406,12 @@ static int torne_pump_thread(void *data)
 			rptr = floor_pos;
 		}
 	}
-	if (!kthread_should_stop() && !READ_ONCE(device->stopping))
+	if (!kthread_should_stop() && !READ_ONCE(device->stopping)) {
 		dev_err(device->dev, "torne pump thread stopped on errors (device %s)\n",
 			atomic_read(&device->available) ? "available" : "removed");
+		/* 読み出し側が待ち続けないよう、失敗を記録する */
+		ptx_chrdev_set_stream_error(device->chrdev, -EIO);
+	}
 	/* kthread_stop() が来るまで待つ (自分で終了すると、kthread_stop() が解放済みの領域に触れる) */
 	while (!kthread_should_stop())
 		msleep(10);
@@ -445,8 +460,11 @@ static int torne_start_stream(struct torne_device *device)
 	if (device->lock_seen) {
 		unsigned long until = device->lock_time + msecs_to_jiffies(TORNE_LOCK_SETTLE_MS);
 
-		if (time_before(jiffies, until))
-			msleep(jiffies_to_msecs(until - jiffies));
+		unsigned long now = jiffies;
+
+		/* 判定と減算で同じ値を読む (間に期限を過ぎると差が折り返し、極端に長い msleep になる) */
+		if (time_before(now, until))
+			msleep(jiffies_to_msecs(until - now));
 	}
 	if (!device->framer) {
 		device->framer = kvzalloc(sizeof(*device->framer), GFP_KERNEL);
@@ -489,8 +507,10 @@ fail_pump:
 fail_urb:
 	itedtv_bus_stop_streaming(&device->stream_bus);
 fail_program:
+	WRITE_ONCE(device->in_stop, true);
 	if (mb86_prog_remove(&device->bridge))
 		device->needs_replug = true;
+	WRITE_ONCE(device->in_stop, false);
 fail_capture:
 	mb86_torne_cap_stop(&device->bridge);
 	return ret;
@@ -501,6 +521,8 @@ static int torne_stop_stream(struct torne_device *device)
 {
 	int ret = 0, step;
 
+	/* 停止と復元の経路は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	if (device->pump_task) {
 		kthread_stop(device->pump_task);
 		device->pump_task = NULL;
@@ -521,6 +543,7 @@ static int torne_stop_stream(struct torne_device *device)
 	}
 	device->streaming = false;
 	torne_stream_reset(device);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 

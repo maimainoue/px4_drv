@@ -79,7 +79,10 @@ static int dt295_usb_control(struct dt295_device *device, u8 request_type, u16 v
 		 * 転送そのものの期限は、ロックを取った後に決める。
 		 */
 		atomic_inc(&device->control_waiters);
-		if (mutex_lock_interruptible(&device->control_lock)) {
+		if (READ_ONCE(device->in_stop)) {
+			/* 停止と復元の経路は、シグナルで中断しない */
+			mutex_lock(&device->control_lock);
+		} else if (mutex_lock_interruptible(&device->control_lock)) {
 			atomic_dec(&device->control_waiters);
 			return -ERESTARTSYS;
 		}
@@ -133,7 +136,9 @@ static int dt295_ops_lock(void *priv)
 	struct dt295_device *device = priv;
 
 	atomic_inc(&device->control_waiters);
-	if (mutex_lock_interruptible(&device->control_lock)) {
+	if (READ_ONCE(device->in_stop)) {
+		mutex_lock(&device->control_lock);
+	} else if (mutex_lock_interruptible(&device->control_lock)) {
 		atomic_dec(&device->control_waiters);
 		return -ERESTARTSYS;
 	}
@@ -412,6 +417,14 @@ static int dt295_pump_thread(void *data)
 			packets = DT295_PUMP_MAX_PACKETS;
 		ret = mb86_pump(&device->bridge, packets, 0x200000, MB86_DT295_RING_CPU + ring_pos, &sent, &next);
 		if (ret) {
+			if (sent && next >= MB86_DT295_RING_CPU && next - MB86_DT295_RING_CPU < MB86_DT295_RING_SIZE) {
+				/* 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+				 * 機材が返した次の位置 (CPU アドレス) から続ける */
+				ring_pos = next - MB86_DT295_RING_CPU;
+				floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
+				if (floor_pos != rptr && !mb86_dt295_cap_set_rptr(&device->bridge, floor_pos))
+					rptr = floor_pos;
+			}
 			if (!atomic_read(&device->available) || ++errors >= DT295_PUMP_ERROR_LIMIT)
 				break;
 			continue;
@@ -431,9 +444,12 @@ static int dt295_pump_thread(void *data)
 		if (atomic_read(&device->control_waiters))
 			usleep_range(300, 400);
 	}
-	if (!kthread_should_stop() && !READ_ONCE(device->stopping))
+	if (!kthread_should_stop() && !READ_ONCE(device->stopping)) {
 		dev_err(device->dev, "DT295 pump thread stopped on errors (device %s)\n",
 			atomic_read(&device->available) ? "available" : "removed");
+		/* 読み出し側が待ち続けないよう、失敗を記録する */
+		ptx_chrdev_set_stream_error(device->chrdev, -EIO);
+	}
 	/* kthread_stop() が来るまで待つ (自分で終了すると、kthread_stop() が解放済みの領域に触れる) */
 	while (!kthread_should_stop())
 		msleep(10);
@@ -483,8 +499,11 @@ static int dt295_start_stream(struct dt295_device *device)
 	if (device->lock_seen) {
 		unsigned long until = device->lock_time + msecs_to_jiffies(DT295_LOCK_SETTLE_MS);
 
-		if (time_before(jiffies, until))
-			msleep(jiffies_to_msecs(until - jiffies));
+		unsigned long now = jiffies;
+
+		/* 判定と減算で同じ値を読む (間に期限を過ぎると差が折り返し、極端に長い msleep になる) */
+		if (time_before(now, until))
+			msleep(jiffies_to_msecs(until - now));
 	}
 	if (!device->framer) {
 		device->framer = kvzalloc(sizeof(*device->framer), GFP_KERNEL);
@@ -527,8 +546,10 @@ fail_pump:
 fail_urb:
 	itedtv_bus_stop_streaming(&device->stream_bus);
 fail_program:
+	WRITE_ONCE(device->in_stop, true);
 	if (mb86_prog_remove(&device->bridge))
 		device->needs_replug = true;
+	WRITE_ONCE(device->in_stop, false);
 fail_capture:
 	mb86_dt295_cap_stop(&device->bridge);
 	mb86_dt295_window_restore_base(&device->bridge);
@@ -540,6 +561,8 @@ static int dt295_stop_stream(struct dt295_device *device)
 {
 	int ret = 0, step;
 
+	/* 停止と復元の経路は、シグナルで中断しない */
+	WRITE_ONCE(device->in_stop, true);
 	if (device->pump_task) {
 		kthread_stop(device->pump_task);
 		device->pump_task = NULL;
@@ -566,6 +589,7 @@ static int dt295_stop_stream(struct dt295_device *device)
 	}
 	device->streaming = false;
 	dt295_stream_reset(device);
+	WRITE_ONCE(device->in_stop, false);
 	return ret;
 }
 
