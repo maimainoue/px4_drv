@@ -8,7 +8,8 @@
 #include <cstdio>
 #include <limits>
 #include <new>
-#include <thread>
+#include <stdexcept>
+#include <system_error>
 
 #if defined(__APPLE__) || defined(PX4_USERLAND)
 #include <libusb.h>
@@ -20,13 +21,26 @@
 namespace px4 {
 namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
-	constexpr unsigned int kStreamBufferSize = 1536 * 32;
+	/* PUMP の 1 単位は 512 バイト。ポンプは 16 単位の倍数で送らせる (カーネル版と同じ値)。 */
+	constexpr unsigned int kPumpPacketBytes = 512;
+	constexpr unsigned int kPumpUnitPackets = 16;
+	constexpr unsigned int kPumpMaxPackets = 128;
+	/* ポンプの待ちの上限 (回)。recmb86 の torne 実測値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
+	constexpr u32 kPumpWaitLimit = 0x200000u;
+	/* 非同期の読み出しは 8 KiB (16 パケット) の 16 本。ポンプのパケット数を 16 の倍数にして、読み出しの境界に合わせる。 */
+	constexpr unsigned int kStreamBufferSize = kPumpPacketBytes * kPumpUnitPackets;
 	constexpr std::uint8_t kStreamEndpoint = 0x81;
+	constexpr unsigned int kDrainMaxReads = 16;
+	constexpr unsigned int kDrainTimeoutMs = 20;
+	constexpr int kPumpErrorLimit = 3;
+	/* ロックしてから復調が安定するまでの待ち (カーネル版、ユーザーランドの record 試験と同じ 500 ms) */
+	constexpr unsigned int kLockSettleMs = 500;
 }
 
 class TorneDevice::Receiver final : public ReceiverBase {
 public:
 	explicit Receiver(TorneDevice &parent) : ReceiverBase(0), parent_(parent) {}
+	~Receiver() override;
 	int Open() override;
 	void Close() override;
 	int CheckLock(bool &locked) override;
@@ -72,18 +86,23 @@ int TorneDevice::Init()
 #endif
 	const auto &config = device_def_.configs;
 	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
-	max_urbs_ = util::wtoui(config.Get(L"TorneMaxUrbs", L"8"));
+	max_urbs_ = util::wtoui(config.Get(L"TorneMaxUrbs", L"16"));
 	if (!packets || packets > (std::numeric_limits<std::uint32_t>::max)() / 188U ||
 	    !max_urbs_ || max_urbs_ > 64)
 		return -EINVAL;
 	receiver_packets_ = packets;
 
-	static const struct torne_ops ops = {
+	/*
+	 * 郵便受けの操作は 1 転送ずつ完結するので、mb86_ops の lock / unlock は渡さない
+	 * (カーネル版の torne_operations、ユーザーランドの record 試験と同じ)。
+	 */
+	static const struct mb86_ops ops = {
 		&TorneDevice::ControlCallback,
-		&TorneDevice::BulkCallback,
 		&TorneDevice::SleepCallback,
 		&TorneDevice::NowCallback,
 		&TorneDevice::LogCallback,
+		nullptr,
+		nullptr,
 	};
 	static const struct torne_card_io_ops card_io_ops = {
 		&TorneDevice::CardRead32Callback,
@@ -91,31 +110,34 @@ int TorneDevice::Init()
 		&TorneDevice::CardLockCallback,
 		&TorneDevice::CardUnlockCallback,
 		&TorneDevice::CardSleepCallback,
-		&TorneDevice::NowCallback,
+		&TorneDevice::CardNowCallback,
 	};
-	torne_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&bridge_, &ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
-	int ret = torne_bridge_start(&bridge_);
+
+	/*
+	 * 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化。
+	 * 起動直後の照合 (mb86_check_fresh) に通らなければ、機材へは何も書いていない。
+	 * -ENODEV (別の版) と -EBUSY (起動直後でない) は、この機材だけを使えない状態にして、DriverHost と他の機種は止めない。
+	 */
+	int ret = mb86_check_fresh(&bridge_, &mb86_torne_target);
 	if (ret) {
-		msg_err("torne bridge start failed: %d\n", ret);
+		msg_err("torne is not in the fresh boot0 state: %d%s\n", ret,
+			ret == -EBUSY ? " (replug the device)" : "");
 		return ret;
 	}
-	bridge_started_ = true;
-	ret = torne_bridge_reset_demodulator(&bridge_);
+	ret = mb86_torne_board_open(&bridge_);
 	if (ret) {
-		msg_err("torne demodulator reset failed: %d\n", ret);
+		msg_err("torne board setup failed: %d\n", ret);
 		return ret;
 	}
-	torne_dib_setup(&dib_, &bridge_);
-	ret = torne_dib_init(&dib_);
+	board_up_ = true;
+	ret = mb86_torne_fe_init(&bridge_, &fe_);
 	if (ret) {
-		msg_err("torne demodulator initialization failed: %d\n", ret);
+		msg_err("torne front-end initialization failed: %d\n", ret);
 		return ret;
 	}
-	demod_initialized_ = true;
-	ret = torne_dib_set_output(&dib_, TORNE_OUT_HIGHZ);
-	if (ret)
-		return ret;
+	frontend_initialized_ = true;
 
 	stream_bus_.dev = &dev_;
 	stream_bus_.type = ITEDTV_BUS_USB;
@@ -160,23 +182,14 @@ void TorneDevice::Term()
 	if (initialized_.exchange(false) && receiver_)
 		receiver_manager_.Unregister(receiver_.get());
 	std::shared_ptr<ReceiverBase::StreamBuffer> failed_buffer;
+	std::unique_ptr<Receiver> receiver;
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
 		/* 終了処理の間はカード UART の新しいレジスター操作を受け付けない。 */
 		std::lock_guard<std::mutex> card_lock(card_uart_mutex_);
-		if (bus_initialized_ && streaming_)
-			itedtv_bus_stop_streaming(&stream_bus_);
-		streaming_ = false;
-		if (available_) {
-			if (bridge_started_) {
-				torne_bridge_stop_stream(&bridge_);
-				torne_dib_set_output(&dib_, TORNE_OUT_HIGHZ);
-			}
-			if (demod_initialized_) {
-				torne_dib_set_gpio(&dib_, 1, false);
-				torne_dib_sleep(&dib_);
-			}
-		}
+		/* ポンプのスレッドと URB を止め、機材がある場合は、ライタ、hook と本体の領域の順に元へ戻す。 */
+		StopUsbStream();
+		/* フロントエンドの休止とクロックの復元は入れない (次の Init で初期化からやり直す。カーネル版の term と同じ)。 */
 		if (buffer_started_ && buffer_)
 			buffer_->Stop();
 		buffer_started_ = false;
@@ -199,12 +212,14 @@ void TorneDevice::Term()
 			control_event_ = nullptr;
 		}
 #endif
-		receiver_.reset();
+		/* 受信機の破棄は、クライアントの Close() を待つため、機材のロックを解いてから行う。 */
+		receiver = std::move(receiver_);
 		buffer_.reset();
-		bridge_started_ = false;
-		demod_initialized_ = false;
+		board_up_ = false;
+		frontend_initialized_ = false;
 		buffer_started_ = false;
 	}
+	receiver.reset();
 }
 
 void TorneDevice::SetAvailability(bool available)
@@ -237,7 +252,7 @@ int TorneDevice::OpenCard()
 {
 	/* 直前の CloseCard() の電源断が済むまで待つ */
 	std::lock_guard<std::mutex> session_lock(card_session_mutex_);
-	if (!available_ || !bridge_started_)
+	if (!available_ || !board_up_)
 		return -ENODEV;
 	bool expected = false;
 	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
@@ -247,22 +262,27 @@ void TorneDevice::CloseCard()
 {
 	/* 電源断が済むまで、次の OpenCard() を待たせる */
 	std::lock_guard<std::mutex> session_lock(card_session_mutex_);
-	if (!card_open_.exchange(false) || !available_ || !bridge_started_)
+	if (!card_open_.exchange(false) || !available_ || !board_up_)
 		return;
-	/* PC/SC が閉じた後はカード UART の VCC を停止する。基板電源は torne と共有しない。 */
-	torne_card_power_down(&card_port_);
+	/* PC/SC が閉じた後はカードの電源を切る。torne 専用の電源切断列を使う (共通の mb86_card の列ではない)。 */
+	mb86_torne_card_power_down(&bridge_);
 }
 
 int TorneDevice::DetectCard(bool &detected)
 {
 	if (!card_open_)
 		return -ENODEV;
-	return torne_card_detect(&card_port_, &detected);
+	bool present = false;
+	/* torne は IRQ bit10 が立っていないとき挿入 (極性の反転は記述子 mb86_torne_target 側) */
+	const int ret = mb86_card_detect(&bridge_, &mb86_torne_target, &present);
+	detected = present;
+	return ret;
 }
 
 int TorneDevice::ResetCard()
 {
-	return card_open_ ? torne_card_reset(&card_port_) : -ENODEV;
+	/* リセットは torne 専用列 (共通の mb86_card_reset は使わない) */
+	return card_open_ ? mb86_torne_card_reset(&bridge_) : -ENODEV;
 }
 
 int TorneDevice::SetCardBaudrate(std::uint32_t baudrate)
@@ -305,10 +325,10 @@ unsigned int TorneDevice::ControlTimeout() const noexcept
 }
 
 int TorneDevice::ControlCallback(void *context, u8 request_type, u16 value,
-				 u16 index, void *buffer, u16 length)
+				 u16 index, void *buffer, u16 length, unsigned int timeout_ms)
 {
 	return static_cast<TorneDevice *>(context)->Control(request_type, value,
-							    index, buffer, length);
+							    index, buffer, length, timeout_ms);
 }
 
 int TorneDevice::Control(u8 request_type, u16 value, u16 index,
@@ -316,6 +336,7 @@ int TorneDevice::Control(u8 request_type, u16 value, u16 index,
 {
 	if (!available_)
 		return -ENODEV;
+	/* 1 回の制御転送は 64 バイトまで。共通層が守るが、ここでも USB へ出す前に確かめる。 */
 	if (length > 64 || (length && !buffer))
 		return -EINVAL;
 	const unsigned int timeout = timeout_ms ?
@@ -355,6 +376,10 @@ int TorneDevice::Control(u8 request_type, u16 value, u16 index,
 	ULONG transferred = 0;
 	OVERLAPPED overlapped = {};
 	overlapped.hEvent = control_event_;
+	/*
+	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (mb86_write) は、読み取り専用のデータを含む
+	 * 呼び出し側のバッファを、書き込み可能な一時バッファへコピーしてから、この関数へ渡す。
+	 */
 	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup,
 				    static_cast<PUCHAR>(buffer), length,
 				    &transferred, &overlapped)) {
@@ -428,13 +453,18 @@ void TorneDevice::CardSleepCallback(void *, unsigned int milliseconds)
 	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
 
+u64 TorneDevice::CardNowCallback(void *)
+{
+	return msg_now_ms();
+}
+
 int TorneDevice::CardRead32(u32 address, u32 *value, unsigned int timeout_ms)
 {
-	if (!value || !available_ || !bridge_started_)
+	if (!value || !available_ || !board_up_)
 		return -ENODEV;
 	std::uint8_t bytes[4] = {};
-	const u16 request_value = static_cast<u16>(((address >> 8) & 0xff00) |
-		(address >> 24));
+	/* 24 ビットのアドレス: 上位 8 ビットが wValue の上位バイト、下位 16 ビットが wIndex (カーネル版と同じ形) */
+	const u16 request_value = static_cast<u16>((address >> 8) & 0xff00);
 	const u16 request_index = static_cast<u16>(address);
 	const int ret = Control(0xc0, request_value, request_index, bytes,
 		static_cast<u16>(sizeof(bytes)), timeout_ms);
@@ -449,7 +479,7 @@ int TorneDevice::CardRead32(u32 address, u32 *value, unsigned int timeout_ms)
 
 int TorneDevice::CardWrite32(u32 address, u32 value, unsigned int timeout_ms)
 {
-	if (!available_ || !bridge_started_)
+	if (!available_ || !board_up_)
 		return -ENODEV;
 	std::uint8_t bytes[4] = {
 		static_cast<std::uint8_t>(value >> 24),
@@ -457,57 +487,13 @@ int TorneDevice::CardWrite32(u32 address, u32 value, unsigned int timeout_ms)
 		static_cast<std::uint8_t>(value >> 8),
 		static_cast<std::uint8_t>(value),
 	};
-	const u16 request_value = static_cast<u16>(((address >> 8) & 0xff00) |
-		(address >> 24));
+	const u16 request_value = static_cast<u16>((address >> 8) & 0xff00);
 	const u16 request_index = static_cast<u16>(address);
 	const int ret = Control(0x40, request_value, request_index, bytes,
 		static_cast<u16>(sizeof(bytes)), timeout_ms);
 	if (ret < 0)
 		return ret;
 	return ret == static_cast<int>(sizeof(bytes)) ? 0 : -EIO;
-}
-
-int TorneDevice::BulkCallback(void *context, u8 endpoint, void *buffer,
-			      int length, unsigned int timeout_ms)
-{
-	return static_cast<TorneDevice *>(context)->Bulk(endpoint, buffer,
-							 length, timeout_ms);
-}
-
-int TorneDevice::Bulk(u8 endpoint, void *buffer, int length,
-		      unsigned int timeout_ms)
-{
-	if (!available_)
-		return -ENODEV;
-	if (length < 0 || (length && !buffer))
-		return -EINVAL;
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-	int transferred = 0;
-	const int ret = libusb_bulk_transfer(usb_dev_.handle, endpoint,
-		static_cast<unsigned char *>(buffer), length, &transferred, timeout_ms);
-	if (ret == LIBUSB_ERROR_TIMEOUT)
-		return -ETIMEDOUT;
-	if (ret == LIBUSB_ERROR_NO_DEVICE)
-		return -ENODEV;
-	if (ret)
-		return -EIO;
-	return transferred;
-#else
-	if (endpoint & 0x80) {
-		ULONG transferred = 0;
-		if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
-				     static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-				     &transferred, nullptr))
-			return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
-		return static_cast<int>(transferred);
-	}
-	ULONG transferred = 0;
-	if (!WinUsb_WritePipe(usb_dev_.winusb, endpoint,
-			      static_cast<PUCHAR>(buffer), static_cast<ULONG>(length),
-			      &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
-	return static_cast<int>(transferred);
-#endif
 }
 
 void TorneDevice::SleepCallback(void *, unsigned int milliseconds)
@@ -527,56 +513,196 @@ void TorneDevice::LogCallback(void *, int level, const char *format, ...)
 	va_start(args, format);
 	std::vsnprintf(message, sizeof(message), format, args);
 	va_end(args);
-	if (level <= TORNE_LOG_ERR)
+	if (level <= MB86_LOG_ERR)
 		msg_err("torne: %s\n", message);
-	else if (level == TORNE_LOG_INFO)
+	else if (level == MB86_LOG_INFO)
 		msg_info("torne: %s\n", message);
 	else
 		msg_dbg("torne: %s\n", message);
 }
 
+/*
+ * 機材の bulk IN に残った、前回の TS を読み捨てる。
+ * 前回の受信が、ホストが読み出す側を先に止められて終わると、ポンプが送った最後の数パケットが機材の送信バッファに残り、
+ * 次の受信の先頭に混ざって連続性の飛びになる。ライタもポンプもまだ動いていないので、新しいデータは来ない。
+ * 読み出しが時間切れになったら、残りは無い。ライタの開始より前に行う。
+ */
+void TorneDevice::DrainStream()
+{
+	std::array<std::uint8_t, kPumpPacketBytes> buffer{};
+	unsigned int total = 0;
+	for (unsigned int i = 0; i < kDrainMaxReads; ++i) {
+		int length = static_cast<int>(buffer.size());
+		if (itedtv_bus_stream_rx(&stream_bus_, buffer.data(), &length, kDrainTimeoutMs) || length <= 0)
+			break;
+		total += static_cast<unsigned int>(length);
+	}
+	if (total)
+		msg_dbg("torne: drained %u stale bytes from bulk IN\n", total);
+}
+
+/* 取り込みを始める: 取り込みブロックの設定 → 機材内プログラムの導入 → URB → ポンプのスレッド → ライタの開始。失敗したら逆順に戻す。 */
 int TorneDevice::StartUsbStream()
 {
-	if (!available_ || !demod_initialized_ || !bus_initialized_)
+	if (!available_ || !frontend_initialized_ || !bus_initialized_)
 		return -ENODEV;
+	if (needs_replug_)
+		return -EIO;
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
+	if (lock_seen_) {
+		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
+		const auto now = std::chrono::steady_clock::now();
+		if (now < until)
+			std::this_thread::sleep_for(until - now);
+	}
 	torne_framer_reset(&framer_);
-	int ret = torne_dib_set_output(&dib_, TORNE_OUT_PARALLEL_GATED);
+	DrainStream();
+	int ret = mb86_torne_cap_start(&bridge_);
 	if (ret)
 		return ret;
-	ret = torne_bridge_start_stream(&bridge_);
+	ret = mb86_prog_install(&bridge_, &mb86_torne_target);
 	if (ret) {
-		torne_dib_set_output(&dib_, TORNE_OUT_HIGHZ);
+		mb86_torne_cap_stop(&bridge_);
 		return ret;
 	}
 	ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
 	if (ret) {
-		torne_bridge_stop_stream(&bridge_);
-		torne_dib_set_output(&dib_, TORNE_OUT_HIGHZ);
+		if (mb86_prog_remove(&bridge_))
+			needs_replug_ = true;
+		mb86_torne_cap_stop(&bridge_);
+		return ret;
+	}
+	/* 前回のスレッドが失敗で終了していても、join するまで joinable のままなので、代入の前に回収する。 */
+	if (pump_thread_.joinable())
+		pump_thread_.join();
+	pump_stop_ = false;
+	try {
+		pump_thread_ = std::thread(&TorneDevice::PumpThread, this);
+	} catch (const std::system_error &) {
+		ret = -EAGAIN;
+	}
+	/* ライタは、読み出し側が動いてから開始する (先に開始すると、リングが 1 周して、未読のデータを上書きする) */
+	if (!ret)
+		ret = mb86_torne_cap_run(&bridge_);
+	if (ret) {
+		pump_stop_ = true;
+		if (pump_thread_.joinable())
+			pump_thread_.join();
+		itedtv_bus_stop_streaming(&stream_bus_);
+		if (mb86_prog_remove(&bridge_))
+			needs_replug_ = true;
+		mb86_torne_cap_stop(&bridge_);
 		return ret;
 	}
 	streaming_ = true;
 	return 0;
 }
 
+/* 取り込みを止める。切断後 (available_ が偽) は、機材へ書かず、スレッドと URB だけを止める。 */
 int TorneDevice::StopUsbStream()
 {
 	int ret = 0;
+	pump_stop_ = true;
+	if (pump_thread_.joinable())
+		pump_thread_.join();
 	if (bus_initialized_ && streaming_)
 		ret = itedtv_bus_stop_streaming(&stream_bus_);
+	const bool was_streaming = streaming_;
 	streaming_ = false;
-	if (available_ && bridge_started_) {
-		const int stop_ret = torne_bridge_stop_stream(&bridge_);
+	if (was_streaming && available_) {
+		/* ライタを止めて、hook を先に元へ戻し、次に本体の領域を戻す (torne に窓の復元はない) */
+		int step = mb86_torne_cap_stop(&bridge_);
 		if (!ret)
-			ret = stop_ret;
-		const int output_ret = torne_dib_set_output(&dib_, TORNE_OUT_HIGHZ);
-		if (!ret)
-			ret = output_ret;
+			ret = step;
+		step = mb86_prog_remove(&bridge_);
+		if (step) {
+			needs_replug_ = true;
+			if (!ret)
+				ret = step;
+		}
 	}
 	torne_framer_reset(&framer_);
 	return ret;
+}
+
+/*
+ * ポンプのスレッド: 書き込み位置 (0xD02038) を読み、溜まった分を 16 パケットの倍数で郵便受けの PUMP に送らせ、
+ * 送り終えた位置を 192 バイトの倍数に切り下げて、読み出し位置 (0xD0202C) へ書く。溜まりが無ければ短く眠る。
+ * このスレッドの遅れは、SDRAM のリング (6 MiB) が一周して、未読の TS を上書きし、連続性エラーになる。
+ * 制御転送の失敗が続いたら、受信機のバッファへ失敗を通知して終了する。
+ */
+void TorneDevice::PumpThread()
+{
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	u32 ring_pos = 0, rptr = 0;
+	int errors = 0;
+	bool failed = false;
+
+	while (!pump_stop_) {
+		u32 wptr = 0;
+		int ret = mb86_torne_cap_wptr(&bridge_, &wptr);
+		if (ret) {
+			if (!available_ || ++errors >= kPumpErrorLimit) {
+				failed = true;
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			continue;
+		}
+		const u32 avail = (wptr + MB86_TORNE_RING_SIZE - ring_pos) % MB86_TORNE_RING_SIZE;
+		u32 packets = avail / kPumpPacketBytes / kPumpUnitPackets * kPumpUnitPackets;
+		if (!packets) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			continue;
+		}
+		if (packets > kPumpMaxPackets)
+			packets = kPumpMaxPackets;
+		/* PUMP はリングの読み出し位置を CPU アドレスで渡す (カーネル版とユーザーランドの record 試験で実証済みの形) */
+		u32 sent = 0, next = 0;
+		ret = mb86_torne_pump(&bridge_, packets, kPumpWaitLimit, MB86_TORNE_RING_CPU + ring_pos, &sent, &next);
+		if (ret && sent && next >= MB86_TORNE_RING_CPU && next - MB86_TORNE_RING_CPU < MB86_TORNE_RING_SIZE) {
+			/*
+			 * 一部だけ送出して失敗したときは、機材が返した次の位置から続ける
+			 * (同じ位置から再送すると、送出済みの TS が重複する。本体ツリー feat/mb86 の
+			 * カーネル版 torne と同じ契約)。
+			 */
+			ring_pos = next - MB86_TORNE_RING_CPU;
+			const u32 partial_floor = ring_pos / MB86_TORNE_RING_UNIT * MB86_TORNE_RING_UNIT;
+			if (partial_floor != rptr && !mb86_torne_cap_set_rptr(&bridge_, partial_floor))
+				rptr = partial_floor;
+		}
+		if (ret) {
+			if (!available_ || ++errors >= kPumpErrorLimit) {
+				failed = true;
+				break;
+			}
+			continue;
+		}
+		errors = 0;
+		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_TORNE_RING_SIZE;
+		const u32 floor_pos = ring_pos / MB86_TORNE_RING_UNIT * MB86_TORNE_RING_UNIT;
+		if (floor_pos != rptr) {
+			ret = mb86_torne_cap_set_rptr(&bridge_, floor_pos);
+			if (ret) {
+				if (!available_ || ++errors >= kPumpErrorLimit) {
+					failed = true;
+					break;
+				}
+				continue;
+			}
+			rptr = floor_pos;
+		}
+	}
+	if (failed && !pump_stop_) {
+		stream_failed_ = true;
+		std::shared_ptr<ReceiverBase::StreamBuffer> buffer = buffer_;
+		if (buffer)
+			buffer->NotifyStreamFailure();
+		msg_err("torne pump thread stopped on errors (device %s)\n", available_ ? "available" : "removed");
+	}
 }
 
 int TorneDevice::StreamHandler(void *context, void *data, u32 size)
@@ -611,30 +737,36 @@ int TorneDevice::StreamHandler(void *context, void *data, u32 size)
 	return 0;
 }
 
+/*
+ * クライアントの接続は、機材の抜去の後にも、受信機の Close() を呼ぶ。Close() が戻るまで受信機を破棄しないと、
+ * 破棄済みのオブジェクトの仮想関数を呼ぶ。Px4Device などの他の機種の受信機と同じ契約。
+ */
+TorneDevice::Receiver::~Receiver()
+{
+	std::unique_lock<std::recursive_mutex> lock(parent_.mutex_);
+	parent_.close_cond_.wait(lock, [this] { return !parent_.client_open_; });
+}
+
 int TorneDevice::Receiver::Open()
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
-	if (!parent_.available_ || !parent_.demod_initialized_)
+	if (!parent_.available_ || !parent_.frontend_initialized_)
 		return -ENODEV;
 	if (parent_.receiver_open_)
 		return -EALREADY;
-	const int ret = torne_dib_set_gpio(&parent_.dib_, 1, true);
-	if (!ret)
-		parent_.receiver_open_ = true;
-	return ret;
+	/* フロントエンドの起動は Init (board_open → fe_init) で済んでいる。受信機ごとの GPIO 操作は mb86 側にはない。 */
+	parent_.receiver_open_ = true;
+	parent_.client_open_ = true;
+	return 0;
 }
 
 void TorneDevice::Receiver::Close()
 {
 	SetCapture(false);
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
-	if (!parent_.receiver_open_)
-		return;
-	if (parent_.available_ && parent_.demod_initialized_) {
-		torne_dib_set_gpio(&parent_.dib_, 1, false);
-		torne_dib_sleep(&parent_.dib_);
-	}
 	parent_.receiver_open_ = false;
+	parent_.client_open_ = false;
+	parent_.close_cond_.notify_all();
 }
 
 int TorneDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
@@ -655,8 +787,6 @@ int TorneDevice::Receiver::PrepareTune()
 
 int TorneDevice::Receiver::SetFrequency()
 {
-	if (params_.freq > (std::numeric_limits<std::uint32_t>::max)() / 1000U)
-		return -EINVAL;
 	const bool resume = parent_.streaming_;
 	int ret = 0;
 	if (resume)
@@ -665,14 +795,19 @@ int TorneDevice::Receiver::SetFrequency()
 		ret = -EIO;
 	if (!ret) {
 		torne_framer_reset(&parent_.framer_);
-		ret = torne_bridge_prepare_stream(&parent_.bridge_);
+		parent_.lock_seen_ = false;
+		/* 周波数は kHz のまま渡す (mb86_torne_fe_tune_freq の契約。旧 torne_dib は Hz だった) */
+		ret = mb86_torne_fe_tune_freq(&parent_.bridge_, &parent_.fe_, params_.freq);
 	}
-	if (!ret)
-		ret = torne_dib_tune(&parent_.dib_, params_.freq * 1000U);
 	if (resume) {
-		const int restart_ret = parent_.StartUsbStream();
-		if (!ret)
-			ret = restart_ret;
+		if (parent_.defer_restart_) {
+			/* TuneOverride が、ロックを確認し、復調が安定してから再開する */
+			parent_.restart_pending_ = true;
+		} else {
+			const int restart_ret = parent_.StartUsbStream();
+			if (!ret)
+				ret = restart_ret;
+		}
 	}
 	return ret;
 }
@@ -683,9 +818,11 @@ int TorneDevice::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
-	struct torne_dib_status status = {};
-	const int ret = torne_dib_status(&parent_.dib_, &status);
-	locked = status.locked;
+	const int ret = mb86_torne_fe_status(&parent_.bridge_, &parent_.fe_, &locked, nullptr, nullptr);
+	if (!ret && locked && !parent_.lock_seen_) {
+		parent_.lock_seen_ = true;
+		parent_.lock_time_ = std::chrono::steady_clock::now();
+	}
 	return ret;
 }
 
@@ -719,13 +856,16 @@ int TorneDevice::Receiver::ReadStat(command::StatType type, std::int32_t &value)
 		return -ENODEV;
 	if (type != command::StatType::CNR)
 		return -ENOSYS;
-	struct torne_dib_status status = {};
-	const int ret = torne_dib_status(&parent_.dib_, &status);
+	bool locked = false;
+	int cnr_x100 = 0;
+	const int ret = mb86_torne_fe_status(&parent_.bridge_, &parent_.fe_, &locked, &cnr_x100, nullptr);
 	if (ret)
 		return ret;
-	if (!status.locked || !status.has_cnr)
+	/* mb86_torne_fe_status の C/N はロックしているときだけ有効 (0.01 dB 単位) */
+	if (!locked)
 		return -EAGAIN;
-	value = status.cnr_x100 * 10;
+	/* ホストの ReadStat の契約は従来どおり 0.001 dB 単位なので、0.01 dB 単位の値を 10 倍する */
+	value = cnr_x100 * 10;
 	return 0;
 }
 
@@ -742,8 +882,11 @@ bool TorneDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	parent_.deadline_ = start + std::chrono::milliseconds(timeout);
 	const std::uint64_t tune_start_ms = msg_now_ms();
 	int ret = PrepareTune();
+	parent_.defer_restart_ = true;
+	parent_.restart_pending_ = false;
 	if (!ret)
 		ret = SetFrequency();
+	parent_.defer_restart_ = false;
 	const std::uint64_t freq_done_ms = msg_now_ms();
 	bool locked = false;
 	while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
@@ -758,6 +901,16 @@ bool TorneDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 	}
 	if (!ret && !locked)
 		ret = -ETIMEDOUT;
+	/*
+	 * 選局で止めた受信を再開する。ロックを確認できたときは、StartUsbStream がロックから 0.5 秒の安定を待つ。
+	 * ロックしなかったときも、受信中だった状態 (SetCapture) は保つ。
+	 */
+	if (parent_.restart_pending_) {
+		parent_.restart_pending_ = false;
+		const int restart_ret = parent_.StartUsbStream();
+		if (!ret)
+			ret = restart_ret;
+	}
 	result = !ret && locked;
 	if (result) {
 		stream_buf_->ArmTuneTiming(tune_start_ms, freq_done_ms - tune_start_ms,

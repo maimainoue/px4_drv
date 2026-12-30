@@ -13,14 +13,23 @@
 #include "itedtv_bus.h"
 #include "torne_card.h"
 #include "torne_core.h"
-#include "xz_card.h"
-#include "xz_core.h"
+#include "mb86_core.h"
+#include "mb86_card.h"
+#include "xz_target.h"
+#include "xz_mailbox.h"
+#include "xz_board.h"
+#include "xz_frontend.h"
+#include "fz_board.h"
 
 namespace px4 {
 
 /*
- * I-O DATA GV-MVP/XZ2 (USB 04bb:0530) のホスト側の実装 (地上波 1 受信機と内蔵カード)。
- * mAgicVISION ファームウェアを使わず、共通層 (driver/common/xz) がホストから SoC を直接操作する。
+ * I-O DATA GV-MVP/XZ 系 (USB 04bb:0530。XZ / XZ2 / XZ3 が同じ ID。実機確認は XZ2) のホスト側の実装
+ * (地上波 1 受信機と内蔵カード)。
+ * mAgicVISION ファームウェアを使わず、MB86 共通層 (driver/common/mb86) がホストから boot0 を直接操作する。
+ * Linux のカーネル版 (driver/linux/xz_device.c) と同じ共通層と記述子 (mb86_xz_target) を使う。
+ * TS の交換は郵便受け方式 (xz_mailbox) で、取り込みブロックは FZ と共通 (fz_board)。
+ * カードの検出と電源列は mb86_card、ATR と T=1 は torne_card のポート層が担当する。
  * 設計と検証の範囲は docs/devices/xz.md と docs/devices/host_xz_dt295.md を参照。
  */
 class XzDevice final : public DeviceBase {
@@ -87,7 +96,7 @@ private:
 	std::mutex card_session_mutex_;
 	std::unique_ptr<Receiver> receiver_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
-	struct xz_bridge bridge_ = {};
+	struct mb86_bridge bridge_ = {};
 	struct torne_card_port card_port_ = {};
 	struct torne_framer framer_ = {};
 	struct itedtv_bus stream_bus_ = {};

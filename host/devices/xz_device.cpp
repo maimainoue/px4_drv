@@ -21,8 +21,15 @@
 namespace px4 {
 namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
+	/* PUMP の 1 単位は 512 バイト。ポンプは 16 単位の倍数で送らせる (カーネル版と同じ値)。 */
+	constexpr unsigned int kPacketBytes = 512;
+	constexpr unsigned int kPumpUnitPackets = 16;
+	constexpr unsigned int kPumpMaxPackets = 128;
+	/* 郵便受けの PUMP の待ちの上限 (回)。旧 xz 層とカーネル版と同じ値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
+	constexpr u32 kPumpWaitLimit = 5000000u;
+	constexpr unsigned int kTsPacketSize = 188;
 	/* 非同期の読み出しは 8 KiB (16 パケット) の 16 本。ポンプのパケット数を 16 の倍数にして、読み出しの境界に合わせる。 */
-	constexpr unsigned int kStreamBufferSize = XZ_PACKET_BYTES * XZ_PUMP_UNIT_PACKETS;
+	constexpr unsigned int kStreamBufferSize = kPacketBytes * kPumpUnitPackets;
 	constexpr std::uint8_t kStreamEndpoint = 0x81;
 	constexpr unsigned int kDrainMaxReads = 16;
 	constexpr unsigned int kDrainTimeoutMs = 20;
@@ -86,11 +93,13 @@ int XzDevice::Init()
 		return -EINVAL;
 	receiver_packets_ = packets;
 
-	static const struct xz_ops ops = {
+	static const struct mb86_ops ops = {
 		&XzDevice::ControlCallback,
 		&XzDevice::SleepCallback,
 		&XzDevice::NowCallback,
 		&XzDevice::LogCallback,
+		nullptr,
+		nullptr,
 	};
 	static const struct torne_card_io_ops card_io_ops = {
 		&XzDevice::CardRead32Callback,
@@ -100,21 +109,29 @@ int XzDevice::Init()
 		&XzDevice::CardSleepCallback,
 		&XzDevice::CardNowCallback,
 	};
-	xz_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&bridge_, &ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
 	 * 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化。
+	 * 起動直後の照合 (mb86_check_fresh) に通らなければ、機材へは何も書いていない。
 	 * -ENODEV (別の版) と -EBUSY (起動直後でない) は、この機材だけを使えない状態にして、DriverHost と他の機種は止めない。
+	 * 郵便受け方式は、要求と応答が別々の場所を通る 1 転送ずつの組なので、mb86_ops の lock / unlock は使わない
+	 * (パケット交換型の DT295 とは違う。制御転送の排他は Control() の control_mutex_ が 1 転送ずつ取る)。
 	 */
-	int ret = xz_board_open(&bridge_);
+	int ret = mb86_check_fresh(&bridge_, &mb86_xz_target);
 	if (ret) {
-		msg_err("XZ board setup failed: %d%s\n", ret,
-			ret == -EBUSY ? " (the device is not in the fresh state; replug it)" : "");
+		msg_err("XZ is not in the fresh boot0 state: %d%s\n", ret,
+			ret == -EBUSY ? " (replug the device)" : "");
+		return ret;
+	}
+	ret = mb86_xz_board_open(&bridge_);
+	if (ret) {
+		msg_err("XZ board setup failed: %d\n", ret);
 		return ret;
 	}
 	board_up_ = true;
-	ret = xz_fe_init(&bridge_);
+	ret = mb86_xz_fe_init(&bridge_);
 	if (ret) {
 		msg_err("XZ front-end initialization failed: %d\n", ret);
 		return ret;
@@ -173,7 +190,7 @@ void XzDevice::Term()
 		StopUsbStream();
 		/* 復調器を休止させる (機材がある場合のみ)。クロック系のレジスタは戻さない (前面が動作中の復元は、周辺のレジスタブロックを止めた)。 */
 		if (available_ && frontend_initialized_)
-			xz_fe_sleep(&bridge_);
+			mb86_xz_fe_sleep(&bridge_);
 		if (buffer_started_ && buffer_)
 			buffer_->Stop();
 		buffer_started_ = false;
@@ -249,19 +266,22 @@ void XzDevice::CloseCard()
 	if (!card_open_.exchange(false) || !available_ || !board_up_)
 		return;
 	/* PC/SC が閉じた後はカード UART の電源を切る。受信回路の電源とは独立している。 */
-	xz_card_power_down(&card_port_);
+	mb86_card_power_down(&bridge_);
 }
 
 int XzDevice::DetectCard(bool &detected)
 {
 	if (!card_open_)
 		return -ENODEV;
-	return xz_card_detect(&card_port_, &detected);
+	bool present = false;
+	const int ret = mb86_card_detect(&bridge_, &mb86_xz_target, &present);
+	detected = present;
+	return ret;
 }
 
 int XzDevice::ResetCard()
 {
-	return card_open_ ? xz_card_reset(&card_port_) : -ENODEV;
+	return card_open_ ? mb86_card_reset(&bridge_, &mb86_xz_target) : -ENODEV;
 }
 
 int XzDevice::SetCardBaudrate(std::uint32_t baudrate)
@@ -356,7 +376,7 @@ int XzDevice::Control(u8 request_type, u16 value, u16 index,
 	OVERLAPPED overlapped = {};
 	overlapped.hEvent = control_event_;
 	/*
-	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (xz_write) は、読み取り専用のデータを含む
+	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (mb86_write) は、読み取り専用のデータを含む
 	 * 呼び出し側のバッファを、書き込み可能な一時バッファへコピーしてから、この関数へ渡す。
 	 */
 	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup,
@@ -492,9 +512,9 @@ void XzDevice::LogCallback(void *, int level, const char *format, ...)
 	va_start(args, format);
 	std::vsnprintf(message, sizeof(message), format, args);
 	va_end(args);
-	if (level <= XZ_LOG_ERR)
+	if (level <= MB86_LOG_ERR)
 		msg_err("xz: %s\n", message);
-	else if (level == XZ_LOG_INFO)
+	else if (level == MB86_LOG_INFO)
 		msg_info("xz: %s\n", message);
 	else
 		msg_dbg("xz: %s\n", message);
@@ -508,7 +528,7 @@ void XzDevice::LogCallback(void *, int level, const char *format, ...)
  */
 void XzDevice::DrainStream()
 {
-	std::array<std::uint8_t, XZ_PACKET_BYTES> buffer{};
+	std::array<std::uint8_t, kPacketBytes> buffer{};
 	unsigned int total = 0;
 	for (unsigned int i = 0; i < kDrainMaxReads; ++i) {
 		int length = static_cast<int>(buffer.size());
@@ -539,19 +559,19 @@ int XzDevice::StartUsbStream()
 	}
 	torne_framer_reset(&framer_);
 	DrainStream();
-	int ret = xz_cap_start(&bridge_);
+	int ret = mb86_fz_cap_start(&bridge_);
 	if (ret)
 		return ret;
-	ret = xz_prog_install(&bridge_);
+	ret = mb86_prog_install(&bridge_, &mb86_xz_target);
 	if (ret) {
-		xz_cap_stop(&bridge_);
+		mb86_fz_cap_stop(&bridge_);
 		return ret;
 	}
 	ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
 	if (ret) {
-		if (xz_prog_remove(&bridge_))
+		if (mb86_prog_remove(&bridge_))
 			needs_replug_ = true;
-		xz_cap_stop(&bridge_);
+		mb86_fz_cap_stop(&bridge_);
 		return ret;
 	}
 	/* 前回のスレッドが失敗で終了していても、join するまで joinable のままなので、代入の前に回収する。 */
@@ -565,15 +585,15 @@ int XzDevice::StartUsbStream()
 	}
 	/* ライタは、読み出し側が動いてから開始する (先に開始すると、約 50 ms でリングが 1 周して、未読のデータを上書きする) */
 	if (!ret)
-		ret = xz_cap_run(&bridge_);
+		ret = mb86_fz_cap_run(&bridge_);
 	if (ret) {
 		pump_stop_ = true;
 		if (pump_thread_.joinable())
 			pump_thread_.join();
 		itedtv_bus_stop_streaming(&stream_bus_);
-		if (xz_prog_remove(&bridge_))
+		if (mb86_prog_remove(&bridge_))
 			needs_replug_ = true;
-		xz_cap_stop(&bridge_);
+		mb86_fz_cap_stop(&bridge_);
 		return ret;
 	}
 	streaming_ = true;
@@ -593,10 +613,10 @@ int XzDevice::StopUsbStream()
 	streaming_ = false;
 	if (was_streaming && available_) {
 		/* ライタを止めて、hook を先に元へ戻し、次に本体の領域を戻す */
-		int step = xz_cap_stop(&bridge_);
+		int step = mb86_fz_cap_stop(&bridge_);
 		if (!ret)
 			ret = step;
-		step = xz_prog_remove(&bridge_);
+		step = mb86_prog_remove(&bridge_);
 		if (step) {
 			needs_replug_ = true;
 			if (!ret)
@@ -623,7 +643,7 @@ void XzDevice::PumpThread()
 
 	while (!pump_stop_) {
 		u32 wptr = 0;
-		int ret = xz_cap_wptr(&bridge_, &wptr);
+		int ret = mb86_fz_cap_wptr(&bridge_, &wptr);
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -632,15 +652,28 @@ void XzDevice::PumpThread()
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			continue;
 		}
-		const u32 avail = (wptr + XZ_RING_SIZE - ring_pos) % XZ_RING_SIZE;
-		u32 packets = avail / XZ_PACKET_BYTES / XZ_PUMP_UNIT_PACKETS * XZ_PUMP_UNIT_PACKETS;
+		const u32 avail = (wptr + MB86_XZ_RING_SIZE - ring_pos) % MB86_XZ_RING_SIZE;
+		u32 packets = avail / kPacketBytes / kPumpUnitPackets * kPumpUnitPackets;
 		if (!packets) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			continue;
 		}
-		if (packets > XZ_PUMP_MAX_PACKETS)
-			packets = XZ_PUMP_MAX_PACKETS;
-		ret = xz_prog_pump(&bridge_, ring_pos, packets);
+		if (packets > kPumpMaxPackets)
+			packets = kPumpMaxPackets;
+		/* PUMP はリングの読み出し位置を CPU アドレスで渡す (カーネル版とユーザーランドの record 試験で実証済みの形) */
+		u32 sent = 0, next = 0;
+		ret = mb86_xz_pump(&bridge_, packets, kPumpWaitLimit, MB86_XZ_RING_CPU + ring_pos, &sent, &next);
+		if (ret && sent && next >= MB86_XZ_RING_CPU && next - MB86_XZ_RING_CPU < MB86_XZ_RING_SIZE) {
+			/*
+			 * 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+			 * 機材が返した次の位置 (CPU アドレス) から続ける (カーネル版 d77f5ef と同じ契約)。
+			 * sent が 0 の失敗 (起動や読み戻しの失敗) では、送出は起きていないので位置を進めない。
+			 */
+			ring_pos = next - MB86_XZ_RING_CPU;
+			const u32 floor_pos = ring_pos / MB86_XZ_RING_UNIT * MB86_XZ_RING_UNIT;
+			if (floor_pos != rptr && !mb86_fz_cap_set_rptr(&bridge_, floor_pos))
+				rptr = floor_pos;
+		}
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -649,10 +682,10 @@ void XzDevice::PumpThread()
 			continue;
 		}
 		errors = 0;
-		ring_pos = (ring_pos + packets * XZ_PACKET_BYTES) % XZ_RING_SIZE;
-		const u32 floor_pos = ring_pos / XZ_UNIT_SIZE * XZ_UNIT_SIZE;
+		ring_pos = (ring_pos + packets * kPacketBytes) % MB86_XZ_RING_SIZE;
+		const u32 floor_pos = ring_pos / MB86_XZ_RING_UNIT * MB86_XZ_RING_UNIT;
 		if (floor_pos != rptr) {
-			ret = xz_cap_set_rptr(&bridge_, floor_pos);
+			ret = mb86_fz_cap_set_rptr(&bridge_, floor_pos);
 			if (ret) {
 				if (!available_ || ++errors >= kPumpErrorLimit) {
 					failed = true;
@@ -689,7 +722,7 @@ int XzDevice::StreamHandler(void *context, void *data, u32 size)
 	}
 	if (!device.buffer_ || !device.available_)
 		return -ENODEV;
-	std::array<std::uint8_t, kStreamBufferSize + XZ_TS_PACKET_SIZE> output{};
+	std::array<std::uint8_t, kStreamBufferSize + kTsPacketSize> output{};
 	const std::size_t output_size = torne_framer_feed(&device.framer_,
 		static_cast<const std::uint8_t *>(data), size, output.data());
 	if (!output_size)
@@ -763,7 +796,7 @@ int XzDevice::Receiver::SetFrequency()
 		torne_framer_reset(&parent_.framer_);
 		parent_.lock_seen_ = false;
 		/* 周波数は kHz (UHF 13〜62ch の範囲。範囲外は -EINVAL) */
-		ret = xz_fe_tune(&parent_.bridge_, params_.freq);
+		ret = mb86_xz_fe_tune_freq(&parent_.bridge_, params_.freq);
 	}
 	if (resume) {
 		if (parent_.defer_restart_) {
@@ -784,7 +817,7 @@ int XzDevice::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
-	const int ret = xz_fe_locked(&parent_.bridge_, &locked);
+	const int ret = mb86_xz_fe_locked(&parent_.bridge_, &locked);
 	if (!ret && locked && !parent_.lock_seen_) {
 		parent_.lock_seen_ = true;
 		parent_.lock_time_ = std::chrono::steady_clock::now();
@@ -818,7 +851,7 @@ int XzDevice::Receiver::SetCapture(bool capture)
 int XzDevice::Receiver::ReadStat(command::StatType, std::int32_t &)
 {
 	/*
-	 * 復調器の C/N の生の値 (xz_fe_cnr_raw) は読めるが、dB への換算は GV-MVP/XZ2 では確認していないため、未対応にする。
+	 * 復調器の C/N の生の値 (mb86_xz_fe_signal_raw) は読めるが、dB への換算は GV-MVP/XZ2 では確認していないため、未対応にする。
 	 * 換算していない値を C/N として返さない。
 	 */
 	return -ENOSYS;
