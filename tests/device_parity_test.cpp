@@ -356,11 +356,11 @@ int main()
 		ok = false;
 	}
 	/*
-	 * PIX-DT295: Rev.01 (06b8:103b) と Rev.02 (06b8:105c)。それぞれ別の DeviceInterfaceGUID を持ち、
-	 * WinUSB の INF が同じ GUID とハードウェア ID を持つこと。
+	 * PIX-DT295 系: Rev.01 (06b8:103b)、Rev.02 (06b8:105c)、PIX-DT195 (06b8:103a)。
+	 * それぞれ別の DeviceInterfaceGUID を持ち、WinUSB の INF が同じ GUID とハードウェア ID を持つこと。
 	 */
 	{
-		const std::set<unsigned> dt295_pids = { 0x103b, 0x105c };
+		const std::set<unsigned> dt295_pids = { 0x103a, 0x103b, 0x105c };
 		std::string inf_path = root + "/winusb/pkg/inf/PIX-DT295.inf";
 		std::ifstream dt295_inf(inf_path, std::ios::binary);
 		const std::string dt295_inf_text((std::istreambuf_iterator<char>(dt295_inf)), std::istreambuf_iterator<char>());
@@ -390,12 +390,13 @@ int main()
 				}
 			}
 			if (found != dt295_pids) {
-				std::fprintf(stderr, "%s INI must define DT295 Rev.01 and Rev.02\n", os_name);
+				std::fprintf(stderr, "%s INI must define DT295 Rev.01, Rev.02 and DT195\n", os_name);
 				ok = false;
 			}
 		}
 		if (dt295_inf_text.find("USB\\VID_06B8&PID_103B") == std::string::npos ||
-		    dt295_inf_text.find("USB\\VID_06B8&PID_105C") == std::string::npos) {
+		    dt295_inf_text.find("USB\\VID_06B8&PID_105C") == std::string::npos ||
+		    dt295_inf_text.find("USB\\VID_06B8&PID_103A") == std::string::npos) {
 			std::fprintf(stderr, "PIX-DT295.inf lacks a hardware ID\n");
 			ok = false;
 		}
@@ -758,11 +759,7 @@ int main()
 		{0x0411, 0x01ff},
 		/* PIX-DT181-PU0 はセッション確立の暗号 (RSA と AES-CTR) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応 (DT-H11/U2 と同じ理由)。 */
 		{0x06b8, 0x102b},
-		/* GV-MVP/FZ 系はセッション確立と維持 (Secure Auth、周期セキュアコマンド対) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応 (DT-H11/U2 と同じ理由)。 */
-		{0x04bb, 0x0533},
-		{0x04bb, 0x0539},
-		{0x04bb, 0x053e},
-		{0x04bb, 0x053d},
+		/* GV-MVP/FZ 系は、カーネルモジュールが MB86 共通層 (boot0 直接方式) で扱うため、未対応の一覧には入れない。 */
 	};
 	const auto linux_ids = LoadLinuxIds(root);
 	if (linux_ids.empty()) {
