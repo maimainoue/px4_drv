@@ -12,13 +12,13 @@ CECH-ZD1 J は地上デジタル専用です。BS / CS の受信とカード利�
 
 ## 制御、カード UART、ストリーム
 
-MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化はブリッジ起動、復調器 reset、DiB8096 初期化の順です。選局時は TS bridge を停止して設定し直し、受信中なら選局後にストリームを再開します。Linux の kernel module は、2026-12-29 の差し替え以降、この経路ではなく MB86 共通層の経路を使います (「Linux の実装を MB86 共通層へ差し替えた (2026-12-29)」の節を参照)。
+MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化はブリッジ起動、復調器 reset、DiB8096 初期化の順です。選局時は TS bridge を停止して設定し直し、受信中なら選局後にストリームを再開します。Linux の kernel module は、2026-12-29 の差し替え以降、この経路ではなく MB86 共通層の経路を使います (「Linux の実装を MB86 共通層へ差し替えた (2026-12-29)」の節を参照)。ユーザーランドホストも、2026-12-31 の差し替え以降は MB86 共通層の経路を使います (「ユーザーランドホストを MB86 共通層へ差し替えた (2026-12-31)」の節を参照)。
 
 受信 TS は bulk IN endpoint `0x81` の192-byte単位で届きます。各単位の先頭4-byte timestampを除き、188-byte MPEG-TS packetを共通ストリームバッファーへ渡します。endpoint 値は `torne_drv` のコードと `coax` の公開資料を参照しており、実機の endpoint descriptor の直接取得は未完了です。
 
 統計は C/N を利用できます。Windows / macOS Host は共通 C/N 値を 0.001 dB 単位で返し、Linux の ptx `GET_CNR` は既存の torne 実装に合わせて 0.01 dB 単位です。Linux の信号強度は demodulator AGC 表からの推定値で、校正済み dBm ではありません。
 
-カード UART は MB86H47A の `0xfea000`–`0xfea03c` のレジスターを使います。機種固有の reset、baud rate、FIFO の読み書きは [`torne_card.c`](../../driver/common/torne/torne_card.c) に置き、レジスター read/write、ロック、待機を callback に分離しています。ATR 完了待ち、解析、T=1 の I/R/S ブロック、再送、APDU 全体の絶対期限、セッション破棄は全機種共通の [`smart_card.cpp`](../../host/core/smart_card.cpp) が担当します。torne 固有層にはカード UART のハードウェア操作だけを置いています。
+カード UART は MB86H47A の `0xfea000`–`0xfea03c` のレジスターを使います。カードの検出は MB86 共通層の `mb86_card_detect` (IRQ bit10 の極性は記述子側で反転)、リセットと電源切断は torne 専用のレジスタ列 (`driver/common/mb86/torne_target.c`) です。UART のレジスター操作は [`torne_card.c`](../../driver/common/torne/torne_card.c) の枠組みを torne_card_port の callback 経由で使い、ATR 完了待ち、解析、T=1 の I/R/S ブロック、再送、APDU 全体の絶対期限、セッション破棄は全機種共通の [`smart_card.cpp`](../../host/core/smart_card.cpp) が担当します。
 
 ホスト側はカード UART 用 mutex をレジスター1回の read/write ごとに取り、USB 制御転送 mutex も転送ごとに解放します。ATR / T=1 のポーリングと reset の待機中はどちらも保持せず、選局用 `mutex_` や TS の bulk 受信、framer、ストリームバッファーをカード通信で止めません。Linux も `operation_lock` とカード UART mutex を分離し、USB 制御転送を1回ずつ直列化します。待機はユーザー空間の PC/SC 層で行います。torne のカード VCC は UART が制御し、チューナーと共有する基板電源参照はありません。
 
@@ -56,7 +56,7 @@ Linux の `torne_device` は、内部を MB86 共通層 (`driver/common/mb86`) �
 
 機材内の自作プログラムは torne 専用の 316 バイトで、SDRAM のリング (CPU `0x80AE4000`、6 MiB、192 バイト単位) から bulk IN `0x81` へ TS を送ります。ホストとのやり取りは郵便受け (本体領域内の固定アドレス) で、書き込み位置は `0xD02038`、読み出し位置は `0xD0202C` です。フロントエンドは DiB8096 (復調器 DiB8000、チューナー DiB0090) で、recmb86 の実装を C へ移植したものを使います。カードの検出は IRQ bit10 の極性が逆 (立っていないとき挿入) で、リセットと電源切断は torne 専用のレジスタ列です。C/N は従来の torne 実装に合わせて 0.01 dB 単位で返します。
 
-差し替え前の `driver/common/torne` のファイルは、Windows / macOS のユーザーランド用に残してあります。Linux のビルドからは DiB の制御 (`torne_dib`) を外しました。ブリッジ側 (`torne_bridge`) は TS の framer が GV-MVP/XZ と共通で同じファイルにあるため、Linux でも引き続きビルド対象です。
+差し替え前の `driver/common/torne` のファイルのうち、DiB の制御 (`torne_dib`) は自動試験が参照するため残してあります (ユーザーランドホストも 2026-12-31 に MB86 共通層へ差し替えました。次の節を参照)。Linux のビルドからは `torne_dib` を外しました。ブリッジ側 (`torne_bridge`) は TS の framer が GV-MVP/XZ と共通で同じファイルにあるため、Linux でも引き続きビルド対象です。カード側 (`torne_card`) は MB86 共通層の UART 枠組みとして引き続き使います。
 
 確認は、Debian 12 (カーネル 6.1.0-59) の仮想マシンへ USB パススルーした CECH-ZD1 J 1 台と、UHF 27ch のアンテナ入力、B-CAS カードを挿した状態で行いました。
 
@@ -69,6 +69,20 @@ Linux の `torne_device` は、内部を MB86 共通層 (`driver/common/mb86`) �
 | 復元 | `rmmod` の後にユーザーランドの照合試験 | 全項目を通った (hook と本体が元の状態に戻っている) |
 
 これより後の Linux の実機記録は、差し替え前の実装 (純正ファーム経路) での結果です。
+
+### ユーザーランドホストを MB86 共通層へ差し替えた (2026-12-31)
+
+ユーザーランドホスト (`DriverHost_PX4`) の内部も、MB86 共通層 (`driver/common/mb86` の torne 記述子、ボード、フロントエンド、郵便受け) へ差し替えました。郵便受けのポンプは専用のスレッドが回します。カードの検出と電源列は共通層側へ移り、リセットと電源切断は torne 専用の列のままです。C/N は、共通層が返す 0.01 dB 単位の値を、ホストの `ReadStat` の契約 (0.001 dB 単位) に合わせて 10 倍して返します。
+
+確認は、Debian 12 の仮想マシンへ USB パススルーした CECH-ZD1 J を、Linux のユーザーランドホストで行いました。
+
+| 試験 | 結果 |
+|---|---|
+| 受信 15 秒 (UHF 27ch) | 172,202 パケット、同期エラー、TEI、連続性エラーとも 0 |
+| カード単独 | 往復 30 回で失敗 0 |
+| 終了後の復元 | 照合を通った |
+
+既知の問題として、受信中にカードへ接続すると失敗します。接続の電源投入の段で失敗し、ATR が生成されません。受信を止めると、その後は通常どおり使えます。TS の受信自体は影響を受けません。原因は調査中のため、受信とカードを同時に使う用途では注意が要ります。複数台を同時に受信させるなど負荷が高い条件では、カード操作が不安定になる場合があることも観察しています (条件の切り分けはまだです)。
 
 ### Linux の実機試験 (2026-11)
 
