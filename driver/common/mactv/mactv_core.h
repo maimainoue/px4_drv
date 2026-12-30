@@ -27,6 +27,13 @@
 /* TS が来る bulk IN のエンドポイント */
 #define MACTV_STREAM_ENDPOINT 0x81
 
+/* TS の URB の数と大きさ (QRS-UT100B と同じ値。実機の転送量は約 2 MB/秒) */
+#define MACTV_URB_COUNT 32
+#define MACTV_URB_SIZE 16384
+
+/* aligner が 1 回の入力から出す最大の長さ (持ち越した 2 パケット分と、1 回の URB の入力) */
+#define MACTV_ALIGNED_OUT_SIZE (MACTV_URB_SIZE + ASIE5606_TS_PACKET_SIZE * 2)
+
 /*
  * 受け始めに捨てるバイト数。QRS-UT100B では機器に前回の受信の残りがあるため
  * 捨てる処理があるが、GV-MACTV の実機確認 (段階2) では、捨てる処理なしでも

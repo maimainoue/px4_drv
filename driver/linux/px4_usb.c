@@ -36,6 +36,7 @@
 #include "tbs5530_device.h"
 #include "ut100b_device.h"
 #include "hz2w_device.h"
+#include "mactv_device.h"
 #include "t2hybrid_device.h"
 
 /*
@@ -128,6 +129,11 @@
 #endif
 #define HZ2W_USB_MAX_CHRDEV	(HZ2W_USB_MAX_DEVICE * HZ2W_CHRDEV_NUM)
 
+#ifndef MACTV_USB_MAX_DEVICE
+#define MACTV_USB_MAX_DEVICE	16
+#endif
+#define MACTV_USB_MAX_CHRDEV	(MACTV_USB_MAX_DEVICE * MACTV_CHRDEV_NUM)
+
 #ifndef T2HYBRID_USB_MAX_DEVICE
 #define T2HYBRID_USB_MAX_DEVICE	16
 #endif
@@ -159,6 +165,7 @@ struct px4_usb_context {
 		struct tbs5530_device tbs5530;
 		struct ut100b_device ut100b;
 		struct hz2w_device hz2w;
+		struct mactv_device mactv;
 		struct t2hybrid_device t2hybrid;
 	} ctx;
 };
@@ -449,6 +456,14 @@ static int px4_usb_probe(struct usb_interface *intf,
 		break;
 
 	case USB_VID_IODATA:
+		/* GV-MACTV は、地上波 1 系統と内蔵カード (firmware 送信後の warm だけ) */
+		if (id->idProduct == USB_PID_IODATA_GV_MACTV) {
+			ctx->type = MACTV_USB_DEVICE;
+			ret = mactv_device_init(&ctx->ctx.mactv, dev, intf,
+					       px4_usb_chrdev_ctx[MACTV_USB_DEVICE],
+					       &ctx->quit_completion);
+			break;
+		}
 		/* GV-MVP/HZ2W は、地上波 2 系統と内蔵カード (firmware 送信後の warm だけ) */
 		if (id->idProduct == USB_PID_IODATA_GV_MVP_HZ2W) {
 			ctx->type = HZ2W_USB_DEVICE;
@@ -611,6 +626,11 @@ static void px4_usb_disconnect(struct usb_interface *intf)
 		wait_for_completion(&ctx->quit_completion);
 		break;
 
+	case MACTV_USB_DEVICE:
+		mactv_device_term(&ctx->ctx.mactv);
+		wait_for_completion(&ctx->quit_completion);
+		break;
+
 	case T2HYBRID_USB_DEVICE:
 		t2hybrid_device_term(&ctx->ctx.t2hybrid);
 		wait_for_completion(&ctx->quit_completion);
@@ -672,6 +692,7 @@ static const struct usb_device_id px4_usb_ids[] = {
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_DTX051) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_M2TV) },
 	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MVP_HZ2W) },
+	{ USB_DEVICE(USB_VID_IODATA, USB_PID_IODATA_GV_MACTV) },
 	{ USB_DEVICE(USB_VID_TBS, USB_PID_TBS_5530) },
 	/* 複合デバイスのうち、映像の MI_00 だけを受け持つ (MI_01 はリモコン) */
 	{ USB_DEVICE_INTERFACE_NUMBER(USB_VID_SIANO, USB_PID_QUIXUN_QRS_UT100B, 0) },
@@ -826,6 +847,14 @@ int px4_usb_register(void)
 		goto fail_hz2w;
 	}
 
+	ret = ptx_chrdev_context_create("mactv", "mactvvideo",
+					MACTV_USB_MAX_CHRDEV,
+					&px4_usb_chrdev_ctx[MACTV_USB_DEVICE]);
+	if (ret) {
+		pr_err("px4_usb_register: ptx_chrdev_context_create(\"mactv\") failed.\n");
+		goto fail_mactv;
+	}
+
 	ret = ptx_chrdev_context_create("t2hybrid", "t2hybridvideo",
 					T2HYBRID_USB_MAX_CHRDEV,
 					&px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
@@ -862,6 +891,9 @@ fail_siano:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
 
 fail_t2hybrid:
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[MACTV_USB_DEVICE]);
+
+fail_mactv:
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
 
 fail_hz2w:
@@ -915,6 +947,7 @@ void px4_usb_unregister(void)
 	usb_deregister(&px4_usb_driver);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[SIANO_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[T2HYBRID_USB_DEVICE]);
+	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[MACTV_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[HZ2W_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[UT100B_USB_DEVICE]);
 	ptx_chrdev_context_destroy(px4_usb_chrdev_ctx[TBS5530_USB_DEVICE]);
