@@ -3,20 +3,16 @@
 #include "fz_device.hpp"
 
 #include <algorithm>
-#include <cinttypes>
+#include <array>
 #include <cstdarg>
 #include <cstdio>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <new>
-#include <thread>
+#include <stdexcept>
+#include <system_error>
 
 #if defined(__APPLE__) || defined(PX4_USERLAND)
 #include <libusb.h>
-#include <exe_path.h>
 #endif
 
 #include "msg.h"
@@ -24,25 +20,21 @@
 
 namespace px4 {
 namespace {
-	/* TS の読み出しは 32 KiB の URB を使う (recgvmvpfz の実機確認で使った大きさ)。 */
-	constexpr unsigned int kStreamBufferSize = 32768;
-	constexpr std::uint8_t kStreamEndpoint = FZ_EP_TS_IN;
-	/* ファームウェアの大きさ。版の違うファイルは転送を送らずに失敗にする (設計 D2)。 */
-	constexpr std::size_t kIdleFirmwareSize = 232000;
-	constexpr std::size_t kTrcFirmwareSize = 834944;
-	/* 周期対の間隔と定常ポーリングの周期。どちらも recgvmvpfz の実機確認の値で、対が止まると約 61 秒で機器がハングする。 */
-	constexpr auto kPairInterval = std::chrono::seconds(31);
-	constexpr auto kPollInterval = std::chrono::milliseconds(58);
-
-	/* 中心周波数 (kHz) から物理チャンネルを出す。中心周波数は ch*6000 + 395143 (kHz)。 */
-	bool ChannelFromFreq(std::uint32_t freq_khz, int &channel)
-	{
-		if (freq_khz < 395143U + 13U * 6000U - 3000U ||
-		    freq_khz > 395143U + 62U * 6000U + 3000U)
-			return false;
-		channel = static_cast<int>((freq_khz - 395143U + 3000U) / 6000U);
-		return channel >= 13 && channel <= 62;
-	}
+	constexpr unsigned int kControlTimeoutMs = 1000;
+	/* PUMP の 1 単位は 512 バイト。ポンプは 16 単位の倍数で送らせる (カーネル版と同じ値)。 */
+	constexpr unsigned int kPumpPacketBytes = 512;
+	constexpr unsigned int kPumpUnitPackets = 16;
+	constexpr unsigned int kPumpMaxPackets = 128;
+	/* PUMP の待ちの上限 (カーネル版とユーザーランドの record 試験で使った値) */
+	constexpr u32 kPumpWaitLimit = 0x200000;
+	/* 非同期の読み出しは 8 KiB (16 パケット) の本数分。ポンプのパケット数を 16 の倍数にして、読み出しの境界に合わせる。 */
+	constexpr unsigned int kStreamBufferSize = kPumpPacketBytes * kPumpUnitPackets;
+	constexpr std::uint8_t kStreamEndpoint = 0x81;
+	constexpr unsigned int kDrainMaxReads = 16;
+	constexpr unsigned int kDrainTimeoutMs = 20;
+	constexpr int kPumpErrorLimit = 3;
+	/* ロックしてから復調が安定するまでの待ち (カーネル版と同じ値) */
+	constexpr unsigned int kLockSettleMs = 500;
 }
 
 class FzDevice::Receiver final : public ReceiverBase {
@@ -70,12 +62,7 @@ FzDevice::FzDevice(const std::wstring &path,
 		   const DeviceDefinition &definition,
 		   std::uintptr_t index,
 		   ReceiverManager &receiver_manager)
-	: DeviceBase(path, definition, index, receiver_manager),
-	  card_link_([this](const std::uint8_t *apdu, std::size_t apdu_len,
-			    std::uint8_t *response, std::size_t response_capacity,
-			    std::size_t &response_len) {
-		  return RelayCardApdu(apdu, apdu_len, response, response_capacity, response_len);
-	  })
+	: DeviceBase(path, definition, index, receiver_manager)
 {
 	if (definition.receivers.size() != 1 || definition.receivers[0].index != 0 ||
 	    definition.receivers[0].systems != SystemType::ISDB_T)
@@ -87,63 +74,16 @@ FzDevice::~FzDevice()
 	Term();
 }
 
-/*
- * ファームウェアのファイルは利用者が用意する。設定の相対パスは実行ファイルの場所を基準にする
- * (DT181、TBS 5530 と同じ)。大きさとマジックが合わないファイルは、機器へ何も送らずに失敗にする。
- */
-int FzDevice::LoadFirmwareFile(const wchar_t *config_key, const wchar_t *default_name,
-			       std::size_t expected_size, std::vector<std::uint8_t> &out)
-{
-	std::wstring name = device_def_.configs.Get(config_key, default_name);
-	std::filesystem::path file(name);
-	if (file.is_relative()) {
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-		char exe_path[4096];
-		if (px4::GetExecutablePath(exe_path, sizeof(exe_path)))
-			file = std::filesystem::path(exe_path).parent_path() / file;
-#elif defined(_WIN32) || defined(_WIN64)
-		wchar_t exe_path[32768];
-		const DWORD exe_len = GetModuleFileNameW(nullptr, exe_path, 32768);
-		if (exe_len && exe_len < 32768)
-			file = std::filesystem::path(exe_path).parent_path() / file;
-#endif
-	}
-	std::ifstream stream(file, std::ios::binary);
-	if (!stream) {
-		msg_err("FZ: firmware file not found: %s (extract it from the vendor support software with fwtool)\n",
-			file.string().c_str());
-		return -ENOENT;
-	}
-	const std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(stream)),
-					     std::istreambuf_iterator<char>());
-	if (data.size() != expected_size) {
-		msg_err("FZ: unexpected firmware size %zu for %s (expected %zu)\n",
-			data.size(), file.string().c_str(), expected_size);
-		return -EINVAL;
-	}
-	if (std::memcmp(data.data(), FZ_FW_MAGIC, 8) != 0) {
-		msg_err("FZ: firmware magic is not MB8AC018: %s\n", file.string().c_str());
-		return -EINVAL;
-	}
-	out = data;
-	return 0;
-}
-
-int FzDevice::LoadFirmware()
-{
-	int ret = LoadFirmwareFile(L"FzIdleFirmware", L"gvmvpfz_idle.bin",
-				   kIdleFirmwareSize, idle_fw_);
-	if (ret)
-		return ret;
-	return LoadFirmwareFile(L"FzTrcFirmware", L"gvmvpfz_trc.bin",
-				kTrcFirmwareSize, trc_fw_);
-}
-
 int FzDevice::Init()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (initialized_)
 		return -EALREADY;
+#if defined(_WIN32) || defined(_WIN64)
+	control_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	if (!control_event_)
+		return -EIO;
+#endif
 	const auto &config = device_def_.configs;
 	const unsigned int packets = util::wtoui(config.Get(L"ReceiverMaxPackets", L"16384"));
 	max_urbs_ = util::wtoui(config.Get(L"FzMaxUrbs", L"16"));
@@ -151,50 +91,62 @@ int FzDevice::Init()
 	    !max_urbs_ || max_urbs_ > 64)
 		return -EINVAL;
 	receiver_packets_ = packets;
+	/*
+	 * FzStreamMode / FzIdleFirmware / FzTrcFirmware は公式ファームウェア前提の設定で、
+	 * mb86 化で意味を失った。互換のため、キーが残っていても読まずに捨てる (値で失敗にしない)。
+	 * 受信は mb86 の TS (復号は上位層) が常時で、モードの選択肢自体が無い。
+	 */
+
+	static const struct mb86_ops ops = {
+		&FzDevice::ControlCallback,
+		&FzDevice::SleepCallback,
+		&FzDevice::NowCallback,
+		&FzDevice::LogCallback,
+		&FzDevice::LockCallback,
+		&FzDevice::UnlockCallback,
+	};
+	static const struct torne_card_io_ops card_io_ops = {
+		&FzDevice::CardRead32Callback,
+		&FzDevice::CardWrite32Callback,
+		&FzDevice::CardLockCallback,
+		&FzDevice::CardUnlockCallback,
+		&FzDevice::CardSleepCallback,
+		&FzDevice::CardNowCallback,
+	};
+	mb86_bridge_init(&bridge_, &ops, this);
+	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
-	 * 受信のモード。device は Contents Key で復号した TS、raw は EP 0x81 のバイト列を
-	 * そのまま出す TS (設計 D4)。値が 2 つ以外のときは、device へ黙って切り替えず
-	 * 失敗にする (利用者が raw を受信しているつもりで、復号済みの TS を録画し続けるため)。
+	 * 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化、フロントエンドの初期化。
+	 * 起動直後の照合 (mb86_check_fresh) に通らなければ、機材へは何も書いていない。
+	 * -ENODEV (別の版) と -EBUSY (起動直後でない) は、この機材だけを使えない状態にして、DriverHost と他の機種は止めない。
+	 * 旧ファームウェア経路の「解放済み IDLE からは再認証できない」制約は無く、常駐も要らない。
 	 */
-	const std::wstring stream_mode = config.Get(L"FzStreamMode", L"device");
-	if (stream_mode == L"device")
-		stream_mode_ = StreamMode::kDevice;
-	else if (stream_mode == L"raw")
-		stream_mode_ = StreamMode::kRaw;
-	else {
-		msg_err("FZ: invalid FzStreamMode (expected device or raw)\n");
-		return -EINVAL;
-	}
-
-	int ret = LoadFirmware();
-	if (ret)
+	int ret = mb86_check_fresh(&bridge_, &mb86_fz_target);
+	if (ret) {
+		msg_err("FZ is not in the fresh boot0 state: %d%s\n", ret,
+			ret == -EBUSY ? " (replug the device)" : "");
 		return ret;
-
-	static const struct fz_ops ops = {
-		&FzDevice::ControlInCallback,
-		&FzDevice::ControlOutCallback,
-		&FzDevice::BulkOutCallback,
-		&FzDevice::InterruptInCallback,
-		&FzDevice::ClearHaltCallback,
-		&FzDevice::SleepCallback,
-		&FzDevice::LogCallback,
-	};
-	/* 前のセッションの状態 (鍵、カウンタ) が残っていたら、ここで一括して捨てる */
-	std::memset(&core_, 0, sizeof(core_));
-	fz_dev_init(&core_, &ops, this, FZ_EP_FW_OUT, FZ_EP_TS_IN, FZ_EP_INT_IN);
-
-	{
-		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		ret = StartSession();
 	}
-	if (ret)
+	ret = mb86_fz_soc_replay(&bridge_);
+	if (ret) {
+		msg_err("FZ board setup failed: %d\n", ret);
 		return ret;
+	}
+	board_up_ = true;
+	u8 reg03 = 0;
+	ret = mb86_fz_fe_init(&bridge_, &reg03);
+	if (ret) {
+		msg_err("FZ front-end initialization failed: %d\n", ret);
+		return ret;
+	}
+	frontend_initialized_ = true;
+	msg_dbg("FZ: front-end init reg03=0x%02x\n", reg03);
 
 	stream_bus_.dev = &dev_;
 	stream_bus_.type = ITEDTV_BUS_USB;
 	stream_bus_.usb.dev = &usb_dev_;
-	stream_bus_.usb.ctrl_timeout = 3000;
+	stream_bus_.usb.ctrl_timeout = kControlTimeoutMs;
 	stream_bus_.usb.streaming.endpoint = kStreamEndpoint;
 	stream_bus_.usb.streaming.urb_buffer_size = kStreamBufferSize;
 	stream_bus_.usb.streaming.urb_num = max_urbs_;
@@ -224,187 +176,9 @@ int FzDevice::Init()
 		return -EEXIST;
 	initialized_ = true;
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-		   "FZ ready: host_index=%s usb_serial=%ls mode=%ls\n",
-		   dev_.device_name, usb_serial_number_.c_str(), stream_mode.c_str());
-	/* セッションの維持はここから始める (対は確立の直後に 1 回送り、以後は周期で送る) */
-	StartMaintenanceThread();
+		   "FZ ready: host_index=%s usb_serial=%ls\n",
+		   dev_.device_name, usb_serial_number_.c_str());
 	return 0;
-}
-
-/*
- * セッションの確立。機器の状態ごとに、recgvmvpfz で実機確認した列をたどる。
- * - 常駐 (0x0000): idle 投入、認証、IDLE コマンド
- * - Secure (0x0010): 認証、IDLE コマンド
- * - IDLE (0x0011): 前のセッションの残り。認証だけを試みる。解放まで済んだ
- *   IDLE では CER_START が status 1 で失敗する。再試行は繰り返さず、抜き挿しが
- *   必要な状態として失敗をそのまま返す
- * - TRC 系 (0x0001 / 0x0002 / 0x0004): 前のホストが残した状態。2 段階停止で
- *   IDLE へ戻してから認証する
- * - 異常 (0xffff): 回復は電源断だけ。転送を重ねずに失敗にする
- * 認証の後に失敗したときは、解放まで済ませてから戻る。解放を省くと機器が
- * 数分で 0xffff へ落ちるため、失敗の経路でも終了処理を通す。
- */
-int FzDevice::StartSession()
-{
-	u16 state = 0;
-	int ret = fz_read_state(&core_, &state);
-	if (ret)
-		return ret;
-	if (state == FZ_STATE_ERROR) {
-		msg_err("FZ: the device is in the error state (0xffff); unplug and replug it\n");
-		return -EIO;
-	}
-	const u16 entry_state = state;
-	bool need_idle_cmd = false;
-	if (state == FZ_STATE_RESIDENT) {
-		ret = fz_boot(&core_, idle_fw_.data(), idle_fw_.size(), &state);
-		if (ret)
-			return ret;
-		if (state != FZ_STATE_SECURE) {
-			msg_err("FZ: unexpected STATE 0x%04x after boot\n", state);
-			return -EIO;
-		}
-		need_idle_cmd = true;
-	} else if (state == FZ_STATE_TRC || state == FZ_STATE_TRC_IRQ ||
-		   state == FZ_STATE_STOPPED) {
-		ret = fz_return_to_idle(&core_, &state);
-		if (ret)
-			return ret;
-	} else if (state == FZ_STATE_SECURE) {
-		need_idle_cmd = true;
-	} else if (state != FZ_STATE_IDLE) {
-		msg_err("FZ: unexpected STATE 0x%04x\n", state);
-		return -EIO;
-	}
-
-	ret = fz_authenticate(&core_);
-	if (ret) {
-		if (entry_state == FZ_STATE_IDLE)
-			msg_err("FZ: the session was already released; unplug and replug the device\n");
-		return ret;
-	}
-	session_ = true;
-	if (need_idle_cmd) {
-		ret = fz_go_idle(&core_, &state);
-		if (!ret && state != FZ_STATE_IDLE)
-			ret = -EIO;
-		if (ret) {
-			fz_shutdown(&core_);
-			session_ = false;
-			return ret;
-		}
-	}
-
-	/*
-	 * B-CAS 初期化 (カード情報の取得と Contents Key の取得) は両モードで
-	 * 同じに行う。raw の経路は復号を持たないが、データ経路であるセキュア
-	 * EP のセッション確立 (retain) は受信そのものに要る。retain を省いた
-	 * 実機確認では、選局と開始の応答は正常でも 60 秒で 0 バイトとなり、
-	 * 機器が 0xffff へ落ちた。そのため初期化の失敗は両モードとも Init の
-	 * 失敗として表に出す (黙って 0 バイトを録れる方が悪い)。
-	 */
-	{
-		struct fz_card_info info = {};
-		ret = fz_bcas_init(&core_, &info);
-		if (ret) {
-			fz_shutdown(&core_);
-			session_ = false;
-			return ret;
-		}
-		card_info_ = info;
-		card_info_valid_ = true;
-		msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-			   "FZ: B-CAS card ID %" PRIu64 "\n",
-			   static_cast<std::uint64_t>(card_info_.card_id));
-	}
-
-	ret = fz_set_gpio(&core_);
-	if (!ret) {
-		u8 reg03 = 0;
-		ret = fz_tuner_init(&core_, &reg03);
-		if (!ret)
-			msg_dbg("FZ: tuner init reg03=0x%02x\n", reg03);
-	}
-	if (ret) {
-		fz_shutdown(&core_);
-		session_ = false;
-		return ret;
-	}
-	return 0;
-}
-
-void FzDevice::StartMaintenanceThread()
-{
-	/* 最初の対はスレッドの開始直後に送る (recgvmvpfz の +0 秒の発火と同じ) */
-	last_pair_ = std::chrono::steady_clock::now() - kPairInterval;
-	maintenance_stop_ = false;
-	maintenance_thread_ = std::thread(&FzDevice::MaintenanceLoop, this);
-}
-
-void FzDevice::StopMaintenanceThread()
-{
-	maintenance_stop_ = true;
-	if (maintenance_thread_.joinable())
-		maintenance_thread_.join();
-}
-
-/*
- * セッション維持のスレッド。周期対 (約 31 秒) と定常ポーリング (約 58 ミリ秒) を、
- * 制御側の経路だけで回す。TS の受信スレッドと受信バッファへは待ちを持ち込まない。
- * ポーリングは割り込みメッセージの受けと IRQ の書き戻しで、停止遷移の前提になる。
- * 対の失敗はセッションが失われたことを意味するため、受信中なら受信の失敗として
- * 通知し、このスレッドを終える。以後の操作は各自の呼び出しで明示的に失敗する。
- * ポーリングの一時的な失敗はログに 1 度だけ残して続ける (対が生きていれば
- * セッションは保てるため)。
- */
-void FzDevice::MaintenanceLoop()
-{
-	auto next_poll = std::chrono::steady_clock::now();
-	bool poll_failed = false;
-	while (!maintenance_stop_) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		if (maintenance_stop_)
-			break;
-		const auto now = std::chrono::steady_clock::now();
-		if (now - last_pair_ >= kPairInterval) {
-			u32 status1 = 0, status2 = 0;
-			int ret;
-			{
-				std::lock_guard<std::mutex> control_lock(control_mutex_);
-				ret = fz_periodic_pair(&core_, &status1, &status2);
-			}
-			if (ret || status1 || status2) {
-				msg_err("FZ: periodic pair failed (ret=%d status=0x%08x/0x%08x); the session is lost\n",
-					ret, status1, status2);
-				session_lost_ = true;
-				if (streaming_)
-					FailStream();
-				return;
-			}
-			last_pair_ = now;
-		}
-		if (now >= next_poll) {
-			next_poll = now + kPollInterval;
-			int ret;
-			{
-				std::lock_guard<std::mutex> control_lock(control_mutex_);
-				ret = fz_poll_status(&core_, nullptr, nullptr);
-			}
-			if (ret == -ENODEV) {
-				msg_err("FZ: status polling lost the device (%d)\n", ret);
-				session_lost_ = true;
-				if (streaming_)
-					FailStream();
-				return;
-			}
-			if (ret && !poll_failed) {
-				msg_err("FZ: status polling failed (%d)\n", ret);
-				poll_failed = true;
-			} else if (!ret) {
-				poll_failed = false;
-			}
-		}
-	}
 }
 
 void FzDevice::Term()
@@ -415,32 +189,16 @@ void FzDevice::Term()
 	std::unique_ptr<Receiver> receiver;
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
-		StopMaintenanceThread();
-		/* カードのエミュレーション状態 (連番、組み立て中 APDU、応答保持) も一括して破棄する */
-		card_link_.ResetEmulation();
-		/*
-		 * 終了処理は TS の受信を回したまま行う。受信を止めてから停止コマンドを
-		 * 送ると機器側の遷移が始まらない (実機確認)。そのため、バスの読み出しを
-		 * 止める前に fz_shutdown を通す。解放まで済ませると、機器は健全な
-		 * IDLE に残る。
-		 */
-		if (session_ && available_) {
-			std::lock_guard<std::mutex> control_lock(control_mutex_);
-			fz_shutdown(&core_);
-		}
-		session_ = false;
-		card_info_valid_ = false;
-		if (bus_initialized_ && streaming_)
-			itedtv_bus_stop_streaming(&stream_bus_);
-		streaming_ = false;
-		carry_.clear();
+		/* 終了処理の間はカード UART の新しいレジスター操作を受け付けない。 */
+		std::lock_guard<std::mutex> card_lock(card_uart_mutex_);
+		/* ポンプのスレッドと URB を止め、機材がある場合は、ライタ、hook、本体の領域の順に元へ戻す。 */
+		StopUsbStream();
 		if (buffer_started_ && buffer_)
 			buffer_->Stop();
 		buffer_started_ = false;
 		receiver_open_ = false;
-		capture_ = false;
-		locked_ = false;
 		available_ = false;
+		card_open_ = false;
 		failed_buffer = buffer_;
 	}
 	if (failed_buffer)
@@ -451,13 +209,18 @@ void FzDevice::Term()
 			itedtv_bus_term(&stream_bus_);
 			bus_initialized_ = false;
 		}
+#if defined(_WIN32) || defined(_WIN64)
+		if (control_event_) {
+			CloseHandle(control_event_);
+			control_event_ = nullptr;
+		}
+#endif
 		/* 受信機の破棄は、クライアントの Close() を待つため、機材のロックを解いてから行う。 */
 		receiver = std::move(receiver_);
 		buffer_.reset();
-		idle_fw_.clear();
-		idle_fw_.shrink_to_fit();
-		trc_fw_.clear();
-		trc_fw_.shrink_to_fit();
+		board_up_ = false;
+		frontend_initialized_ = false;
+		buffer_started_ = false;
 	}
 	receiver.reset();
 }
@@ -469,18 +232,13 @@ void FzDevice::SetAvailability(bool available)
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
 		available_ = available;
 		if (!available) {
-			/* 切断時は受信を止め、セッションの状態を一括して破棄する (再接続後に古い鍵を使わない) */
-			StopMaintenanceThread();
-			card_link_.ResetEmulation();
-			StopStream();
-			session_ = false;
-			trc_stopped_ = false;
-			card_info_valid_ = false;
-			capture_ = false;
-			locked_ = false;
-			std::memset(&core_, 0, sizeof(core_));
+			card_open_ = false;
 			failed_buffer = buffer_;
 		}
+	}
+	if (!available) {
+		/* 切断前に進行中の UART レジスター列を回収する。以後の要求は lock callback が拒否する。 */
+		std::lock_guard<std::mutex> card_lock(card_uart_mutex_);
 	}
 	if (failed_buffer)
 		failed_buffer->NotifyStreamFailure();
@@ -493,439 +251,279 @@ ReceiverBase *FzDevice::GetReceiver(int id) const
 	return receiver_.get();
 }
 
-/*
- * カードの中継の実体。セッションはデバイスが所有し、利用者が個別に張ることはない。
- * 共通層の呼び出しはすべて control_mutex_ の下で行う (取得順は card_link_ の
- * mutex_ の後に control_mutex_)。中継は制御側の経路だけで完結させ、受信中の
- * 中継が TS へ与える影響は実機試験で確かめる (設計の「先に確かめるべき危険」)。
- */
-int FzDevice::RelayCardApdu(const std::uint8_t *apdu, std::size_t apdu_len,
-			    std::uint8_t *response, std::size_t response_capacity,
-			    std::size_t &response_len)
-{
-	std::lock_guard<std::mutex> control_lock(control_mutex_);
-	if (!SessionUsable())
-		return -ENODEV;
-	std::size_t out_len = 0;
-	const int ret = fz_bcas_relay(&core_, apdu, apdu_len, response,
-				      response_capacity, &out_len);
-	if (ret)
-		return ret;
-	response_len = out_len;
-	return 0;
-}
-
 int FzDevice::OpenCard()
 {
-	/* セッションとリーダ初期化が済んでいるときだけカードを開ける。セッション自体は閉じない */
-	if (!SessionUsable() || !card_info_valid_)
+	/* 直前の CloseCard() の電源断が済むまで待つ */
+	std::lock_guard<std::mutex> session_lock(card_session_mutex_);
+	if (!available_ || !board_up_)
 		return -ENODEV;
-	return card_link_.OpenCard();
+	bool expected = false;
+	return card_open_.compare_exchange_strong(expected, true) ? 0 : -EALREADY;
 }
 
 void FzDevice::CloseCard()
 {
-	/* セッションはデバイスの所有のため、ここではエミュレーションの状態だけを閉じる */
-	card_link_.CloseCard();
+	/* 電源断が済むまで、次の OpenCard() を待たせる */
+	std::lock_guard<std::mutex> session_lock(card_session_mutex_);
+	if (!card_open_.exchange(false) || !available_ || !board_up_)
+		return;
+	/* PC/SC が閉じた後はカード UART の電源を切る。受信回路の電源とは独立している。 */
+	mb86_card_power_down(&bridge_);
 }
 
 int FzDevice::DetectCard(bool &detected)
 {
-	if (!SessionUsable())
+	if (!card_open_)
 		return -ENODEV;
-	/* 挿入の検出はリーダ初期化 (INT の中継) の成否が根拠。検出用の状態読みは持たない */
-	detected = card_info_valid_;
-	return 0;
+	bool present = false;
+	const int ret = mb86_card_detect(&bridge_, &mb86_fz_target, &present);
+	detected = present;
+	return ret;
 }
 
 int FzDevice::ResetCard()
 {
-	if (!SessionUsable() || !card_info_valid_)
-		return -ENODEV;
-	return card_link_.ResetCard();
+	return card_open_ ? mb86_card_reset(&bridge_, &mb86_fz_target) : -ENODEV;
 }
 
-int FzDevice::SetCardBaudrate(std::uint32_t)
+int FzDevice::SetCardBaudrate(std::uint32_t baudrate)
 {
-	/* 物理リンクは機器側が管理し、ホストから設定する手段は無いため、切り替えは不要で成功にする */
-	return 0;
+	return card_open_ ? torne_card_set_baudrate(&card_port_, baudrate) : -ENODEV;
 }
 
 int FzDevice::IsCardDataReady(bool &ready)
 {
-	return card_link_.IsCardDataReady(ready);
+	if (!card_open_)
+		return -ENODEV;
+	return torne_card_rx_ready(&card_port_, &ready);
 }
 
 int FzDevice::ReadCardData(std::uint8_t *buf, std::uint8_t &len)
 {
-	return card_link_.ReadCardData(buf, len);
+	return card_open_ ? torne_card_read(&card_port_, buf, &len) : -ENODEV;
 }
 
 int FzDevice::WriteCardData(const std::uint8_t *buf, std::uint8_t len)
 {
-	return card_link_.WriteCardData(buf, len);
+	return card_open_ ? torne_card_write(&card_port_, buf, len) : -ENODEV;
 }
 
-void FzDevice::FailStream()
+int FzDevice::SetCardIoTimeout(std::uint32_t timeout_ms)
 {
-	stream_failed_ = true;
-	if (buffer_)
-		buffer_->NotifyStreamFailure();
+	return card_open_ ? torne_card_port_set_timeout(&card_port_, timeout_ms) : -ENODEV;
 }
 
-/*
- * TS の受け口。届いた塊をそのまま処理せず、188 バイトのパケットへそろえてから
- * 受信機のバッファへ書く。device モードではパケットごとに Contents Key で復号する。
- * 同期を失った場合は、次のパケット境界 (0x47 が 188 バイト先にもある位置) まで
- * 捨てて回復する。長い待ちは持ち込まない。
- */
-int FzDevice::StreamHandler(void *context, void *data, u32 size)
+unsigned int FzDevice::ControlTimeout() const noexcept
 {
-	auto &device = *static_cast<FzDevice *>(context);
-	if (!data || !size) {
-		device.FailStream();
-		return -EIO;
-	}
-	if (!device.buffer_ || !device.available_)
+	if (deadline_ == (std::chrono::steady_clock::time_point::max)())
+		return kControlTimeoutMs;
+	const auto remaining = deadline_ - std::chrono::steady_clock::now();
+	if (remaining <= std::chrono::steady_clock::duration::zero())
+		return 0;
+	const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
+	return static_cast<unsigned int>(std::min<std::int64_t>(kControlTimeoutMs,
+		(std::max<std::int64_t>)(1, milliseconds)));
+}
+
+int FzDevice::ControlCallback(void *context, u8 request_type, u16 value,
+			      u16 index, void *buffer, u16 length, unsigned int timeout_ms)
+{
+	return static_cast<FzDevice *>(context)->Control(request_type, value,
+							 index, buffer, length, timeout_ms);
+}
+
+/* パケット交換の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。 */
+int FzDevice::LockCallback(void *context)
+{
+	auto *device = static_cast<FzDevice *>(context);
+	if (!device->control_mutex_.try_lock_for(std::chrono::milliseconds(kControlTimeoutMs)))
+		return -ETIMEDOUT;
+	if (!device->available_) {
+		device->control_mutex_.unlock();
 		return -ENODEV;
-	const auto *bytes = static_cast<const std::uint8_t *>(data);
-	device.carry_.insert(device.carry_.end(), bytes, bytes + size);
-	std::size_t pos = 0;
-	bool wrote = false;
-	while (device.carry_.size() - pos >= 188) {
-		if (device.carry_[pos] != 0x47) {
-			std::size_t next = pos + 1;
-			bool found = false;
-			for (; next + 188 < device.carry_.size(); ++next) {
-				if (device.carry_[next] == 0x47 &&
-				    device.carry_[next + 188] == 0x47) {
-					found = true;
-					break;
-				}
-			}
-			if (!found) {
-				/* 確認できる境界が無い部分は捨て、末尾の 188 バイトだけを次の塊とのつなぎに残す */
-				if (device.carry_.size() - pos > 188)
-					pos = device.carry_.size() - 188;
-				break;
-			}
-			pos = next;
-			continue;
-		}
-		const std::uint8_t *packet = device.carry_.data() + pos;
-		/*
-		 * raw の実機確認用: スクランブルのかかった最初のパケット (PID と
-		 * スクランブル制御) を受信の開始ごとに 1 度だけログへ出す。raw の
-		 * 出力は EP のバイト列そのまま (設計 D5) のため、放送の ES では
-		 * 制御が 0 以外 (暗号化あり) のパケットが届く。device の出力は
-		 * 復号で制御が 0 に戻るため、ログとファイルの双方で見分けられる。
-		 * PSI など制御 0 のパケットでは出さない (誤読を避けるため)。
-		 */
-		if (device.stream_mode_ == StreamMode::kRaw &&
-		    !device.raw_scramble_logged_ && (packet[3] & 0xc0)) {
-			device.raw_scramble_logged_ = true;
-			msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_TS,
-				   "FZ: raw stream: first scrambled packet pid=0x%04x, scrambling control=%u (EP bytes pass through)\n",
-				   ((packet[1] & 0x1f) << 8) | packet[2],
-				   (packet[3] >> 6) & 0x3);
-		}
-		std::size_t written = 188;
-		if (device.stream_mode_ == StreamMode::kDevice &&
-		    device.core_.has_contents_key) {
-			std::array<std::uint8_t, 188> scratch;
-			std::memcpy(scratch.data(), packet, 188);
-			fz_ts_decrypt_packet(device.core_.contents_key, scratch.data());
-			if (!device.buffer_->Write(scratch.data(), written)) {
-				device.carry_.erase(device.carry_.begin(),
-						    device.carry_.begin() + pos);
-				return -ENOBUFS;
-			}
-		} else {
-			if (!device.buffer_->Write(packet, written)) {
-				device.carry_.erase(device.carry_.begin(),
-						    device.carry_.begin() + pos);
-				return -ENOBUFS;
-			}
-		}
-		wrote = true;
-		pos += 188;
 	}
-	device.carry_.erase(device.carry_.begin(), device.carry_.begin() + pos);
-	if (wrote)
-		device.buffer_->NotifyWrite();
 	return 0;
 }
 
-int FzDevice::StartStream()
+void FzDevice::UnlockCallback(void *context)
 {
-	if (!SessionUsable() || !bus_initialized_)
-		return -ENODEV;
-	if (streaming_)
-		return stream_failed_ ? -EIO : 0;
-	stream_failed_ = false;
-	carry_.clear();
-	raw_scramble_logged_ = false;
-	/*
-	 * 開始の順序は固定 (ClearHalt、START、ACK、100 ミリ秒待ちは共通層が持つ)。
-	 * 読み出しは START の後に始める。PID フィルタの登録は device モードの
-	 * 公式フローで、登録列が ch27 の分しか無いため ch27 のときだけ行う
-	 * (登録がなくても TS は流れることは実機で確認済み)。
-	 */
-	{
-		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		int ret = fz_start_stream(&core_);
-		if (ret)
-			return ret;
-		if (stream_mode_ == StreamMode::kDevice && channel_ == 27) {
-			ret = fz_register_pid_filter(&core_);
-			if (ret) {
-				fz_stop_stream(&core_);
-				return ret;
-			}
-		}
-	}
-	const int ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
-	if (ret) {
-		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		fz_stop_stream(&core_);
-		return ret;
-	}
-	streaming_ = true;
-	/* 受信が始まったので、次回の停止では停止対が要る */
-	trc_stopped_ = false;
-	return 0;
+	static_cast<FzDevice *>(context)->control_mutex_.unlock();
 }
 
-int FzDevice::StopStream()
-{
-	int ret = 0;
-	/*
-	 * 停止対は EP TS の読み出しを回したままでないと進まない
-	 * (PROTOCOL.md §13、実機確認)。そのため、読み出しを止める前に、
-	 * 受信中のまま停止対でストリーム機構を静定させる。以前の形
-	 * (停止コマンドのサブ 0x00 だけを送って読み出しを止める) では
-	 * STATE が 0x0002 に残り、再選局で送る停止対が STATE_CHANGE を
-	 * 受けられずに失敗した。対が済んだことは trc_stopped_ へ記録し、
-	 * 再選局では対を送り直さない。
-	 */
-	if (available_ && session_) {
-		std::lock_guard<std::mutex> control_lock(control_mutex_);
-		u16 state = 0;
-		if (fz_read_state(&core_, &state)) {
-			msg_err("FZ: stream stop: STATE unreadable\n");
-			fz_stop_stream(&core_);
-		} else if (state == FZ_STATE_TRC || state == FZ_STATE_TRC_IRQ ||
-			   state == FZ_STATE_STOPPED) {
-			u16 after = 0;
-			if (!fz_stop_pair(&core_, &after))
-				trc_stopped_ = true;
-			else
-				fz_stop_stream(&core_);
-		} else {
-			fz_stop_stream(&core_);
-		}
-	}
-	if (bus_initialized_ && streaming_)
-		ret = itedtv_bus_stop_streaming(&stream_bus_);
-	streaming_ = false;
-	carry_.clear();
-	return ret;
-}
-
-int FzDevice::ControlInCallback(void *context, u8 request_type, u8 request,
-				u16 value, u16 index, void *buffer,
-				std::size_t length, u32 timeout_ms)
-{
-	return static_cast<FzDevice *>(context)->Control(true, request_type, request,
-		value, index, buffer, length, timeout_ms);
-}
-
-int FzDevice::ControlOutCallback(void *context, u8 request_type, u8 request,
-				 u16 value, u16 index, const void *buffer,
-				 std::size_t length, u32 timeout_ms)
-{
-	return static_cast<FzDevice *>(context)->Control(false, request_type, request,
-		value, index, const_cast<void *>(buffer), length, timeout_ms);
-}
-
-int FzDevice::Control(bool in, u8 request_type, u8 request, u16 value, u16 index,
-		      void *buffer, std::size_t length, unsigned int timeout_ms)
+int FzDevice::Control(u8 request_type, u16 value, u16 index,
+		      void *buffer, u16 length, unsigned int timeout_ms)
 {
 	if (!available_)
 		return -ENODEV;
-	if (length && !buffer)
+	/* 1 回の制御転送は 64 バイトまで。共通層が守るが、ここでも USB へ出す前に確かめる。 */
+	if (length > 64 || (length && !buffer))
 		return -EINVAL;
-	if (length > 0xffff)
-		return -EINVAL;
-	/* 方向は request_type の最上位ビットで決まる。呼び出し側 (共通層) の指定と食い違う転送は送らない。 */
-	if (!in != !(request_type & 0x80))
-		return -EINVAL;
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-	const int ret = libusb_control_transfer(usb_dev_.handle, request_type, request,
-		value, index, static_cast<unsigned char *>(buffer),
-		static_cast<std::uint16_t>(length), timeout_ms);
-	if (ret == LIBUSB_ERROR_TIMEOUT)
+	const unsigned int timeout = timeout_ms ?
+		std::min<unsigned int>(timeout_ms, kControlTimeoutMs) : ControlTimeout();
+	if (!timeout)
 		return -ETIMEDOUT;
-	if (ret == LIBUSB_ERROR_NO_DEVICE)
-		return -ENODEV;
-	if (ret < 0)
+	const auto lock_started = std::chrono::steady_clock::now();
+	/* パケット交換の組の間は、呼び出し側 (共通層の lock) が同じスレッドで既に保持している。再入は recursive で通す。 */
+	std::unique_lock<std::recursive_timed_mutex> control_lock(control_mutex_, std::defer_lock);
+	if (!control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
+		return -ETIMEDOUT;
+	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - lock_started).count();
+	if (waited >= timeout)
+		return -ETIMEDOUT;
+	const unsigned int transfer_timeout = timeout - static_cast<unsigned int>(waited);
+#if defined(__APPLE__) || defined(PX4_USERLAND)
+	const int ret = libusb_control_transfer(usb_dev_.handle, request_type, 0xbc,
+		value, index, static_cast<unsigned char *>(buffer), length, transfer_timeout);
+	if (ret < 0) {
+		if (ret == LIBUSB_ERROR_TIMEOUT)
+			return -ETIMEDOUT;
+		if (ret == LIBUSB_ERROR_NO_DEVICE)
+			return -ENODEV;
+		if (ret == LIBUSB_ERROR_PIPE)
+			return -EPIPE;
 		return -EIO;
+	}
 	return ret;
 #else
+	if (!control_event_ || !ResetEvent(control_event_))
+		return -EIO;
 	WINUSB_SETUP_PACKET setup = {};
 	setup.RequestType = request_type;
-	setup.Request = request;
+	setup.Request = 0xbc;
 	setup.Value = value;
 	setup.Index = index;
-	setup.Length = static_cast<USHORT>(length);
 	ULONG transferred = 0;
+	OVERLAPPED overlapped = {};
+	overlapped.hEvent = control_event_;
 	/*
-	 * 共通層は OUT のデータに読み取り専用の定数を渡す。WinUSB は読み取り専用の
-	 * 領域を ERROR_NOACCESS で拒むため、OUT は書き込める領域へ写してから送る。
+	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (mb86_write) は、読み取り専用のデータを含む
+	 * 呼び出し側のバッファを、書き込み可能な一時バッファへコピーしてから、この関数へ渡す。
 	 */
-	std::vector<u8> out_data;
-	PUCHAR data = static_cast<PUCHAR>(buffer);
-	if (!in && length) {
-		try {
-			out_data.assign(data, data + length);
-		} catch (const std::bad_alloc &) {
-			return -ENOMEM;
-		}
-		data = out_data.data();
-	}
 	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup,
-				    data,
-				    static_cast<ULONG>(length), &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT ? -ETIMEDOUT : -EIO;
+				    static_cast<PUCHAR>(buffer), length,
+				    &transferred, &overlapped)) {
+		DWORD error = GetLastError();
+		if (error == ERROR_IO_PENDING) {
+			const DWORD wait = WaitForSingleObject(overlapped.hEvent, transfer_timeout);
+			if (wait == WAIT_TIMEOUT) {
+				if (!CancelIoEx(usb_dev_.dev, &overlapped) && GetLastError() != ERROR_NOT_FOUND)
+					msg_warn("FZ: USB 制御転送の timeout 後、キャンセル完了を待っています\n");
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -ETIMEDOUT;
+			}
+			if (wait != WAIT_OBJECT_0) {
+				CancelIoEx(usb_dev_.dev, &overlapped);
+				WaitForSingleObject(overlapped.hEvent, INFINITE);
+				return -EIO;
+			}
+			if (!GetOverlappedResult(usb_dev_.dev, &overlapped, &transferred, FALSE))
+				error = GetLastError();
+			else
+				error = ERROR_SUCCESS;
+		}
+		if (error == ERROR_SUCCESS)
+			return static_cast<int>(transferred);
+		if (error == ERROR_SEM_TIMEOUT)
+			return -ETIMEDOUT;
+		if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE)
+			return -ENODEV;
+		if (error == ERROR_OPERATION_ABORTED)
+			return -ECANCELED;
+		return -EIO;
+	}
 	return static_cast<int>(transferred);
 #endif
 }
 
-#if !defined(__APPLE__) && !defined(PX4_USERLAND)
-/*
- * WinUSB のバルクと割り込みのパイプは、既定ではタイムアウトしない。通知の無い
- * 割り込みの読み出しが戻らないと、control_mutex_ を持ったまま止まって周期対を
- * 送れなくなるため、転送のたびに呼び出し側の期限を設定する。
- */
-bool FzDevice::SetPipeTimeout(u8 endpoint, unsigned int timeout_ms)
+int FzDevice::CardRead32Callback(void *context, u32 address, u32 *value,
+				 unsigned int timeout_ms)
 {
-	ULONG value = timeout_ms;
-	return WinUsb_SetPipePolicy(usb_dev_.winusb, endpoint, PIPE_TRANSFER_TIMEOUT,
-				    sizeof(value), &value) != FALSE;
-}
-#endif
-
-int FzDevice::BulkOutCallback(void *context, u8 endpoint, const void *buffer,
-			      std::size_t length, u32 timeout_ms)
-{
-	return static_cast<FzDevice *>(context)->BulkOut(endpoint, buffer, length,
-							 timeout_ms);
+	return static_cast<FzDevice *>(context)->CardRead32(address, value, timeout_ms);
 }
 
-int FzDevice::BulkOut(u8 endpoint, const void *buffer, std::size_t length,
-		      unsigned int timeout_ms)
+int FzDevice::CardWrite32Callback(void *context, u32 address, u32 value,
+				  unsigned int timeout_ms)
 {
-	if (!available_)
+	return static_cast<FzDevice *>(context)->CardWrite32(address, value, timeout_ms);
+}
+
+int FzDevice::CardLockCallback(void *context)
+{
+	auto *device = static_cast<FzDevice *>(context);
+	try {
+		device->card_uart_mutex_.lock();
+	} catch (...) {
+		return -EDEADLK;
+	}
+	if (!device->available_) {
+		device->card_uart_mutex_.unlock();
 		return -ENODEV;
-	if (length && !buffer)
-		return -EINVAL;
-	if (length > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
-		return -EINVAL;
-	/* 方向はエンドポイントの向きで決まる。OUT のエンドポイント以外への書き込みは送らない。 */
-	if (endpoint & 0x80)
-		return -EINVAL;
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-	int transferred = 0;
-	const int ret = libusb_bulk_transfer(usb_dev_.handle, endpoint,
-		static_cast<unsigned char *>(const_cast<void *>(buffer)),
-		static_cast<int>(length), &transferred, timeout_ms);
-	if (ret == LIBUSB_ERROR_TIMEOUT)
-		return transferred > 0 ? transferred : -ETIMEDOUT;
-	if (ret == LIBUSB_ERROR_NO_DEVICE)
+	}
+	return 0;
+}
+
+void FzDevice::CardUnlockCallback(void *context)
+{
+	static_cast<FzDevice *>(context)->card_uart_mutex_.unlock();
+}
+
+void FzDevice::CardSleepCallback(void *, unsigned int milliseconds)
+{
+	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
+u64 FzDevice::CardNowCallback(void *)
+{
+	return msg_now_ms();
+}
+
+int FzDevice::CardRead32(u32 address, u32 *value, unsigned int timeout_ms)
+{
+	if (!value || !available_ || !board_up_)
 		return -ENODEV;
-	if (ret)
+	std::uint8_t bytes[4] = {};
+	/* 24 ビットのアドレス: 上位 8 ビットが wValue の上位バイト、下位 16 ビットが wIndex */
+	const u16 request_value = static_cast<u16>((address >> 8) & 0xff00);
+	const u16 request_index = static_cast<u16>(address);
+	const int ret = Control(0xc0, request_value, request_index, bytes,
+		static_cast<u16>(sizeof(bytes)), timeout_ms);
+	if (ret < 0)
+		return ret;
+	if (ret != static_cast<int>(sizeof(bytes)))
 		return -EIO;
-	return transferred;
-#else
-	if (!SetPipeTimeout(endpoint, timeout_ms))
-		return -EIO;
-	ULONG transferred = 0;
-	if (!WinUsb_WritePipe(usb_dev_.winusb, endpoint,
-			      static_cast<PUCHAR>(const_cast<void *>(buffer)),
-			      static_cast<ULONG>(length), &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT
-			? (transferred > 0 ? static_cast<int>(transferred) : -ETIMEDOUT)
-			: -EIO;
-	return static_cast<int>(transferred);
-#endif
+	*value = static_cast<u32>(bytes[0]) << 24 | static_cast<u32>(bytes[1]) << 16 |
+		static_cast<u32>(bytes[2]) << 8 | bytes[3];
+	return 0;
 }
 
-int FzDevice::InterruptInCallback(void *context, u8 endpoint, void *buffer,
-				  std::size_t length, u32 timeout_ms)
+int FzDevice::CardWrite32(u32 address, u32 value, unsigned int timeout_ms)
 {
-	return static_cast<FzDevice *>(context)->InterruptIn(endpoint, buffer, length,
-							    timeout_ms);
-}
-
-int FzDevice::InterruptIn(u8 endpoint, void *buffer, std::size_t length,
-			  unsigned int timeout_ms)
-{
-	if (!available_)
+	if (!available_ || !board_up_)
 		return -ENODEV;
-	if (length && !buffer)
-		return -EINVAL;
-	if (length > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
-		return -EINVAL;
-	if (!(endpoint & 0x80))
-		return -EINVAL;
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-	int transferred = 0;
-	const int ret = libusb_interrupt_transfer(usb_dev_.handle, endpoint,
-		static_cast<unsigned char *>(buffer), static_cast<int>(length),
-		&transferred, timeout_ms);
-	if (ret == LIBUSB_ERROR_TIMEOUT)
-		return transferred > 0 ? transferred : -ETIMEDOUT;
-	if (ret == LIBUSB_ERROR_NO_DEVICE)
-		return -ENODEV;
-	if (ret)
-		return -EIO;
-	return transferred;
-#else
-	if (!SetPipeTimeout(endpoint, timeout_ms))
-		return -EIO;
-	ULONG transferred = 0;
-	if (!WinUsb_ReadPipe(usb_dev_.winusb, endpoint,
-			     static_cast<PUCHAR>(buffer),
-			     static_cast<ULONG>(length), &transferred, nullptr))
-		return GetLastError() == ERROR_SEM_TIMEOUT
-			? (transferred > 0 ? static_cast<int>(transferred) : -ETIMEDOUT)
-			: -EIO;
-	return static_cast<int>(transferred);
-#endif
-}
-
-int FzDevice::ClearHaltCallback(void *context, u8 endpoint)
-{
-	return static_cast<FzDevice *>(context)->ClearHalt(endpoint);
-}
-
-int FzDevice::ClearHalt(u8 endpoint)
-{
-	if (!available_)
-		return -ENODEV;
-#if defined(__APPLE__) || defined(PX4_USERLAND)
-	const int ret = libusb_clear_halt(usb_dev_.handle, endpoint);
-	if (ret == LIBUSB_ERROR_NO_DEVICE)
-		return -ENODEV;
-	return ret ? -EIO : 0;
-#else
-	return WinUsb_ResetPipe(usb_dev_.winusb, endpoint) ? 0 : -EIO;
-#endif
+	std::uint8_t bytes[4] = {
+		static_cast<std::uint8_t>(value >> 24),
+		static_cast<std::uint8_t>(value >> 16),
+		static_cast<std::uint8_t>(value >> 8),
+		static_cast<std::uint8_t>(value),
+	};
+	const u16 request_value = static_cast<u16>((address >> 8) & 0xff00);
+	const u16 request_index = static_cast<u16>(address);
+	const int ret = Control(0x40, request_value, request_index, bytes,
+		static_cast<u16>(sizeof(bytes)), timeout_ms);
+	if (ret < 0)
+		return ret;
+	return ret == static_cast<int>(sizeof(bytes)) ? 0 : -EIO;
 }
 
 void FzDevice::SleepCallback(void *, unsigned int milliseconds)
 {
 	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
+u64 FzDevice::NowCallback(void *)
+{
+	return msg_now_ms();
 }
 
 void FzDevice::LogCallback(void *, int level, const char *format, ...)
@@ -935,13 +533,219 @@ void FzDevice::LogCallback(void *, int level, const char *format, ...)
 	va_start(args, format);
 	std::vsnprintf(message, sizeof(message), format, args);
 	va_end(args);
-	/* 共通層のメッセージは "fz:" の前置きと末尾の改行をすでに持つ */
-	if (level <= FZ_LOG_ERR)
-		msg_err("%s", message);
-	else if (level == FZ_LOG_INFO)
-		msg_info("%s", message);
+	if (level <= MB86_LOG_ERR)
+		msg_err("fz: %s\n", message);
+	else if (level == MB86_LOG_INFO)
+		msg_info("fz: %s\n", message);
 	else
-		msg_dbg("%s", message);
+		msg_dbg("fz: %s\n", message);
+}
+
+/*
+ * 機材の bulk IN に残った、前回の TS を読み捨てる。
+ * 前回の受信が、ホストが読み出す側を先に止められて終わると、ポンプが送った最後の数パケットが機材の送信バッファに残り、
+ * 次の受信の先頭に混ざって連続性の飛びになる。ライタもポンプもまだ動いていないので、新しいデータは来ない。
+ * 読み出しが時間切れになったら、残りは無い。ライタの開始より前に行う。
+ */
+void FzDevice::DrainStream()
+{
+	std::array<std::uint8_t, kPumpPacketBytes> buffer{};
+	unsigned int total = 0;
+	for (unsigned int i = 0; i < kDrainMaxReads; ++i) {
+		int length = static_cast<int>(buffer.size());
+		if (itedtv_bus_stream_rx(&stream_bus_, buffer.data(), &length, kDrainTimeoutMs) || length <= 0)
+			break;
+		total += static_cast<unsigned int>(length);
+	}
+	if (total)
+		msg_dbg("FZ: drained %u stale bytes from bulk IN\n", total);
+}
+
+/* 取り込みを始める: 取り込みブロックの設定 → 機材内プログラムの導入 → URB → ポンプのスレッド → ライタの開始。失敗したら逆順に戻す。 */
+int FzDevice::StartUsbStream()
+{
+	if (!available_ || !frontend_initialized_ || !bus_initialized_)
+		return -ENODEV;
+	if (needs_replug_)
+		return -EIO;
+	if (streaming_)
+		return stream_failed_ ? -EIO : 0;
+	stream_failed_ = false;
+	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
+	if (lock_seen_) {
+		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
+		const auto now = std::chrono::steady_clock::now();
+		if (now < until)
+			std::this_thread::sleep_for(until - now);
+	}
+	torne_framer_reset(&framer_);
+	DrainStream();
+	int ret = mb86_fz_cap_start(&bridge_);
+	if (ret)
+		return ret;
+	ret = mb86_prog_install(&bridge_, &mb86_fz_target);
+	if (ret) {
+		mb86_fz_cap_stop(&bridge_);
+		return ret;
+	}
+	ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
+	if (ret) {
+		if (mb86_prog_remove(&bridge_))
+			needs_replug_ = true;
+		mb86_fz_cap_stop(&bridge_);
+		return ret;
+	}
+	/* 前回のスレッドが失敗で終了していても、join するまで joinable のままなので、代入の前に回収する。 */
+	if (pump_thread_.joinable())
+		pump_thread_.join();
+	pump_stop_ = false;
+	try {
+		pump_thread_ = std::thread(&FzDevice::PumpThread, this);
+	} catch (const std::system_error &) {
+		ret = -EAGAIN;
+	}
+	/* ライタは、読み出し側が動いてから開始する (先に開始すると、リングが一周して、未読のデータを上書きする) */
+	if (!ret)
+		ret = mb86_fz_cap_run(&bridge_);
+	if (ret) {
+		pump_stop_ = true;
+		if (pump_thread_.joinable())
+			pump_thread_.join();
+		itedtv_bus_stop_streaming(&stream_bus_);
+		if (mb86_prog_remove(&bridge_))
+			needs_replug_ = true;
+		mb86_fz_cap_stop(&bridge_);
+		return ret;
+	}
+	streaming_ = true;
+	return 0;
+}
+
+/* 取り込みを止める。切断後 (available_ が偽) は、機材へ書かず、スレッドと URB だけを止める。FZ に窓の復元は無い。 */
+int FzDevice::StopUsbStream()
+{
+	int ret = 0;
+	pump_stop_ = true;
+	if (pump_thread_.joinable())
+		pump_thread_.join();
+	if (bus_initialized_ && streaming_)
+		ret = itedtv_bus_stop_streaming(&stream_bus_);
+	const bool was_streaming = streaming_;
+	streaming_ = false;
+	if (was_streaming && available_) {
+		/* ライタを止めて、hook と本体の領域を元へ戻す */
+		int step = mb86_fz_cap_stop(&bridge_);
+		if (!ret)
+			ret = step;
+		step = mb86_prog_remove(&bridge_);
+		if (step) {
+			needs_replug_ = true;
+			if (!ret)
+				ret = step;
+		}
+	}
+	torne_framer_reset(&framer_);
+	return ret;
+}
+
+/*
+ * ポンプのスレッド: 書き込み位置を読み、溜まった分を 16 パケットの倍数で機材内プログラムに送らせ、
+ * 送り終えた位置を 192 バイトの倍数に切り下げて、読み出し位置へ書く。溜まりが無ければ短く眠る。
+ * FZ の交換はパケット型 (staging 経由) で、リングの位置は CPU アドレスではなく MB86_FZ_RING_BASE からの
+ * 位置で渡す (カーネル版とユーザーランドの record 試験と同じ形。DT295 系の CPU アドレス指定と混同しない)。
+ * このスレッドの遅れは、SDRAM のリング (192 KiB) が一周して、未読の TS を上書きし、連続性エラーになる。
+ * 制御転送の失敗が続いたら、受信機のバッファへ失敗を通知して終了する。
+ */
+void FzDevice::PumpThread()
+{
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	u32 ring_pos = 0, rptr = 0;
+	int errors = 0;
+	bool failed = false;
+
+	while (!pump_stop_) {
+		u32 wptr = 0;
+		int ret = mb86_fz_cap_wptr(&bridge_, &wptr);
+		if (ret) {
+			if (!available_ || ++errors >= kPumpErrorLimit) {
+				failed = true;
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			continue;
+		}
+		wptr %= MB86_FZ_RING_SIZE;
+		const u32 avail = (wptr + MB86_FZ_RING_SIZE - ring_pos) % MB86_FZ_RING_SIZE;
+		u32 packets = avail / kPumpPacketBytes / kPumpUnitPackets * kPumpUnitPackets;
+		if (!packets) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			continue;
+		}
+		if (packets > kPumpMaxPackets)
+			packets = kPumpMaxPackets;
+		u32 sent = 0, next = 0;
+		ret = mb86_pump(&bridge_, packets, kPumpWaitLimit, MB86_FZ_RING_BASE + ring_pos, &sent, &next);
+		if (ret) {
+			if (!available_ || ++errors >= kPumpErrorLimit) {
+				failed = true;
+				break;
+			}
+			continue;
+		}
+		errors = 0;
+		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_FZ_RING_SIZE;
+		const u32 floor_pos = ring_pos / MB86_FZ_UNIT_SIZE * MB86_FZ_UNIT_SIZE;
+		if (floor_pos != rptr) {
+			ret = mb86_fz_cap_set_rptr(&bridge_, floor_pos);
+			if (ret) {
+				if (!available_ || ++errors >= kPumpErrorLimit) {
+					failed = true;
+					break;
+				}
+				continue;
+			}
+			rptr = floor_pos;
+		}
+	}
+	if (failed && !pump_stop_) {
+		stream_failed_ = true;
+		std::shared_ptr<ReceiverBase::StreamBuffer> buffer = buffer_;
+		if (buffer)
+			buffer->NotifyStreamFailure();
+		msg_err("FZ pump thread stopped on errors (device %s)\n", available_ ? "available" : "removed");
+	}
+}
+
+int FzDevice::StreamHandler(void *context, void *data, u32 size)
+{
+	auto &device = *static_cast<FzDevice *>(context);
+	if (!data || !size) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EIO;
+	}
+	if (size > kStreamBufferSize) {
+		device.stream_failed_ = true;
+		if (device.buffer_)
+			device.buffer_->NotifyStreamFailure();
+		return -EOVERFLOW;
+	}
+	if (!device.buffer_ || !device.available_)
+		return -ENODEV;
+	std::array<std::uint8_t, kStreamBufferSize + 188> output{};
+	const std::size_t output_size = torne_framer_feed(&device.framer_,
+		static_cast<const std::uint8_t *>(data), size, output.data());
+	if (!output_size)
+		return 0;
+	std::size_t written = output_size;
+	if (!device.buffer_->Write(output.data(), written)) {
+		device.stream_failed_ = true;
+		device.buffer_->NotifyStreamFailure();
+		return -ENOBUFS;
+	}
+	device.buffer_->NotifyWrite();
+	return 0;
 }
 
 /*
@@ -957,7 +761,7 @@ FzDevice::Receiver::~Receiver()
 int FzDevice::Receiver::Open()
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
-	if (!parent_.SessionUsable())
+	if (!parent_.available_ || !parent_.frontend_initialized_)
 		return -ENODEV;
 	if (parent_.receiver_open_)
 		return -EALREADY;
@@ -972,11 +776,9 @@ void FzDevice::Receiver::Close()
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
 	parent_.receiver_open_ = false;
 	parent_.client_open_ = false;
-	parent_.locked_ = false;
 	parent_.close_cond_.notify_all();
 }
 
-/* 地上波専用機に LNB 給電はなく、OFF だけを受け付ける (DT181、DT295 と同じ)。 */
 int FzDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
 {
 	return voltage == 0 ? 0 : -ENOSYS;
@@ -984,87 +786,48 @@ int FzDevice::Receiver::SetLnbVoltage(std::int32_t voltage)
 
 int FzDevice::Receiver::PrepareTune()
 {
-	if (!parent_.SessionUsable() || !parent_.receiver_open_)
+	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
 	if (params_.system != SystemType::ISDB_T)
 		return -ENOSYS;
 	if (params_.bandwidth && params_.bandwidth != 6)
-		return -EINVAL;
-	/* 周波数は kHz。UHF 13〜62ch の中心周波数だけを受け付ける */
-	int channel = 0;
-	if (!ChannelFromFreq(params_.freq, channel))
 		return -EINVAL;
 	return 0;
 }
 
 int FzDevice::Receiver::SetFrequency()
 {
+	const bool resume = parent_.streaming_;
 	int ret = 0;
-	/* 受信中の選局は、受信を止めてから行う (前のチャンネルの TS とバッファの端数を次へ持ち越さない) */
-	if (parent_.streaming_)
-		ret = parent_.StopStream();
-	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge())
+	if (resume)
+		ret = parent_.StopUsbStream();
+	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;
 	if (!ret) {
-		parent_.locked_ = false;
-		int channel = 0;
-		if (!ChannelFromFreq(params_.freq, channel))
-			return -EINVAL;
+		torne_framer_reset(&parent_.framer_);
+		parent_.lock_seen_ = false;
+		/*
+		 * 周波数は kHz。共通層が物理チャンネルへ換算し、チャンネルの中心と 3 MHz 以上ずれる周波数と
+		 * 対応チャンネル (UHF 13〜52) の範囲外は -EINVAL で返す。選局はロックまで共通層が待つ。
+		 */
 		bool locked = false;
-		int strength = 0;
-		u16 state = 0;
-		{
-			std::lock_guard<std::mutex> control_lock(parent_.control_mutex_);
-			/*
-			 * 再選局の分岐は、機器の STATE と、停止対が済んでいるか
-			 * (trc_stopped_) で決める。停止対は EP TS の読み出しを
-			 * 回したままでないと進まないため、受信中だったときは
-			 * StopStream が読み出しを止める前に済ませている。ここで
-			 * 対を送るのは、対が済んでいない TRC 系の残存状態
-			 * (前のホストが残した状態など) だけに限る。対が済んで
-			 * いれば、TRC ファームは投入したまま選局だけを行う。
-			 * IDLE 状態からの初回の選局は従来どおり、選局の後に
-			 * TRC を投入する。
-			 */
-			bool reload_trc = false;
-			ret = fz_read_state(&parent_.core_, &state);
-			if (!ret) {
-				msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-					   "FZ: tune: STATE 0x%04x, TRC stopped: %d\n",
-					   state, parent_.trc_stopped_ ? 1 : 0);
-				if (state == FZ_STATE_IDLE) {
-					reload_trc = true;
-				} else if (state == FZ_STATE_TRC && parent_.trc_stopped_) {
-					/* 停止対は済んでいる。対も TRC 投入も送らない */
-				} else if (state == FZ_STATE_TRC || state == FZ_STATE_TRC_IRQ ||
-					   state == FZ_STATE_STOPPED) {
-					ret = fz_stop_pair(&parent_.core_, &state);
-					if (!ret)
-						parent_.trc_stopped_ = true;
-				} else {
-					ret = -EIO;
-				}
-			}
-			if (!ret)
-				ret = fz_tune(&parent_.core_, channel, &locked, &strength);
-			if (!ret && !locked)
-				ret = -ETIMEDOUT;
-			/* TRC の投入は IDLE からの経路だけ。投入後の STATE が TRC (0x0001) であることまで確かめる */
-			if (!ret && reload_trc) {
-				ret = fz_load_trc(&parent_.core_, parent_.trc_fw_.data(),
-						  parent_.trc_fw_.size(), &state);
-				if (!ret && state != FZ_STATE_TRC)
-					ret = -EIO;
-				if (!ret)
-					parent_.trc_stopped_ = true;
-			}
+		u32 raw = 0;
+		ret = mb86_fz_fe_tune_freq(&parent_.bridge_, params_.freq, &locked, &raw);
+		if (!ret && locked) {
+			parent_.lock_seen_ = true;
+			parent_.lock_time_ = std::chrono::steady_clock::now();
 		}
-		if (!ret) {
-			parent_.locked_ = true;
-			parent_.strength_ = strength;
-			parent_.channel_ = channel;
-			msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_DEVICE,
-				   "FZ: tuned ch%d (strength %d/100)\n", channel, strength);
+		if (!ret && !locked)
+			ret = -ETIMEDOUT;
+	}
+	if (resume) {
+		if (parent_.defer_restart_) {
+			/* TuneOverride が、ロックを確認し、復調が安定してから再開する */
+			parent_.restart_pending_ = true;
+		} else {
+			const int restart_ret = parent_.StartUsbStream();
+			if (!ret)
+				ret = restart_ret;
 		}
 	}
 	return ret;
@@ -1076,9 +839,12 @@ int FzDevice::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
-	/* ロックは選局 (fz_tune) が内部で待って確定している。ここでは転送しない */
-	locked = parent_.locked_;
-	return 0;
+	const int ret = mb86_fz_fe_locked(&parent_.bridge_, &locked);
+	if (!ret && locked && !parent_.lock_seen_) {
+		parent_.lock_seen_ = true;
+		parent_.lock_time_ = std::chrono::steady_clock::now();
+	}
+	return ret;
 }
 
 int FzDevice::Receiver::SetCapture(bool capture)
@@ -1091,21 +857,14 @@ int FzDevice::Receiver::SetCapture(bool capture)
 	if (capture) {
 		parent_.buffer_->Start();
 		parent_.buffer_started_ = true;
-		parent_.capture_ = true;
-		/* 選局でロックを確認できていれば、すぐ始める。まだなら、選局の完了で始まる */
-		if (parent_.locked_) {
-			const int ret = parent_.StartStream();
-			if (ret) {
-				parent_.buffer_started_ = false;
-				parent_.capture_ = false;
-				parent_.buffer_->Stop();
-			}
-			return ret;
+		const int ret = parent_.StartUsbStream();
+		if (ret) {
+			parent_.buffer_started_ = false;
+			parent_.buffer_->Stop();
 		}
-		return 0;
+		return ret;
 	}
-	const int ret = parent_.StopStream();
-	parent_.capture_ = false;
+	const int ret = parent_.StopUsbStream();
 	parent_.buffer_started_ = false;
 	parent_.buffer_->Stop();
 	return ret;
@@ -1114,16 +873,15 @@ int FzDevice::Receiver::SetCapture(bool capture)
 int FzDevice::Receiver::ReadStat(command::StatType, std::int32_t &)
 {
 	/*
-	 * 信号強度は公式の換算表による 0〜100 の値が選局時に得られるが、この枠組みの
-	 * SIGNAL_STRENGTH の尺度は定まっていない。換算していない値を返さないため、
-	 * すべての種類を未対応にする (DT181、DT295 と同じ判断)。強度は選局のログへ出す。
+	 * 復調器の信号強度の生の値 (mb86_fz_fe_signal_raw) は読めるが、dB 等への換算は FZ では確認していないため、未対応にする。
+	 * 換算していない値を信号強度として返さない (カーネル版も生値は別の口でだけ返す)。
 	 */
 	return -ENOSYS;
 }
 
 int FzDevice::Receiver::SetStreamId()
 {
-	/* 地上波に TS の選択はないため、何もしない成功にする */
+	/* 地上波に TS の選択はないため、何もしない成功にする (差し替え前の FZ と同じ) */
 	return 0;
 }
 
@@ -1131,20 +889,38 @@ bool FzDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
 	result = false;
-	(void)timeout; /* ロックまでの待ちは共通層の選局が持ち、要求期限での打ち切りはしない */
+	const auto start = std::chrono::steady_clock::now();
+	parent_.deadline_ = start + std::chrono::milliseconds(timeout);
 	const std::uint64_t tune_start_ms = msg_now_ms();
 	int ret = PrepareTune();
+	parent_.defer_restart_ = true;
+	parent_.restart_pending_ = false;
 	if (!ret)
 		ret = SetFrequency();
+	parent_.defer_restart_ = false;
 	const std::uint64_t freq_done_ms = msg_now_ms();
-	const bool locked = !ret && parent_.locked_;
-	/* 受信中だった場合は、ロックの確認後に受信を始める (SetFrequency が止めている) */
-	if (locked && parent_.capture_) {
-		const int start_ret = parent_.StartStream();
-		if (start_ret) {
-			ret = start_ret;
-			parent_.locked_ = false;
-		}
+	bool locked = false;
+	while (!ret && std::chrono::steady_clock::now() < parent_.deadline_) {
+		ret = CheckLock(locked);
+		if (ret || locked)
+			break;
+		const auto remaining = parent_.deadline_ - std::chrono::steady_clock::now();
+		if (remaining > std::chrono::steady_clock::duration::zero())
+			std::this_thread::sleep_for((std::min)(remaining,
+				std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+					std::chrono::milliseconds(20))));
+	}
+	if (!ret && !locked)
+		ret = -ETIMEDOUT;
+	/*
+	 * 選局で止めた受信を再開する。ロックを確認できたときは、StartUsbStream がロックから 0.5 秒の安定を待つ。
+	 * ロックしなかったときも、受信中だった状態 (SetCapture) は保つ。
+	 */
+	if (parent_.restart_pending_) {
+		parent_.restart_pending_ = false;
+		const int restart_ret = parent_.StartUsbStream();
+		if (!ret)
+			ret = restart_ret;
 	}
 	result = !ret && locked;
 	if (result) {
@@ -1158,6 +934,7 @@ bool FzDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 			   "FZ tune failed: freq_khz=%u locked=%u result=%d\n",
 			   params_.freq, locked ? 1U : 0U, ret);
 	}
+	parent_.deadline_ = (std::chrono::steady_clock::time_point::max)();
 	return true;
 }
 
