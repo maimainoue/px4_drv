@@ -601,6 +601,7 @@ static int fz_chrdev_release(struct ptx_chrdev *chrdev)
 
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	fz_stop_stream(device);
 	mutex_unlock(&device->operation_lock);
 	kref_put(&device->kref, fz_device_release);
@@ -621,8 +622,9 @@ static int fz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 		ret = -ENODEV;
 		goto out;
 	}
-	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う */
-	resume = device->streaming;
+	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う。
+	 * 再開の要否は受信の要求で判断する (再開に失敗しても、次の選局で再開を試す) */
+	resume = READ_ONCE(device->stream_requested);
 	if (resume)
 		fz_stop_stream(device);
 	device->lock_seen = false;
@@ -634,6 +636,8 @@ static int fz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 	if (resume) {
 		const int restart_ret = fz_start_stream(device);
 
+		if (restart_ret)
+			ptx_chrdev_set_stream_error(device->chrdev, restart_ret);
 		if (!ret)
 			ret = restart_ret;
 	}
@@ -672,6 +676,7 @@ static int fz_chrdev_set_capture(struct ptx_chrdev *chrdev, bool capture)
 	int ret = 0;
 
 	mutex_lock(&device->operation_lock);
+	WRITE_ONCE(device->stream_requested, capture);
 	if (capture) {
 		if (!atomic_read(&device->available) || !device->ready) {
 			ret = -ENODEV;
@@ -884,6 +889,7 @@ void fz_device_term(struct fz_device *device)
 	device->card = NULL;
 	mutex_lock(&device->operation_lock);
 	WRITE_ONCE(device->capture_enabled, false);
+	WRITE_ONCE(device->stream_requested, false);
 	fz_stop_stream(device);
 	atomic_xchg(&device->available, 0);
 	mutex_unlock(&device->operation_lock);

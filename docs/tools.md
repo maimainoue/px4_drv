@@ -30,7 +30,7 @@ make -C tools check
 ### 実行の条件
 
 - `px4_drv` が読み込まれ、対象の機材のデバイスファイルがあること (`ls /dev/px4video* /dev/px4card/*` など)。
-- デバイスファイルを開く権限があること。udev ルール (`etc/99-px4video.rules`) は、`px4video*`、`pxmlt5video*`、`pxmlt8video*`、`isdb2056video*`、`isdb6014video*`、`pxm1urvideo*`、`pxs1urvideo*`、`isdbt2071video*`、`tbs5530video*` を `video` グループへ、`/dev/px4card/*` を `pcscd` グループ (モード 0660) へ許可します。それ以外の `tornevideo*`、`dt295video*`、`xzvideo*` は、ルールの対象外で、root だけが開けます。他のデバイスファイルも、root で実行すれば開けます。
+- デバイスファイルを開く権限があること。udev ルール (`etc/99-px4video.rules`) は、`px4video*`、`pxmlt5video*`、`pxmlt8video*`、`isdb2056video*`、`isdb6014video*`、`pxm1urvideo*`、`pxs1urvideo*`、`isdbt2071video*`、`tbs5530video*`、`tornevideo*`、`dt295video*`、`xzvideo*`、`fzvideo*` を `video` グループへ、`/dev/px4card/*` を `pcscd` グループ (モード 0660) へ許可します。他のデバイスファイルも、root で実行すれば開けます。
 - 同じデバイスファイルを、録画ソフトなどが開いていないこと (1 つの受信機を、2 つのプロセスで同時には使えません)。
 
 ## 選局のオプション (`ptx_tei_monitor` と `ptx_chrdev_test` で共通)

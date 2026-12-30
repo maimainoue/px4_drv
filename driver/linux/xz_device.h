@@ -49,6 +49,7 @@ struct xz_device {
 	bool board_up;
 	bool ready;
 	bool capture_enabled;
+	bool stream_requested;
 	bool streaming;
 	/*
 	 * 切断または unbind の処理に入った。USB コアは disconnect の前に URB を止めるので、止める最中のポンプは待ち時間切れになる。

@@ -54,6 +54,7 @@ struct fz_device {
 	bool board_up;
 	bool ready;
 	bool capture_enabled;
+	bool stream_requested;
 	bool streaming;
 	/* 切断または unbind の処理に入った (xz_device と同じ理由で、止める最中の失敗をエラーとして記録しない) */
 	bool stopping;

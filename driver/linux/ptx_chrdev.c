@@ -169,11 +169,16 @@ static ssize_t ptx_chrdev_read(struct file *file,
 			break;
 		}
 
-		/* デバイス側が記録した失敗は、溜まった分を先に返し、読み切った後の read() で返す */
-		if (unlikely(atomic_read(&chrdev->stream_error)) && !ringbuffer_is_readable(chrdev->ringbuf)) {
-			if (remain == count)
-				ret = atomic_read(&chrdev->stream_error);
-			break;
+		/* デバイス側が記録した失敗は、溜まった分を先に返し、読み切った後の read() で返す。
+		 * 判定と戻り値には同じ値を使う (再選局での解除と競合しても、EOF の 0 を返さない) */
+		{
+			const int stream_error = atomic_read(&chrdev->stream_error);
+
+			if (unlikely(stream_error) && !ringbuffer_is_readable(chrdev->ringbuf)) {
+				if (remain == count)
+					ret = stream_error;
+				break;
+			}
 		}
 
 		/* 受信中の再選局の前の搬送波の TS は、新しい搬送波の TS より先に渡さない */
