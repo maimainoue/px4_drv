@@ -99,6 +99,12 @@ private:
 	 * 組の間は、共通層が lock / unlock で保持する (組の間に別の制御転送が入ると壊れる)。
 	 */
 	std::recursive_timed_mutex control_mutex_;
+	/*
+	 * 制御転送のロックを待っているスレッドの数 (カーネル版 fz_device.c の control_waiters と同じ仕組み)。
+	 * Control() と LockCallback() がロックを取りに行く間だけ数え、保持中は数えない。
+	 * ポンプは、待っているスレッドが居れば周回の終わりに短く眠って譲る。
+	 */
+	std::atomic<int> control_waiters_{0};
 	std::mutex card_uart_mutex_;
 	/*
 	 * OpenCard() と CloseCard() を直列化する。CloseCard() の電源断が済む前に次のセッションが開いて電源を入れると、

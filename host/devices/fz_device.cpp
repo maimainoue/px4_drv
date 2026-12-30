@@ -35,6 +35,37 @@ namespace {
 	constexpr int kPumpErrorLimit = 3;
 	/* ロックしてから復調が安定するまでの待ち (カーネル版と同じ値) */
 	constexpr unsigned int kLockSettleMs = 500;
+
+	/*
+	 * 制御転送の待機者カウンタ (control_waiters_) の増減を対にする。
+	 * ロックを取りに行く間だけ数え、取れた時点で Release() で外れる。
+	 * 失敗や例外で関数を抜けても、デストラクタが数え戻す。
+	 */
+	class ControlWaiter {
+	public:
+		explicit ControlWaiter(std::atomic<int> &counter) noexcept : counter_(counter)
+		{
+			counter_.fetch_add(1);
+		}
+		~ControlWaiter()
+		{
+			Release();
+		}
+		ControlWaiter(const ControlWaiter &) = delete;
+		ControlWaiter &operator=(const ControlWaiter &) = delete;
+		/* ロックが取れたので、待機者から外れる */
+		void Release() noexcept
+		{
+			if (counted_) {
+				counted_ = false;
+				counter_.fetch_sub(1);
+			}
+		}
+
+	private:
+		std::atomic<int> &counter_;
+		bool counted_ = true;
+	};
 }
 
 class FzDevice::Receiver final : public ReceiverBase {
@@ -332,12 +363,14 @@ int FzDevice::ControlCallback(void *context, u8 request_type, u16 value,
 							 index, buffer, length, timeout_ms);
 }
 
-/* パケット交換の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。 */
+/* パケット交換の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。待つ間は待機者として数える。 */
 int FzDevice::LockCallback(void *context)
 {
 	auto *device = static_cast<FzDevice *>(context);
+	ControlWaiter waiter(device->control_waiters_);
 	if (!device->control_mutex_.try_lock_for(std::chrono::milliseconds(kControlTimeoutMs)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	if (!device->available_) {
 		device->control_mutex_.unlock();
 		return -ENODEV;
@@ -363,10 +396,13 @@ int FzDevice::Control(u8 request_type, u16 value, u16 index,
 	if (!timeout)
 		return -ETIMEDOUT;
 	const auto lock_started = std::chrono::steady_clock::now();
+	/* ロックを待つ間は待機者として数える (カーネル版の control_waiters と同じ)。 */
+	ControlWaiter waiter(control_waiters_);
 	/* パケット交換の組の間は、呼び出し側 (共通層の lock) が同じスレッドで既に保持している。再入は recursive で通す。 */
 	std::unique_lock<std::recursive_timed_mutex> control_lock(control_mutex_, std::defer_lock);
 	if (!control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - lock_started).count();
 	if (waited >= timeout)
@@ -706,6 +742,15 @@ void FzDevice::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/*
+		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
+		 * FZ の交換はロックを保持したまま転送を繰り返すため、譲らないと、ポンプが解放するたびに
+		 * 次の転送へ割り込まれ続けて、待っている側が try_lock_for の期限 (1000 ms) まで
+		 * 取れないことがある (カーネル版の control_waiters と usleep_range(300, 400) と同じ仕組み)。
+		 * 譲るのは交換の組の外 (rptr の書き戻しまで終えた位置) だけにする。
+		 */
+		if (control_waiters_.load() > 0)
+			std::this_thread::sleep_for(std::chrono::microseconds(400));
 	}
 	if (failed && !pump_stop_) {
 		stream_failed_ = true;
