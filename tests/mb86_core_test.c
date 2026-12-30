@@ -86,6 +86,7 @@ static struct {
 	int dead;
 	unsigned int violations;	/* 読み 64 バイト超、書き 4 バイト超 (マスク付き 8 バイトは除く) */
 	int drop_hook, drop_body, drop_block;
+	int fail_hook;	/* hook への書き込みが転送エラーになる */
 	int scribble;
 	u64 now;
 	unsigned int slept;
@@ -199,6 +200,8 @@ static int mock_control(void *priv, u8 request_type, u16 value, u16 index, void 
 		M.fail_at = 0;
 		return M.fail_ret;
 	}
+	if (M.fail_hook && request_type == 0x40 && address >= HOOK && address < HOOK + mb86_fz_target.hook_len)
+		return -EIO;
 	if (request_type == 0xc0) {
 		if (len > 64)
 			M.violations++;
@@ -437,6 +440,16 @@ static void test_program(void)
 		M.mem[BODY + i] = body_before[i] = (u8)(i * 3);
 	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EIO && !bridge.program_installed);
 	CHECK(!memcmp(M.mem + HOOK, mb86_fz_target.hook_original, 44) && !memcmp(M.mem + BODY, body_before, sizeof(body_before)));
+
+	/* hook の書き込みが転送エラーになる: 導入は失敗し、復元もできないので本体は書き戻されない
+	 * (本体を書き戻すと、残った hook の飛び先が消える) */
+	fresh();
+	M.fail_hook = 1;
+	for (i = 0; i < sizeof(body_before); ++i)
+		M.mem[BODY + i] = body_before[i] = (u8)(i * 7);
+	CHECK(mb86_prog_install(&bridge, &mb86_fz_target) == -EIO && !bridge.program_installed);
+	CHECK(!memcmp(M.mem + BODY, mb86_fz_program, MB86_FZ_PROGRAM_BYTES));
+	CHECK(M.error_logs >= 1);
 
 	/* 導入のどの制御転送が失敗しても、導入済みにならず元に戻る */
 	{

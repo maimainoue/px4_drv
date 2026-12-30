@@ -144,7 +144,16 @@ int mb86_prog_install(struct mb86_bridge *b, const struct mb86_target *target)
 		ret = -EIO;
 	if (ret) {
 		/* hook を書いた可能性があるので、先に元へ戻す */
-		hook_restore(b, target, b->saved_hook);
+		int restore_ret = hook_restore(b, target, b->saved_hook);
+
+		if (restore_ret) {
+			/* hook が残ったまま本体を書き戻すと、hook の飛び先が消える。
+			 * 本体はそのまま残し、失敗を返す (機材の挿し直しが必要)。 */
+			b->ops->log(b->priv, MB86_LOG_ERR,
+				    "mb86 %s: could not restore the boot0 hook (%d); replug the device",
+				    target->name, restore_ret);
+			return restore_ret;
+		}
 		goto restore_body;
 	}
 	b->target = target;
@@ -177,14 +186,17 @@ int mb86_prog_remove(struct mb86_bridge *b)
 			b->ops->log(b->priv, MB86_LOG_ERR, "mb86 %s: could not restore the boot0 hook (%d); replug the device", target->name, ret);
 		return ret;
 	}
-	b->program_installed = false;
 	ret = mb86_write(b, target->body_address, b->saved_body, target->body_save_len);
 	if (!ret)
 		ret = mb86_read(b, target->body_address, body, target->body_save_len);
 	if (!ret && memcmp(body, b->saved_body, target->body_save_len))
 		ret = -EIO;
-	if (!ret)
+	if (!ret) {
+		/* 本体の書き戻しまで終えた時点で導入を解く。途中で失敗したら、
+		 * program_installed を残し、次の remove で書き戻しをやり直せるようにする */
+		b->program_installed = false;
 		b->target = NULL;
+	}
 	return ret;
 }
 
