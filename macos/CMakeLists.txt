@@ -434,6 +434,31 @@ if(BUILD_TESTING)
     target_include_directories(dt295_card_uart_test PRIVATE "${DRIVER_DIR}/common/dt295" "${DRIVER_DIR}/common/torne")
     add_test(NAME dt295_card_uart_test COMMAND dt295_card_uart_test)
 
+    # MB86 系共通層 (GV-MVP/FZ 系、PIX-DT295 系、GV-MVP/XZ 系、torne) の模擬機材での自動試験。
+    add_executable(mb86_core_test
+        "${REPO_ROOT}/tests/mb86_core_test.c"
+        "${DRIVER_DIR}/common/mb86/mb86_link.c"
+        "${DRIVER_DIR}/common/mb86/mb86_program.c"
+        "${DRIVER_DIR}/common/mb86/mb86_card.c"
+        "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+        "${DRIVER_DIR}/common/mb86/fz_target.c"
+        "${DRIVER_DIR}/common/mb86/fz_board.c"
+        "${DRIVER_DIR}/common/mb86/fz_frontend.c"
+        "${DRIVER_DIR}/common/mb86/dt295_target.c"
+        "${DRIVER_DIR}/common/mb86/dt295_board.c"
+        "${DRIVER_DIR}/common/mb86/dt295_frontend.c"
+        "${DRIVER_DIR}/common/mb86/xz_target.c"
+        "${DRIVER_DIR}/common/mb86/xz_mailbox.c"
+        "${DRIVER_DIR}/common/mb86/xz_board.c"
+        "${DRIVER_DIR}/common/mb86/xz_frontend.c"
+        "${DRIVER_DIR}/common/mb86/torne_target.c"
+        "${DRIVER_DIR}/common/mb86/torne_mailbox.c"
+        "${DRIVER_DIR}/common/mb86/torne_board.c"
+        "${DRIVER_DIR}/common/mb86/torne_frontend.c")
+    # 生成ヘッダー (dt295_program_gen.h、xz_program_gen.h) は旧層と同名のため、mb86 を先に探す
+    target_include_directories(mb86_core_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
+    add_test(NAME mb86_core_test COMMAND mb86_core_test)
+
     # GV-MVP/HZ2W の共通層 (模擬機材) の自動試験。
     add_executable(hz2w_core_test
         "${REPO_ROOT}/tests/hz2w_core_test.c"
