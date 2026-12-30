@@ -35,6 +35,37 @@ namespace {
 	constexpr int kPumpErrorLimit = 3;
 	/* ロックしてから復調が安定するまでの待ち (カーネル版、ユーザーランドの record 試験と同じ 500 ms) */
 	constexpr unsigned int kLockSettleMs = 500;
+
+	/*
+	 * 制御転送の待機者カウンタ (control_waiters_) の増減を対にする。
+	 * ロックを取りに行く間だけ数え、取れた時点で Release() で外れる。
+	 * 失敗や例外で関数を抜けても、デストラクタが数え戻す。
+	 */
+	class ControlWaiter {
+	public:
+		explicit ControlWaiter(std::atomic<int> &counter) noexcept : counter_(counter)
+		{
+			counter_.fetch_add(1);
+		}
+		~ControlWaiter()
+		{
+			Release();
+		}
+		ControlWaiter(const ControlWaiter &) = delete;
+		ControlWaiter &operator=(const ControlWaiter &) = delete;
+		/* ロックが取れたので、待機者から外れる */
+		void Release() noexcept
+		{
+			if (counted_) {
+				counted_ = false;
+				counter_.fetch_sub(1);
+			}
+		}
+
+	private:
+		std::atomic<int> &counter_;
+		bool counted_ = true;
+	};
 }
 
 class TorneDevice::Receiver final : public ReceiverBase {
@@ -344,9 +375,12 @@ int TorneDevice::Control(u8 request_type, u16 value, u16 index,
 	if (!timeout)
 		return -ETIMEDOUT;
 	const auto lock_started = std::chrono::steady_clock::now();
+	/* ロックを待つ間は待機者として数える (FZ 系ホストとカーネル版の control_waiters と同じ)。 */
+	ControlWaiter waiter(control_waiters_);
 	std::unique_lock<std::timed_mutex> control_lock(control_mutex_, std::defer_lock);
 	if (!control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - lock_started).count();
 	if (waited >= timeout)
@@ -695,6 +729,16 @@ void TorneDevice::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/*
+		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
+		 * 郵便受けの転送は 1 つずつ完結するが、データが流れている間ポンプは眠らずに
+		 * 解放と再取得を繰り返すため、譲らないと、待っている側が割り込めずに
+		 * try_lock_for の期限 (1000 ms) まで取れないことがある
+		 * (FZ 系ホストとカーネル版の control_waiters と同じ仕組み)。
+		 * 譲るのは成功周回の終わり (この時点で制御ロックは保持していない) だけにする。
+		 */
+		if (control_waiters_.load() > 0)
+			std::this_thread::sleep_for(std::chrono::microseconds(400));
 	}
 	if (failed && !pump_stop_) {
 		stream_failed_ = true;

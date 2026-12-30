@@ -88,6 +88,12 @@ private:
 	 * そのため mb86_ops の lock / unlock は渡さず、転送ごとの排他だけをここで取る。
 	 */
 	std::timed_mutex control_mutex_;
+	/*
+	 * 制御転送のロックを待っているスレッドの数 (FZ 系ホストとカーネル版の control_waiters と同じ仕組み)。
+	 * Control() がロックを取りに行く間だけ数え、保持中は数えない。
+	 * ポンプは、待っているスレッドが居れば周回の終わりに短く眠って譲る。
+	 */
+	std::atomic<int> control_waiters_{0};
 	std::mutex card_uart_mutex_;
 	/*
 	 * OpenCard() と CloseCard() を直列化する。CloseCard() の電源断が済む前に次のセッションが開いて電源を入れると、
