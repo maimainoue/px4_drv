@@ -42,7 +42,23 @@ struct px4_card_frame {
 #define PX4_CARD_RX_READY	_IOR(0x8d, 0x45, __u32)
 #define PX4_CARD_READ		_IOWR(0x8d, 0x46, struct px4_card_frame)
 #define PX4_CARD_WRITE		_IOW(0x8d, 0x47, struct px4_card_frame)
-/* 直後のカード I/O の残り時間を millisecond で指定する。旧モジュールでは ENOTTY の場合に既定値を使う */
+/*
+ * 直後のカード I/O の残り時間を millisecond で指定する。旧モジュールでは ENOTTY の場合に既定値を使う
+ * 期限の扱いは機種ごとに異なる。共通の保証は「SET_TIMEOUT が成功する」ことまでで、呼び出し側は、操作の前に毎回送る。
+ *   IT930x 機種 (PX4 系など): 1〜4000 の範囲を確かめて成功するだけで、期限は保存しない。
+ *   torne と DT295: 期限を保存し、操作が成功しても消さない。期限が過ぎた後の PX4_CARD_RX_READY などは ETIMEDOUT を返す。
+ *   FSUSB2N (以下はこの機種に固有):
+ *     PX4_CARD_RESET と PX4_CARD_WRITE は、期限を取り出して消し、実行の前後で期限を確かめる。
+ *     PX4_CARD_RX_READY と PX4_CARD_READ は、期限内に成功しても期限を残す (期限切れのときに限り、ETIMEDOUT を返して消す)。
+ *     シグナルで中断された操作 (-ERESTARTSYS) は、同じ ioctl の再実行が元の期限で続くよう、取り出した期限を戻す。
+ *     中断された ioctl を再実行せず、EINTR を受けて別の操作を送る呼び出し側は、その前に SET_TIMEOUT を送る
+ *     (送らないと、残った期限が次の操作に適用され、過ぎていれば ETIMEDOUT になる)。
+ */
 #define PX4_CARD_SET_TIMEOUT	_IOW(0x8d, 0x48, __u32)
+/*
+ * バックエンドが 1 回で受け取れる T=1 ブロック (NAD、PCB、LEN、INF、EDC) の最大長を byte で返す。
+ * T=1 の IFSD は、これに収める。旧モジュールと、上限を持たない機種では ENOTTY の場合に PX4_CARD_MAX_FRAME を使う
+ */
+#define PX4_CARD_GET_MAX_BLOCK	_IOR(0x8d, 0x49, __u32)
 
 #endif

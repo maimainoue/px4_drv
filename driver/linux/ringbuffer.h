@@ -40,6 +40,7 @@ int ringbuffer_read_user(struct ringbuffer *ringbuf,
 int ringbuffer_write_atomic(struct ringbuffer *ringbuf,
 			    const void *buf, size_t *len);
 bool ringbuffer_is_readable(struct ringbuffer *ringbuf);
+size_t ringbuffer_readable_size(struct ringbuffer *ringbuf);
 unsigned long ringbuffer_written_total(struct ringbuffer *ringbuf);
 bool ringbuffer_discard_until(struct ringbuffer *ringbuf, unsigned long boundary);
 bool ringbuffer_is_running(struct ringbuffer *ringbuf);
