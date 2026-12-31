@@ -61,7 +61,7 @@
     <ClCompile Include="..\..\driver\common\tuner\r850.c" />
     <ClCompile Include="..\..\driver\common\tuner\rt710.c" />
     <ClCompile Include="..\..\driver\common\bridge\t230c_usb.c" />
-    <ClCompile Include="..\..\driver\common\torne\torne_bridge.c" />
+    <ClCompile Include="..\..\driver\common\torne\torne_framer.c" />
     <ClCompile Include="..\..\driver\common\torne\torne_card.c" />
     <ClCompile Include="..\..\driver\common\mb86\xz_target.c" />
     <ClCompile Include="..\..\driver\common\mb86\xz_board.c" />

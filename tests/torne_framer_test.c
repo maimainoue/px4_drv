@@ -7,7 +7,7 @@
  * リセット (選局) の後に前の端数を引き継がないこと。
  *
  * build: gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/torne tests/torne_framer_test.c \
- *            driver/common/torne/torne_bridge.c -o torne_framer_test
+ *            driver/common/torne/torne_framer.c -o torne_framer_test
  */
 #include "torne_core.h"
 

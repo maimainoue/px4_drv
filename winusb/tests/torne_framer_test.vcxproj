@@ -42,7 +42,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\tests\torne_framer_test.c" />
-    <ClCompile Include="..\..\driver\common\torne\torne_bridge.c" />
+    <ClCompile Include="..\..\driver\common\torne\torne_framer.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\driver\common\torne\torne_core.h" />

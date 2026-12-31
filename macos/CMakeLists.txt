@@ -189,9 +189,9 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/bridge/it930x.c"
     "${DRIVER_DIR}/common/bridge/siano_wire_core.c"
     "${DRIVER_DIR}/common/bridge/t230c_usb.c"
-    "${DRIVER_DIR}/common/torne/torne_bridge.c"
+    "${DRIVER_DIR}/common/torne/torne_framer.c"
     "${DRIVER_DIR}/common/torne/torne_card.c"
-    # GV-MVP/XZ 系と torne は MB86 共通層 (boot0 直接方式) を使う。旧 torne_dib は自動試験 (torne_core_test 等) が参照する。
+    # GV-MVP/XZ 系と torne は MB86 共通層 (boot0 直接方式) を使う。
     "${DRIVER_DIR}/common/mb86/xz_target.c"
     "${DRIVER_DIR}/common/mb86/xz_board.c"
     "${DRIVER_DIR}/common/mb86/xz_frontend.c"
@@ -375,23 +375,11 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/bridge/siano_wire_core.c")
     add_test(NAME siano_protocol_test COMMAND siano_protocol_test)
 
-    add_executable(torne_core_test
-        "${REPO_ROOT}/tests/torne_core_test.c"
-        "${DRIVER_DIR}/common/torne/torne_bridge.c"
-        "${DRIVER_DIR}/common/torne/torne_dib.c")
-    add_test(NAME torne_core_test COMMAND torne_core_test)
-
     # MB86 系の全機種が使う、192 バイト単位から 188 バイトの TS への切り出し。
     add_executable(torne_framer_test
         "${REPO_ROOT}/tests/torne_framer_test.c"
-        "${DRIVER_DIR}/common/torne/torne_bridge.c")
+        "${DRIVER_DIR}/common/torne/torne_framer.c")
     add_test(NAME torne_framer_test COMMAND torne_framer_test)
-
-    add_executable(torne_core_cpp_link_test
-        "${REPO_ROOT}/tests/torne_core_cpp_link_test.cpp"
-        "${DRIVER_DIR}/common/torne/torne_bridge.c"
-        "${DRIVER_DIR}/common/torne/torne_dib.c")
-    add_test(NAME torne_core_cpp_link_test COMMAND torne_core_cpp_link_test)
 
     add_executable(torne_card_uart_test
         "${REPO_ROOT}/tests/torne_card_uart_test.c"
