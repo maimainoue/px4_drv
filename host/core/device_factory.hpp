@@ -38,6 +38,7 @@ enum class DeviceType : std::uint32_t {
 	/* USB VID/PIDを持たない内蔵デバイス。Linuxユーザーランド版(PX4_USERLAND)限定。 */
 	XCODE_CARD,
 	T2HYBRID,
+	FSUSB2N,
 };
 
 /* INI の Type 文字列から機種系統を引く。未知の値は UNKNOWN。 */

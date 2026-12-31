@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/xz_fe_trace.inc (mAgicVISION ファームウェアが前面へ送った I2C の通信の記録。観察した事実) の、書き込み 0〜75 番を、
-# 共通層の表 (driver/common/xz/xz_fe_tables_gen.h) にする。
-# 使い方: gen_xz_fe_tables.py tools/xz_fe_trace.inc > driver/common/xz/xz_fe_tables_gen.h
+# 共通層の表 (driver/common/mb86/xz_fe_tables_gen.h) にする。
+# 使い方: gen_xz_fe_tables.py tools/xz_fe_trace.inc > driver/common/mb86/xz_fe_tables_gen.h
 import re, sys
 
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -20,26 +20,25 @@ assert rows[FREQ][0] == "0x18" and rows[FREQ][1] == 10 and rows[FREQ][2][0] == "
 
 print("/* SPDX-License-Identifier: GPL-2.0-only */")
 print("/*")
-print(" * GV-MVP/XZ2 の前面 (復調器 TC90512 とチューナー) の I2C の書き込みの表。")
-print(" * mAgicVISION ファームウェア (mAgicVISION が再配布する firmware.bin) が、地上波 (25ch) の選局で前面へ送った通信を、実機の動作の")
-print(" * 観察 (アドレス、バイト列、順序) で記録したもの。機械語は含まない。tools/gen_xz_fe_tables.py で tools/xz_fe_trace.inc から生成する。")
-print(" * 初期化 (記録の 0〜57 番) と選局 (58〜75 番) に分ける。選局のうち、66 番の周波数の 2 バイト (チューナーの 0x14 が下位、0x15 が上位) だけが、")
-print(" * 13ch、25ch、30ch の記録の比較でチャンネルにより異なった。各項目の意味は特定していない (観察した値のまま)。")
-print(" * 項目を減らす最小化は、前面については成立していない (docs/devices/xz.md)。")
+print(" * GV-MVP/XZ 系の前面 (復調器 TC90512 と、その中継の先のチューナーモジュール) の I2C 書き込みの表。")
+print(" * mAgicVISION ファームウェアが地上波の選局で前面へ送った通信を実機で観察した記録 (アドレス、バイト列、順序) で、")
+print(" * recmb86 の xz_fe_tables.go と同じ内容。機械語は含まない。")
+print(" * 前半 %d 件が初期化、後半 %d 件が選局。選局の周波数の項目 (選局の %d 番) のデータ 7・9 バイト目だけが" % (INIT_END, TUNE_END - INIT_END, FREQ - INIT_END))
+print(" * チャンネルで変わる (チューナーのレジスタ 0x14 が下位、0x15 が上位)。項目を減らす最小化は実機で成立していない。")
 print(" */")
-print("#ifndef XZ_FE_TABLES_GEN_H")
-print("#define XZ_FE_TABLES_GEN_H")
+print("#ifndef MB86_XZ_FE_TABLES_GEN_H")
+print("#define MB86_XZ_FE_TABLES_GEN_H")
 print("")
-print("struct xz_fe_write {")
+print("struct mb86_xz_fe_write {")
 print("\tunsigned char address, length;")
 print("\tunsigned char data[40];")
 print("};")
 print("")
-print("#define XZ_FE_INIT_COUNT %d" % INIT_END)
-print("#define XZ_FE_TUNE_COUNT %d" % (TUNE_END - INIT_END))
-print("#define XZ_FE_FREQ_INDEX %d	/* 選局の表の中の、周波数を書く項目 */" % (FREQ - INIT_END))
+print("#define MB86_XZ_FE_INIT_COUNT %d" % INIT_END)
+print("#define MB86_XZ_FE_TUNE_COUNT %d" % (TUNE_END - INIT_END))
+print("#define MB86_XZ_FE_FREQ_INDEX %d	/* 選局の表の中の、周波数を書く項目 */" % (FREQ - INIT_END))
 print("")
-print("static const struct xz_fe_write xz_fe_writes[XZ_FE_INIT_COUNT + XZ_FE_TUNE_COUNT] = {")
+print("static const struct mb86_xz_fe_write mb86_xz_fe_writes[MB86_XZ_FE_INIT_COUNT + MB86_XZ_FE_TUNE_COUNT] = {")
 for i, (addr, wlen, b) in enumerate(rows):
     if i == 0:
         print("\t/* 初期化 */")
@@ -48,4 +47,4 @@ for i, (addr, wlen, b) in enumerate(rows):
     print("\t{ %s, %d, { %s } }, /* %d */" % (addr, wlen, ", ".join(b), i))
 print("};")
 print("")
-print("#endif /* XZ_FE_TABLES_GEN_H */")
+print("#endif /* MB86_XZ_FE_TABLES_GEN_H */")

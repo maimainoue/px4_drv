@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Sony CECH-ZD1 J のカード UART レジスター層。
- * UART のレジスター配置と初期化順は torne_drv の GPL-2.0-only 実装に基づく。
+ * UART のレジスター配置と設定値は torne_drv の GPL-2.0-only 実装に基づく。
+ * カードの検出、リセット、電源断は機種で異なるため、driver/common/mb86 が担当する。
  * ATR と T=1 状態機械は全機種共通の host/core/smart_card.cpp が担当する。
  */
 #include "torne_card.h"
 
-#define CARD_ENABLE 0xfea000
-#define CARD_LINES 0xfea004
 #define CARD_BAUD 0xfea008
 #define CARD_SEND 0xfea00c
 #define CARD_CONTROL 0xfea010
 #define CARD_FIFO 0xfea014
-#define CARD_IRQ_MASK 0xfea018
 #define CARD_IRQ 0xfea01c
 #define CARD_CWT 0xfea020
 #define CARD_BWT 0xfea024
 #define CARD_TX 0xfea028
 #define CARD_RX 0xfea02c
-#define CARD_POWER 0xfea034
 #define CARD_SENT_LRC 0xfea038
 #define CARD_RECV_LRC 0xfea03c
-#define CARD_NO_CARD (1u << 10)
 #define CARD_IO_DEFAULT_TIMEOUT_MS 1000U
 
 struct card_speed {
@@ -108,36 +104,6 @@ static int write_reg(struct torne_card_port *port, u32 address, u32 value)
 	return ret;
 }
 
-static int update_bits(struct torne_card_port *port, u32 address, u32 clear,
-		       u32 set)
-{
-	u32 value;
-	int ret = read_reg(port, address, &value);
-
-	if (ret)
-		return ret;
-	return write_reg(port, address, (value & ~clear) | set);
-}
-
-static int remember_error(int first, int next)
-{
-	return first ? first : next;
-}
-
-static int power_down_registers(struct torne_card_port *port)
-{
-	int ret = 0;
-
-	/* 停止時は後続の書き込みも試し、可能な範囲でカード電源を落とす。 */
-	ret = remember_error(ret, update_bits(port, CARD_LINES, 4, 0));
-	ret = remember_error(ret, write_reg(port, CARD_FIFO, 0));
-	ret = remember_error(ret, update_bits(port, CARD_ENABLE, 4, 0));
-	ret = remember_error(ret, update_bits(port, CARD_LINES, 0xa, 0));
-	ret = remember_error(ret, write_reg(port, CARD_IRQ_MASK, 1));
-	ret = remember_error(ret, write_reg(port, CARD_POWER, 0));
-	return ret;
-}
-
 void torne_card_port_init(struct torne_card_port *port,
 			  const struct torne_card_io_ops *ops, void *context)
 {
@@ -152,68 +118,6 @@ void torne_card_port_init(struct torne_card_port *port,
 int torne_card_port_set_timeout(struct torne_card_port *port, unsigned int timeout_ms)
 {
 	return set_timeout(port, timeout_ms);
-}
-
-int torne_card_detect(struct torne_card_port *port, bool *present)
-{
-	u32 irq = 0;
-	int ret;
-
-	if (!port_valid(port) || !present)
-		return -EINVAL;
-	*present = false;
-	ret = read_reg(port, CARD_IRQ, &irq);
-	if (!ret)
-		*present = !(irq & CARD_NO_CARD);
-	return ret;
-}
-
-int torne_card_reset(struct torne_card_port *port)
-{
-	int ret;
-
-	if (!port_valid(port))
-		return -EINVAL;
-	ret = power_down_registers(port);
-	if (ret)
-		return ret;
-
-	/* UART のリセット時間は USB/制御ロックを保持せずに待つ。 */
-	port->ops->sleep_ms(port->context, 10);
-	ret = write_reg(port, CARD_IRQ, 0x3ff);
-	if (!ret)
-		ret = write_reg(port, CARD_POWER, 1);
-	if (!ret)
-		ret = update_bits(port, CARD_LINES, 4, 0);
-	if (!ret)
-		ret = write_reg(port, CARD_FIFO, 0);
-	if (!ret)
-		ret = write_reg(port, CARD_ENABLE, 0);
-	if (!ret)
-		ret = write_reg(port, CARD_ENABLE, 7);
-	if (!ret)
-		ret = update_bits(port, CARD_LINES, 0, 8);
-	if (!ret)
-		ret = write_reg(port, CARD_BAUD, card_speeds[0].baud);
-	if (ret)
-		return ret;
-
-	port->ops->sleep_ms(port->context, 2);
-	ret = update_bits(port, CARD_LINES, 0, 2);
-	if (!ret)
-		ret = write_reg(port, CARD_RECV_LRC, 0x3b);
-	if (!ret)
-		ret = write_reg(port, CARD_CWT, card_speeds[0].cwt);
-	if (!ret)
-		ret = write_reg(port, CARD_BWT, card_speeds[0].bwt);
-	if (!ret)
-		ret = write_reg(port, CARD_IRQ_MASK, 0x1ff);
-	if (ret)
-		return ret;
-
-	port->ops->sleep_ms(port->context, 1);
-	ret = update_bits(port, CARD_LINES, 0, 4);
-	return ret;
 }
 
 int torne_card_set_baudrate(struct torne_card_port *port, u32 baudrate)
@@ -294,18 +198,5 @@ int torne_card_write(struct torne_card_port *port, const u8 *data, u16 length)
 		ret = write_reg(port, CARD_CONTROL, 0x200);
 	if (!ret)
 		ret = write_reg(port, CARD_SEND, 1);
-	return ret;
-}
-
-int torne_card_power_down(struct torne_card_port *port)
-{
-	int ret;
-
-	if (!port_valid(port))
-		return -EINVAL;
-	ret = set_timeout(port, CARD_IO_DEFAULT_TIMEOUT_MS);
-	if (ret)
-		return ret;
-	ret = power_down_registers(port);
 	return ret;
 }

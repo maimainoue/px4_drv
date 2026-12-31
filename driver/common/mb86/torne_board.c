@@ -52,7 +52,7 @@ static int clear32(struct mb86_bridge *b, u32 address, u32 bits)
 #define USB_RESET 0xfd8014u
 #define USB_BLOCK_I2C 0x10u
 
-/* torne_bridge の clocks() のうち、窓 (24 ビット) で届く範囲。
+/* クロックの設定のうち、窓 (24 ビット) で届く範囲。
  * 各クラスタのスタンバイ解除 (25 ビットアドレス) は行わない (recmb86 で不要と確認済み)。 */
 static int clocks(struct mb86_bridge *b)
 {
@@ -80,7 +80,7 @@ static int clocks(struct mb86_bridge *b)
 	return ret;
 }
 
-/* torne_bridge の i2c_init() (codec コアを使わない形) */
+/* I2C の初期化 (codec コアを使わない形) */
 static int i2c_init(struct mb86_bridge *b)
 {
 	int ret = set32(b, USB_ENABLE, USB_BLOCK_I2C);

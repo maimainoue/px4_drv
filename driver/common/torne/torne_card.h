@@ -30,14 +30,11 @@ extern "C" {
 void torne_card_port_init(struct torne_card_port *port,
 			  const struct torne_card_io_ops *ops, void *context);
 int torne_card_port_set_timeout(struct torne_card_port *port, unsigned int timeout_ms);
-int torne_card_detect(struct torne_card_port *port, bool *present);
-int torne_card_reset(struct torne_card_port *port);
 int torne_card_set_baudrate(struct torne_card_port *port, u32 baudrate);
 int torne_card_rx_ready(struct torne_card_port *port, bool *ready);
 /* *length は呼び出し前に容量、成功後に読み取ったバイト数を表す。 */
 int torne_card_read(struct torne_card_port *port, u8 *data, u8 *length);
 int torne_card_write(struct torne_card_port *port, const u8 *data, u16 length);
-int torne_card_power_down(struct torne_card_port *port);
 
 #ifdef __cplusplus
 }

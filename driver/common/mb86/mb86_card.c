@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * MB86 系の内蔵カードリーダー: 検出、電源投入 (17 段)、電源切断 (5 段)。
- * 各段の必要性 (最小化) は確かめていない。値は dt295_card / xz_card と recmb86 で実証済みのもの。
+ * 各段の必要性 (最小化) は確かめていない。値は差し替え前の DT295 / XZ のカード層と recmb86 で実証済みのもの。
  */
 #include "mb86_card.h"
 
@@ -77,7 +77,7 @@ int mb86_card_detect(struct mb86_bridge *b, const struct mb86_target *target, bo
 	return 0;
 }
 
-/* 端子語から third を導出する (MB8AC031 系。px4_drv の dt295_card_reset の前段と同じ検査)。 */
+/* 端子語から third を導出する (MB8AC031 系。差し替え前の DT295 のカード層と同じ検査)。 */
 static int card_third_pin_words(struct mb86_bridge *b, u32 *third)
 {
 	u32 polarity_word = 0, insert_word = 0, other_word = 0, polarity, insert, other;

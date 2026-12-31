@@ -80,7 +80,7 @@ $(BUILD)/smart_card_state_test: $(ROOT)/winusb/tests/smart_card_state_test.cpp $
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(SHARED)/smart_card.cpp $(LDFLAGS) -o $@
 
 $(BUILD)/ifdhandler_test: tests/ifdhandler_test.cpp $(SOURCES) $(HEADERS) | $(BUILD)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(SOURCES) $(LDFLAGS) -Wl,--wrap=open,--wrap=close,--wrap=ioctl -rdynamic -ldl -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(SOURCES) $(LDFLAGS) -Wl,--wrap=open,--wrap=close,--wrap=ioctl,--wrap=_ZN3px417ResolveCardDeviceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_S7_S7_S7_ -rdynamic -ldl -o $@
 
 $(BUILD)/ifdhandler_socket_test: tests/ifdhandler_socket_test.cpp $(SOCK_SOURCES) $(SOCK_HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) -I$(ROOT)/host/common $(CXXFLAGS) -UNDEBUG $< $(SOCK_SOURCES) $(LDFLAGS) -o $@

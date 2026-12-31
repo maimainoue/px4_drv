@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * MB86 系: SoC の I2C コントローラ (0xFD8FE0 台) の直接駆動。
- * 作法は xz_board.c の xz_i2c_transfer と同じ (FZ では純正 I2C プロキシ 0xBD が boot0 状態で
+ * 作法は差し替え前の XZ の実装と同じ (FZ では純正 I2C プロキシ 0xBD が boot0 状態で
  * EPIPE になるため、フロントエンドへ届くにはこの直接駆動が要る。recmb86 の FZI2CBusTransfer で実証)。
  * レジスタの値は語の最下位バイト。
  */

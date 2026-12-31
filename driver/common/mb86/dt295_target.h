@@ -11,7 +11,7 @@ extern "C" {
 /*
  * PIX-DT295 Rev.01 / Rev.02 と PIX-DT195 (MB86M01、チップ窓 MB8AC031) の記述子。
  * アドレスと定数は recmb86 の DT295 ターゲット (実機確認済み) と、px4_drv の
- * driver/common/dt295 (dt295_program.c / dt295_board.c) が正。
+ * 差し替え前の実装 (実機確認済み) に基づく。
  * Rev.01 と Rev.02 の違いは USB の製品 ID だけで、扱いは同じ。DT195 も boot0 の
  * 契約が DT295 と一致する実測があるため、同じ記述子で扱う。
  */

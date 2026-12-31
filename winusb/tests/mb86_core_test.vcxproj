@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release-static|Win32"><Configuration>Release-static</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release-static|x64"><Configuration>Release-static</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{A19C0877-E912-4E7F-ACD0-E288FBC0AD74}</ProjectGuid>
+    <RootNamespace>Mb86CoreTest</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="Shared" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)build\mb86_core_test\$(PlatformTarget)\$(Configuration)\</IntDir>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\..\driver\common\mb86</IncludePath>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences></Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\tests\mb86_core_test.c" />
+    <ClCompile Include="..\..\driver\common\mb86\mb86_link.c" />
+    <ClCompile Include="..\..\driver\common\mb86\mb86_program.c" />
+    <ClCompile Include="..\..\driver\common\mb86\mb86_card.c" />
+    <ClCompile Include="..\..\driver\common\mb86\mb86_i2c.c" />
+    <ClCompile Include="..\..\driver\common\mb86\fz_target.c" />
+    <ClCompile Include="..\..\driver\common\mb86\fz_board.c" />
+    <ClCompile Include="..\..\driver\common\mb86\fz_frontend.c" />
+    <ClCompile Include="..\..\driver\common\mb86\dt295_target.c" />
+    <ClCompile Include="..\..\driver\common\mb86\dt295_board.c" />
+    <ClCompile Include="..\..\driver\common\mb86\dt295_frontend.c" />
+    <ClCompile Include="..\..\driver\common\mb86\xz_target.c" />
+    <ClCompile Include="..\..\driver\common\mb86\xz_mailbox.c">
+      <DisableSpecificWarnings>4310;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\driver\common\mb86\xz_board.c" />
+    <ClCompile Include="..\..\driver\common\mb86\xz_frontend.c" />
+    <ClCompile Include="..\..\driver\common\mb86\torne_target.c" />
+    <ClCompile Include="..\..\driver\common\mb86\torne_mailbox.c">
+      <DisableSpecificWarnings>4310;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\driver\common\mb86\torne_board.c" />
+    <ClCompile Include="..\..\driver\common\mb86\torne_frontend.c">
+      <DisableSpecificWarnings>4127;4244;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\driver\common\mb86\dt295_board.h" />
+    <ClInclude Include="..\..\driver\common\mb86\dt295_frontend.h" />
+    <ClInclude Include="..\..\driver\common\mb86\dt295_program_gen.h" />
+    <ClInclude Include="..\..\driver\common\mb86\dt295_target.h" />
+    <ClInclude Include="..\..\driver\common\mb86\fz_board.h" />
+    <ClInclude Include="..\..\driver\common\mb86\fz_frontend.h" />
+    <ClInclude Include="..\..\driver\common\mb86\fz_program_gen.h" />
+    <ClInclude Include="..\..\driver\common\mb86\fz_target.h" />
+    <ClInclude Include="..\..\driver\common\mb86\mb86_card.h" />
+    <ClInclude Include="..\..\driver\common\mb86\mb86_core.h" />
+    <ClInclude Include="..\..\driver\common\mb86\torne_board.h" />
+    <ClInclude Include="..\..\driver\common\mb86\torne_frontend.h" />
+    <ClInclude Include="..\..\driver\common\mb86\torne_mailbox.h" />
+    <ClInclude Include="..\..\driver\common\mb86\torne_program_gen.h" />
+    <ClInclude Include="..\..\driver\common\mb86\torne_target.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_board.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_fe_tables_gen.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_frontend.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_mailbox.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_program_gen.h" />
+    <ClInclude Include="..\..\driver\common\mb86\xz_target.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

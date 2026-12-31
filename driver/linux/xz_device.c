@@ -3,7 +3,7 @@
  * GV-MVP/XZ 系 (04bb:0530、XZ / XZ2 / XZ3) の Linux バックエンド (地上波)。mAgicVISION ファームウェアを使わない。
  *
  * 機材の仕組みと検証の範囲は docs/devices/xz.md。内部は MB86 共通層 (driver/common/mb86) を使う
- * (2026-12-29 に driver/common/xz から差し替えた。従来方式はユーザーランド用に残る)。
+ * (ユーザーランドのホストと共有する)。
  * probe では起動直後の照合 (mb86_check_fresh) に通った機材だけを受け付ける。
  * USB の制御転送は共通層へ ops で渡す。
  * TS は、機材内の自作プログラムが SDRAM のリングから bulk IN (0x81) へ送り、ホスト側のスレッドが
@@ -48,7 +48,7 @@
 #define XZ_DRAIN_TIMEOUT_MS 20U
 #define XZ_OUTPUT_SIZE (XZ_STREAM_URB_SIZE + XZ_TS_PACKET_SIZE)
 #define XZ_PUMP_ERROR_LIMIT 3
-/* ポンプの待ちの上限 (回)。旧 xz 層の PUMP_WAIT_LIMIT と同じ値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
+/* ポンプの待ちの上限 (回)。差し替え前の実装で実証済みの値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
 #define XZ_PUMP_WAIT_LIMIT 5000000u
 /* リングと単位 (mb86 側の値と同じ。取り込みブロックは FZ と共通) */
 #define XZ_RING_BASE MB86_XZ_RING_CPU
