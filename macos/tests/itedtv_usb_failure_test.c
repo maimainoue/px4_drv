@@ -24,6 +24,7 @@ static int fail_at;
 static int freed_active;
 static int undersized_buffer;
 static int bulk_result;
+static unsigned char bulk_endpoint;
 static bool bulk_short;
 static bool fail_work_calloc;
 static int alloc_count;
@@ -164,7 +165,8 @@ int LIBUSB_CALL libusb_handle_events_timeout(libusb_context *ctx, struct timeval
 int LIBUSB_CALL libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 		unsigned char *data, int length, int *transferred, unsigned int timeout)
 {
-	(void)handle; (void)endpoint; (void)data; (void)timeout;
+	(void)handle; (void)data; (void)timeout;
+	bulk_endpoint = endpoint;
 	*transferred = bulk_short ? length - 1 : length;
 	return bulk_result;
 }
@@ -227,12 +229,23 @@ static bool run_control_failures(void)
 	int rx_ret = itedtv_bus_ctrl_rx(&bus, data, &length);
 	length = sizeof(data);
 	int stream_ret = itedtv_bus_stream_rx(&bus, data, &length, 100);
+	const unsigned char default_endpoint = bulk_endpoint;
+	/* 受信と同じ endpoint を読む (残留 TS の排出が別の endpoint を読むと、残りが次の受信へ混ざる) */
+	bus.usb.streaming.endpoint = 0x81;
+	length = sizeof(data);
+	itedtv_bus_stream_rx(&bus, data, &length, 100);
+	const unsigned char configured_endpoint = bulk_endpoint;
 	bulk_result = 0;
 	itedtv_bus_term(&bus);
 	if (short_ret != -EIO || timeout_ret != -ETIMEDOUT || unplug_ret != -ENODEV ||
 	    rx_ret != -ENODEV || stream_ret != -ENODEV) {
 		fprintf(stderr, "transfer errors: short=%d timeout=%d tx=%d rx=%d stream=%d\n",
 			short_ret, timeout_ret, unplug_ret, rx_ret, stream_ret);
+		return false;
+	}
+	if (default_endpoint != 0x84 || configured_endpoint != 0x81) {
+		fprintf(stderr, "stream endpoints: default=0x%02x configured=0x%02x\n",
+			default_endpoint, configured_endpoint);
 		return false;
 	}
 	return true;

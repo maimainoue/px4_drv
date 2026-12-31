@@ -49,12 +49,15 @@ struct xz_device {
 	bool board_up;
 	bool ready;
 	bool capture_enabled;
+	bool stream_requested;
 	bool streaming;
 	/*
 	 * 切断または unbind の処理に入った。USB コアは disconnect の前に URB を止めるので、止める最中のポンプは待ち時間切れになる。
 	 * その失敗は想定内なので、エラーとして記録しない。
 	 */
 	bool stopping;
+	/* 停止と復元の処理中。制御ロックをシグナルで中断しない形で取る */
+	bool in_stop;
 	/* hook を元へ戻せなかった。機材を挿し直すまで、受信を開始しない。 */
 	bool needs_replug;
 	/* 選局の後、最初にロックを確認した時刻。ロックの直後は、復調が安定するまで TEI 付きのパケットが出るので、受信の開始を遅らせる。 */

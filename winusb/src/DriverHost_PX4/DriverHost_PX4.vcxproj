@@ -107,37 +107,37 @@
     <LinkIncremental>true</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <LinkIncremental>true</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <LinkIncremental>false</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release-static|Win32'">
     <LinkIncremental>false</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LinkIncremental>false</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release-static|x64'">
     <LinkIncremental>false</LinkIncremental>
     <OutDir>$(SolutionDir)build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>build\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SolutionDir)src\common;$(SolutionDir)..\host\common;$(ProjectDir);$(ProjectDir)..\..\..\driver\common\include;$(ProjectDir)..\..\..\driver\common\bridge;$(ProjectDir)..\..\..\driver\common\demod;$(ProjectDir)..\..\..\driver\common\tuner;$(ProjectDir)..\..\..\driver\common\ts;$(ProjectDir)..\..\..\driver\common\signal;$(ProjectDir)..\..\..\driver\common\torne;$(ProjectDir)..\..\..\driver\common\xz;$(ProjectDir)..\..\..\driver\common\dt295;$(ProjectDir)..\..\..\driver\common\mb86;$(ProjectDir)..\..\..\driver\common\asv5211;$(ProjectDir)..\..\..\driver\common\hz2w;$(ProjectDir)..\..\..\driver\common\ut100b;$(ProjectDir)..\..\..\driver\common\asie5606;$(ProjectDir)..\..\..\driver\common\tbs5530;$(ProjectDir)..\..\..\driver\common\t2hybrid;$(ProjectDir)..\..\..\host\core;$(ProjectDir)..\..\..\host\devices;$(ProjectDir)..\..\..\driver\common\dth11;$(ProjectDir)..\..\..\driver\common\dt181;$(ProjectDir)..\..\..\driver\common\fz;</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -257,18 +257,22 @@
     <ClCompile Include="..\..\..\driver\common\tuner\rt710.c" />
     <ClCompile Include="..\..\..\driver\common\bridge\t230c_usb.c" />
     <ClCompile Include="..\..\..\driver\common\torne\torne_bridge.c" />
-    <ClCompile Include="..\..\..\driver\common\torne\torne_dib.c" />
     <ClCompile Include="..\..\..\driver\common\torne\torne_card.c" />
-    <ClCompile Include="..\..\..\driver\common\xz\xz_link.c" />
-    <ClCompile Include="..\..\..\driver\common\xz\xz_board.c" />
-    <ClCompile Include="..\..\..\driver\common\xz\xz_frontend.c" />
-    <ClCompile Include="..\..\..\driver\common\xz\xz_program.c" />
-    <ClCompile Include="..\..\..\driver\common\xz\xz_card.c" />
-    <ClCompile Include="..\..\..\driver\common\dt295\dt295_link.c" />
-    <ClCompile Include="..\..\..\driver\common\dt295\dt295_board.c" />
-    <ClCompile Include="..\..\..\driver\common\dt295\dt295_frontend.c" />
-    <ClCompile Include="..\..\..\driver\common\dt295\dt295_program.c" />
-    <ClCompile Include="..\..\..\driver\common\dt295\dt295_card.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\xz_target.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\xz_board.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\xz_frontend.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\xz_mailbox.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\torne_target.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\torne_board.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\torne_frontend.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\torne_mailbox.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\mb86_link.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\mb86_program.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\mb86_i2c.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\mb86_card.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\dt295_target.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\dt295_board.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\dt295_frontend.c" />
     <ClCompile Include="..\..\..\driver\common\asv5211\asv5211.c" />
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_core.c" />
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_card.c" />
@@ -281,10 +285,9 @@
     <ClCompile Include="..\..\..\driver\common\dt181\dt181_core.c" />
     <ClCompile Include="..\..\..\driver\common\dt181\dt181_crypto.c" />
     <ClCompile Include="..\..\..\driver\common\dt181\dt181_ts.c" />
-    <ClCompile Include="..\..\..\driver\common\fz\fz_core.c" />
-    <ClCompile Include="..\..\..\driver\common\fz\fz_bcas.c" />
-    <ClCompile Include="..\..\..\driver\common\fz\fz_tuner.c" />
-    <ClCompile Include="..\..\..\driver\common\fz\fz_ts.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\fz_target.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\fz_board.c" />
+    <ClCompile Include="..\..\..\driver\common\mb86\fz_frontend.c" />
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_auth.c" />
     <ClCompile Include="..\..\..\driver\common\hz2w\hz2w_rx.c" />
     <ClCompile Include="..\..\..\driver\common\ut100b\ut100b_core.c" />
@@ -330,7 +333,6 @@
     <ClCompile Include="..\..\..\host\devices\dt181_card_link.cpp" />
     <ClCompile Include="..\..\..\host\devices\dt181_parity_fix.cpp" />
     <ClCompile Include="..\..\..\host\devices\fz_device.cpp" />
-    <ClCompile Include="..\..\..\host\devices\fz_card_link.cpp" />
     <ClCompile Include="..\..\..\host\devices\ut100b_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\t2hybrid_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\tbs5530_device.cpp" />
@@ -394,11 +396,22 @@
     <ClInclude Include="..\..\..\driver\common\torne\torne_regs.h" />
     <ClInclude Include="..\..\..\driver\common\torne\torne_fw_gen.h" />
     <ClInclude Include="..\..\..\driver\common\torne\torne_dib_tables_gen.h" />
-    <ClInclude Include="..\..\..\driver\common\xz\xz_core.h" />
-    <ClInclude Include="..\..\..\driver\common\xz\xz_card.h" />
-    <ClInclude Include="..\..\..\driver\common\xz\xz_program_gen.h" />
-    <ClInclude Include="..\..\..\driver\common\xz\xz_fe_tables_gen.h" />
-    <ClInclude Include="..\..\..\driver\common\dt295\dt295_core.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\xz_target.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\xz_board.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\xz_frontend.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\xz_mailbox.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\xz_program_gen.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\torne_target.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\torne_board.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\torne_frontend.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\torne_mailbox.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\torne_program_gen.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\mb86_core.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\mb86_card.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\dt295_target.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\dt295_board.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\dt295_frontend.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\dt295_program_gen.h" />
     <ClInclude Include="..\..\..\driver\common\asv5211\asv5211.h" />
     <ClInclude Include="..\..\..\driver\common\asv5211\asv5211_internal.h" />
     <ClInclude Include="..\..\..\driver\common\hz2w\hz2w_auth.h" />
@@ -417,21 +430,20 @@
     <ClInclude Include="..\..\..\driver\common\dt181\dt181_core.h" />
     <ClInclude Include="..\..\..\driver\common\dt181\dt181_crypto.h" />
     <ClInclude Include="..\..\..\driver\common\dt181\dt181_ts.h" />
-    <ClInclude Include="..\..\..\driver\common\fz\fz_core.h" />
-    <ClInclude Include="..\..\..\driver\common\fz\fz_ts.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\fz_target.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\fz_board.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\fz_frontend.h" />
+    <ClInclude Include="..\..\..\driver\common\mb86\fz_program_gen.h" />
     <ClInclude Include="..\..\..\host\devices\dth11_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\dt181_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\dt181_card_link.hpp" />
     <ClInclude Include="..\..\..\host\devices\dt181_parity_fix.hpp" />
     <ClInclude Include="..\..\..\host\devices\fz_device.hpp" />
-    <ClInclude Include="..\..\..\host\devices\fz_card_link.hpp" />
     <ClInclude Include="..\..\..\driver\common\ut100b\ut100b_core.h" />
     <ClInclude Include="..\..\..\driver\common\asie5606\asie5606_stream.h" />
     <ClInclude Include="..\..\..\host\devices\ut100b_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\t2hybrid_device.hpp" />
     <ClInclude Include="..\..\..\driver\common\t2hybrid\t2hybrid_core.h" />
-    <ClInclude Include="..\..\..\driver\common\dt295\dt295_card.h" />
-    <ClInclude Include="..\..\..\driver\common\dt295\dt295_program_gen.h" />
     <ClInclude Include="..\..\..\driver\common\tbs5530\tbs5530_core.h" />
     <ClInclude Include="..\..\..\driver\common\demod\si2168.h" />
     <ClInclude Include="..\..\..\driver\common\tuner\si2141.h" />

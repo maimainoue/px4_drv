@@ -29,6 +29,12 @@
 		<string>0x04bb</string>
 		<string>0x3275</string>
 		<string>0x06b8</string>
+		<string>0x06b8</string>
+		<string>0x04bb</string>
+		<string>0x04bb</string>
+		<string>0x04bb</string>
+		<string>0x04bb</string>
+		<string>0x04bb</string>
 	</array>
 	<key>ifdProductID</key>
 	<array>
@@ -39,6 +45,12 @@
 		<string>0x0526</string>
 		<string>0x7020</string>
 		<string>0x102b</string>
+		<string>0x103a</string>
+		<string>0x0533</string>
+		<string>0x0539</string>
+		<string>0x053e</string>
+		<string>0x053d</string>
+		<string>0x053a</string>
 	</array>
 	<key>ifdFriendlyName</key>
 	<array>
@@ -49,6 +61,12 @@
 		<string>I-O DATA GV-MVP/HZ2W Smart Card Reader</string>
 		<string>Quixun QRS-UT100B Smart Card Reader</string>
 		<string>PIXELA PIX-DT181-PU0 Smart Card Reader</string>
+		<string>PIXELA PIX-DT195 Smart Card Reader</string>
+		<string>I-O DATA GV-MVP/FZ Smart Card Reader</string>
+		<string>I-O DATA GV-MVP/FZ/WH Smart Card Reader</string>
+		<string>I-O DATA GV-MVP/FZ-LO Smart Card Reader</string>
+		<string>I-O DATA GV-DTX051 Smart Card Reader</string>
+		<string>I-O DATA GV-M2TV Smart Card Reader</string>
 	</array>
 	<key>ifdProtocolSupport</key>
 	<string>0x00000002</string>

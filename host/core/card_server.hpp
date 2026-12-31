@@ -14,6 +14,11 @@ namespace px4 {
 class CardServer final : public ServerBase {
 public:
 	CardServer(DeviceManager &device_manager, ReceiverManager &receiver_manager) noexcept;
+	/*
+	 * 接続のスレッドは cards_ と cards_mutex_ を使う。基底クラスのデストラクターが終了を待つ時点では、
+	 * これらのメンバーは破棄済みなので、破棄の前にここで止める。
+	 */
+	~CardServer() override { Stop(); }
 
 private:
 	struct SharedCard final {

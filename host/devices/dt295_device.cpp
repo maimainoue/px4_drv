@@ -21,14 +21,49 @@
 namespace px4 {
 namespace {
 	constexpr unsigned int kControlTimeoutMs = 1000;
+	/* PUMP の 1 単位は 512 バイト。ポンプは 16 単位の倍数で送らせる (カーネル版と同じ値)。 */
+	constexpr unsigned int kPumpPacketBytes = 512;
+	constexpr unsigned int kPumpUnitPackets = 16;
+	constexpr unsigned int kPumpMaxPackets = 128;
 	/* 非同期の読み出しは 8 KiB (16 パケット) の 16 本。ポンプのパケット数を 16 の倍数にして、読み出しの境界に合わせる。 */
-	constexpr unsigned int kStreamBufferSize = DT295_PACKET_BYTES * DT295_PUMP_UNIT_PACKETS;
+	constexpr unsigned int kStreamBufferSize = kPumpPacketBytes * kPumpUnitPackets;
 	constexpr std::uint8_t kStreamEndpoint = 0x81;
 	constexpr unsigned int kDrainMaxReads = 16;
 	constexpr unsigned int kDrainTimeoutMs = 20;
 	constexpr int kPumpErrorLimit = 3;
 	/* ロックしてから TMCC が確定するまでの待ち (PIX-DT295 の実機の試験で、ロックの約 0.4 秒後まで TEI 付きのパケットが出た) */
 	constexpr unsigned int kLockSettleMs = 500;
+
+	/*
+	 * 制御転送の待機者カウンタ (control_waiters_) の増減を対にする。
+	 * ロックを取りに行く間だけ数え、取れた時点で Release() で外れる。
+	 * 失敗や例外で関数を抜けても、デストラクタが数え戻す。
+	 */
+	class ControlWaiter {
+	public:
+		explicit ControlWaiter(std::atomic<int> &counter) noexcept : counter_(counter)
+		{
+			counter_.fetch_add(1);
+		}
+		~ControlWaiter()
+		{
+			Release();
+		}
+		ControlWaiter(const ControlWaiter &) = delete;
+		ControlWaiter &operator=(const ControlWaiter &) = delete;
+		/* ロックが取れたので、待機者から外れる */
+		void Release() noexcept
+		{
+			if (counted_) {
+				counted_ = false;
+				counter_.fetch_sub(1);
+			}
+		}
+
+	private:
+		std::atomic<int> &counter_;
+		bool counted_ = true;
+	};
 }
 
 class Dt295Device::Receiver final : public ReceiverBase {
@@ -86,14 +121,13 @@ int Dt295Device::Init()
 		return -EINVAL;
 	receiver_packets_ = packets;
 
-	static const struct dt295_ops ops = {
+	static const struct mb86_ops ops = {
 		&Dt295Device::ControlCallback,
-		&Dt295Device::LockCallback,
-		&Dt295Device::UnlockCallback,
-		&Dt295Device::ControlLockedCallback,
 		&Dt295Device::SleepCallback,
 		&Dt295Device::NowCallback,
 		&Dt295Device::LogCallback,
+		&Dt295Device::LockCallback,
+		&Dt295Device::UnlockCallback,
 	};
 	static const struct torne_card_io_ops card_io_ops = {
 		&Dt295Device::CardRead32Callback,
@@ -103,21 +137,37 @@ int Dt295Device::Init()
 		&Dt295Device::CardSleepCallback,
 		&Dt295Device::CardNowCallback,
 	};
-	dt295_bridge_init(&bridge_, &ops, this);
+	/* カードの検出とリセットだけが使う。転送ごとに、カードの操作の絶対期限を守る (ポンプ、選局、電源断には及ぼさない)。 */
+	static const struct mb86_ops card_ops = {
+		&Dt295Device::CardControlCallback,
+		&Dt295Device::SleepCallback,
+		&Dt295Device::NowCallback,
+		&Dt295Device::LogCallback,
+		&Dt295Device::LockCallback,
+		&Dt295Device::UnlockCallback,
+	};
+	mb86_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&card_bridge_, &card_ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
 	 * 識別 (別の版の boot0、使用済みの機材には何も書かない) と SoC の初期化。
+	 * 起動直後の照合 (mb86_check_fresh) に通らなければ、機材へは何も書いていない。
 	 * -ENODEV (別の版) と -EBUSY (起動直後でない) は、この機材だけを使えない状態にして、DriverHost と他の機種は止めない。
 	 */
-	int ret = dt295_board_open(&bridge_);
+	int ret = mb86_check_fresh(&bridge_, &mb86_dt295_target);
 	if (ret) {
-		msg_err("DT295 board setup failed: %d%s\n", ret,
-			ret == -EBUSY ? " (the device is not in the fresh state; replug it)" : "");
+		msg_err("DT295 is not in the fresh boot0 state: %d%s\n", ret,
+			ret == -EBUSY ? " (replug the device)" : "");
+		return ret;
+	}
+	ret = mb86_dt295_board_open(&bridge_);
+	if (ret) {
+		msg_err("DT295 board setup failed: %d\n", ret);
 		return ret;
 	}
 	board_up_ = true;
-	ret = dt295_fe_init(&bridge_);
+	ret = mb86_dt295_fe_init(&bridge_);
 	if (ret) {
 		msg_err("DT295 front-end initialization failed: %d\n", ret);
 		return ret;
@@ -250,19 +300,22 @@ void Dt295Device::CloseCard()
 	if (!card_open_.exchange(false) || !available_ || !board_up_)
 		return;
 	/* PC/SC が閉じた後はカード UART の電源を切る。受信回路の電源とは独立している。 */
-	dt295_card_power_down(&card_port_);
+	mb86_card_power_down(&bridge_);
 }
 
 int Dt295Device::DetectCard(bool &detected)
 {
 	if (!card_open_)
 		return -ENODEV;
-	return dt295_card_detect(&card_port_, &detected);
+	bool present = false;
+	const int ret = mb86_card_detect(&card_bridge_, &mb86_dt295_target, &present);
+	detected = present;
+	return ret;
 }
 
 int Dt295Device::ResetCard()
 {
-	return card_open_ ? dt295_card_reset(&card_port_) : -ENODEV;
+	return card_open_ ? mb86_card_reset(&card_bridge_, &mb86_dt295_target) : -ENODEV;
 }
 
 int Dt295Device::SetCardBaudrate(std::uint32_t baudrate)
@@ -308,22 +361,36 @@ int Dt295Device::ControlCallback(void *context, u8 request_type, u16 value,
 			      u16 index, void *buffer, u16 length, unsigned int timeout_ms)
 {
 	return static_cast<Dt295Device *>(context)->Control(request_type, value,
-							 index, buffer, length, timeout_ms, false);
+							 index, buffer, length, timeout_ms);
 }
 
-int Dt295Device::ControlLockedCallback(void *context, u8 request_type, u16 value,
-				    u16 index, void *buffer, u16 length, unsigned int timeout_ms)
+/*
+ * カードの検出とリセットの制御転送。SetCardIoTimeout() が設定した絶対期限 (card_port_ と共有) までの残り時間を超えて待たない。
+ * 期限を過ぎてから終わった転送も、torne_card_port の読み書きと同じく時間切れとして扱う。
+ */
+int Dt295Device::CardControlCallback(void *context, u8 request_type, u16 value,
+	u16 index, void *buffer, u16 length, unsigned int timeout_ms)
 {
-	return static_cast<Dt295Device *>(context)->Control(request_type, value,
-							 index, buffer, length, timeout_ms, true);
+	auto *device = static_cast<Dt295Device *>(context);
+	const u64 now = msg_now_ms();
+	const u64 deadline = device->card_port_.deadline_ms;
+	if (now >= deadline)
+		return -ETIMEDOUT;
+	const auto timeout = static_cast<unsigned int>((std::min<u64>)(timeout_ms, deadline - now));
+	const int ret = device->Control(request_type, value, index, buffer, length, timeout);
+	if (ret >= 0 && msg_now_ms() >= deadline)
+		return -ETIMEDOUT;
+	return ret;
 }
 
 /* ポンプの要求と応答の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。 */
 int Dt295Device::LockCallback(void *context)
 {
 	auto *device = static_cast<Dt295Device *>(context);
+	ControlWaiter waiter(device->control_waiters_);
 	if (!device->control_mutex_.try_lock_for(std::chrono::milliseconds(kControlTimeoutMs)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	if (!device->available_) {
 		device->control_mutex_.unlock();
 		return -ENODEV;
@@ -337,7 +404,7 @@ void Dt295Device::UnlockCallback(void *context)
 }
 
 int Dt295Device::Control(u8 request_type, u16 value, u16 index,
-		      void *buffer, u16 length, unsigned int timeout_ms, bool locked)
+		      void *buffer, u16 length, unsigned int timeout_ms)
 {
 	if (!available_)
 		return -ENODEV;
@@ -349,10 +416,13 @@ int Dt295Device::Control(u8 request_type, u16 value, u16 index,
 	if (!timeout)
 		return -ETIMEDOUT;
 	const auto lock_started = std::chrono::steady_clock::now();
-	std::unique_lock<std::timed_mutex> control_lock(control_mutex_, std::defer_lock);
-	/* locked のときは、呼び出し側 (ポンプの組) が既に保持している */
-	if (!locked && !control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
+	/* ロックを待つ間は待機者として数える (FZ 系・torne のホストと同じ)。 */
+	ControlWaiter waiter(control_waiters_);
+	/* パンプの組の間は、呼び出し側 (共通層の lock) が同じスレッドで既に保持している。再入は recursive で通す。 */
+	std::unique_lock<std::recursive_timed_mutex> control_lock(control_mutex_, std::defer_lock);
+	if (!control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - lock_started).count();
 	if (waited >= timeout)
@@ -383,7 +453,7 @@ int Dt295Device::Control(u8 request_type, u16 value, u16 index,
 	OVERLAPPED overlapped = {};
 	overlapped.hEvent = control_event_;
 	/*
-	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (dt295_write) は、読み取り専用のデータを含む
+	 * 書き込み (OUT) のデータも、WinUSB は書き込み可能なメモリを要求する。共通層 (mb86_write) は、読み取り専用のデータを含む
 	 * 呼び出し側のバッファを、書き込み可能な一時バッファへコピーしてから、この関数へ渡す。
 	 */
 	if (!WinUsb_ControlTransfer(usb_dev_.winusb, setup,
@@ -519,9 +589,9 @@ void Dt295Device::LogCallback(void *, int level, const char *format, ...)
 	va_start(args, format);
 	std::vsnprintf(message, sizeof(message), format, args);
 	va_end(args);
-	if (level <= DT295_LOG_ERR)
+	if (level <= MB86_LOG_ERR)
 		msg_err("dt295: %s\n", message);
-	else if (level == DT295_LOG_INFO)
+	else if (level == MB86_LOG_INFO)
 		msg_info("dt295: %s\n", message);
 	else
 		msg_dbg("dt295: %s\n", message);
@@ -535,7 +605,7 @@ void Dt295Device::LogCallback(void *, int level, const char *format, ...)
  */
 void Dt295Device::DrainStream()
 {
-	std::array<std::uint8_t, DT295_PACKET_BYTES> buffer{};
+	std::array<std::uint8_t, kPumpPacketBytes> buffer{};
 	unsigned int total = 0;
 	for (unsigned int i = 0; i < kDrainMaxReads; ++i) {
 		int length = static_cast<int>(buffer.size());
@@ -557,6 +627,9 @@ int Dt295Device::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 再選局での再開は StreamBuffer::Start() を通らないため、前の受信で通知した失敗をここで解除する */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
 		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
@@ -566,22 +639,22 @@ int Dt295Device::StartUsbStream()
 	}
 	torne_framer_reset(&framer_);
 	DrainStream();
-	int ret = dt295_cap_start(&bridge_);
+	int ret = mb86_dt295_cap_start(&bridge_);
 	if (ret)
 		return ret;
-	ret = dt295_prog_install(&bridge_);
+	ret = mb86_prog_install(&bridge_, &mb86_dt295_target);
 	if (ret) {
-		dt295_cap_stop(&bridge_);
-		if (dt295_window_restore(&bridge_))
+		mb86_dt295_cap_stop(&bridge_);
+		if (mb86_dt295_window_restore_base(&bridge_))
 			needs_replug_ = true;
 		return ret;
 	}
 	ret = itedtv_bus_start_streaming(&stream_bus_, StreamHandler, this);
 	if (ret) {
-		if (dt295_prog_remove(&bridge_))
+		if (mb86_prog_remove(&bridge_))
 			needs_replug_ = true;
-		dt295_cap_stop(&bridge_);
-		if (dt295_window_restore(&bridge_))
+		mb86_dt295_cap_stop(&bridge_);
+		if (mb86_dt295_window_restore_base(&bridge_))
 			needs_replug_ = true;
 		return ret;
 	}
@@ -596,16 +669,16 @@ int Dt295Device::StartUsbStream()
 	}
 	/* ライタは、読み出し側が動いてから開始する (先に開始すると、約 50 ms でリングが 1 周して、未読のデータを上書きする) */
 	if (!ret)
-		ret = dt295_cap_run(&bridge_);
+		ret = mb86_dt295_cap_run(&bridge_);
 	if (ret) {
 		pump_stop_ = true;
 		if (pump_thread_.joinable())
 			pump_thread_.join();
 		itedtv_bus_stop_streaming(&stream_bus_);
-		if (dt295_prog_remove(&bridge_))
+		if (mb86_prog_remove(&bridge_))
 			needs_replug_ = true;
-		dt295_cap_stop(&bridge_);
-		if (dt295_window_restore(&bridge_))
+		mb86_dt295_cap_stop(&bridge_);
+		if (mb86_dt295_window_restore_base(&bridge_))
 			needs_replug_ = true;
 		return ret;
 	}
@@ -626,16 +699,16 @@ int Dt295Device::StopUsbStream()
 	streaming_ = false;
 	if (was_streaming && available_) {
 		/* ライタを止めて、hook を先に元へ戻し、次に本体の領域を戻し、最後に窓を戻す */
-		int step = dt295_cap_stop(&bridge_);
+		int step = mb86_dt295_cap_stop(&bridge_);
 		if (!ret)
 			ret = step;
-		step = dt295_prog_remove(&bridge_);
+		step = mb86_prog_remove(&bridge_);
 		if (step) {
 			needs_replug_ = true;
 			if (!ret)
 				ret = step;
 		}
-		step = dt295_window_restore(&bridge_);
+		step = mb86_dt295_window_restore_base(&bridge_);
 		if (step) {
 			needs_replug_ = true;
 			if (!ret)
@@ -662,7 +735,7 @@ void Dt295Device::PumpThread()
 
 	while (!pump_stop_) {
 		u32 wptr = 0;
-		int ret = dt295_cap_wptr(&bridge_, &wptr);
+		int ret = mb86_dt295_cap_wptr(&bridge_, &wptr);
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -671,15 +744,28 @@ void Dt295Device::PumpThread()
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			continue;
 		}
-		const u32 avail = (wptr + DT295_RING_SIZE - ring_pos) % DT295_RING_SIZE;
-		u32 packets = avail / DT295_PACKET_BYTES / DT295_PUMP_UNIT_PACKETS * DT295_PUMP_UNIT_PACKETS;
+		wptr %= MB86_DT295_RING_SIZE;
+		const u32 avail = (wptr + MB86_DT295_RING_SIZE - ring_pos) % MB86_DT295_RING_SIZE;
+		u32 packets = avail / kPumpPacketBytes / kPumpUnitPackets * kPumpUnitPackets;
 		if (!packets) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			continue;
 		}
-		if (packets > DT295_PUMP_MAX_PACKETS)
-			packets = DT295_PUMP_MAX_PACKETS;
-		ret = dt295_prog_pump(&bridge_, ring_pos, packets);
+		if (packets > kPumpMaxPackets)
+			packets = kPumpMaxPackets;
+		/* PUMP はリングの読み出し位置を CPU アドレスで渡す (カーネル版とユーザーランドの record 試験で実証済みの形) */
+		u32 sent = 0, next = 0;
+		ret = mb86_pump(&bridge_, packets, 0x200000, MB86_DT295_RING_CPU + ring_pos, &sent, &next);
+		if (ret && sent && next >= MB86_DT295_RING_CPU && next - MB86_DT295_RING_CPU < MB86_DT295_RING_SIZE) {
+			/*
+			 * 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+			 * 機材が返した次の位置 (CPU アドレス) から続ける (カーネル版と同じ契約)。
+			 */
+			ring_pos = next - MB86_DT295_RING_CPU;
+			const u32 partial_floor = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
+			if (partial_floor != rptr && !mb86_dt295_cap_set_rptr(&bridge_, partial_floor))
+				rptr = partial_floor;
+		}
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -687,11 +773,10 @@ void Dt295Device::PumpThread()
 			}
 			continue;
 		}
-		errors = 0;
-		ring_pos = (ring_pos + packets * DT295_PACKET_BYTES) % DT295_RING_SIZE;
-		const u32 floor_pos = ring_pos / DT295_UNIT_SIZE * DT295_UNIT_SIZE;
+		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_DT295_RING_SIZE;
+		const u32 floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
 		if (floor_pos != rptr) {
-			ret = dt295_cap_set_rptr(&bridge_, floor_pos);
+			ret = mb86_dt295_cap_set_rptr(&bridge_, floor_pos);
 			if (ret) {
 				if (!available_ || ++errors >= kPumpErrorLimit) {
 					failed = true;
@@ -701,6 +786,16 @@ void Dt295Device::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/* 読み出し位置の更新だけが失敗し続ける場合も上限に達するよう、更新まで成功してから解除する */
+		errors = 0;
+		/*
+		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
+		 * 交換の組はロックを保持したまま転送を繰り返すため、
+		 * 譲らないと、待っている側が期限 (1000 ms) までロックを取れず、カードの操作が時間切れになることがある
+		 * (FZ 系・torne のホストと同じ仕組み)。譲るのは、制御ロックを保持していない周回の終わりだけにする。
+		 */
+		if (control_waiters_.load() > 0)
+			std::this_thread::sleep_for(std::chrono::microseconds(400));
 	}
 	if (failed && !pump_stop_) {
 		stream_failed_ = true;
@@ -728,7 +823,7 @@ int Dt295Device::StreamHandler(void *context, void *data, u32 size)
 	}
 	if (!device.buffer_ || !device.available_)
 		return -ENODEV;
-	std::array<std::uint8_t, kStreamBufferSize + DT295_TS_PACKET_SIZE> output{};
+	std::array<std::uint8_t, kStreamBufferSize + 188> output{};
 	const std::size_t output_size = torne_framer_feed(&device.framer_,
 		static_cast<const std::uint8_t *>(data), size, output.data());
 	if (!output_size)
@@ -792,9 +887,13 @@ int Dt295Device::Receiver::PrepareTune()
 
 int Dt295Device::Receiver::SetFrequency()
 {
-	const bool resume = parent_.streaming_;
+	/*
+	 * 再開の要否は受信の要求 (SetCapture) で判断する。streaming_ で判断すると、再開に一度失敗した後の選局が成功しても
+	 * 受信が始まらず、チューナーを開き直すまで読み出し側が待ち続ける (カーネル版の stream_requested と同じ契約)。
+	 */
+	const bool resume = parent_.buffer_started_;
 	int ret = 0;
-	if (resume)
+	if (parent_.streaming_)
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;
@@ -802,7 +901,7 @@ int Dt295Device::Receiver::SetFrequency()
 		torne_framer_reset(&parent_.framer_);
 		parent_.lock_seen_ = false;
 		/* 周波数は kHz (UHF 13〜62ch の範囲。範囲外は -EINVAL) */
-		ret = dt295_fe_tune(&parent_.bridge_, params_.freq);
+		ret = mb86_dt295_fe_tune_freq(&parent_.bridge_, params_.freq);
 	}
 	if (resume) {
 		if (parent_.defer_restart_) {
@@ -823,7 +922,7 @@ int Dt295Device::Receiver::CheckLock(bool &locked)
 	locked = false;
 	if (!parent_.available_ || !parent_.receiver_open_)
 		return -ENODEV;
-	const int ret = dt295_fe_locked(&parent_.bridge_, &locked);
+	const int ret = mb86_dt295_fe_locked(&parent_.bridge_, &locked);
 	if (!ret && locked && !parent_.lock_seen_) {
 		parent_.lock_seen_ = true;
 		parent_.lock_time_ = std::chrono::steady_clock::now();
@@ -857,7 +956,7 @@ int Dt295Device::Receiver::SetCapture(bool capture)
 int Dt295Device::Receiver::ReadStat(command::StatType, std::int32_t &)
 {
 	/*
-	 * 復調器の C/N の生の値 (dt295_fe_cnr_raw) は読めるが、dB への換算は PIX-DT295 では確認していないため、未対応にする。
+	 * 復調器の C/N の生の値 (mb86_dt295_fe_signal_raw) は読めるが、dB への換算は PIX-DT295 では確認していないため、未対応にする。
 	 * 換算していない値を C/N として返さない。
 	 */
 	return -ENOSYS;

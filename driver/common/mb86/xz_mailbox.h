@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * XZ 系の郵便受け方式の操作 (recmb86 の XZ ターゲットの Exchange 翻訳が正)。
  *
@@ -37,5 +41,9 @@ int mb86_xz_write_word(struct mb86_bridge *b, u32 cpu_address, u32 value);
  * *sent には送出数、*next_pos には次の読み出し位置 (CPU アドレス) を返す。
  */
 int mb86_xz_pump(struct mb86_bridge *b, u32 units, u32 wait_limit, u32 ring_pos_cpu, u32 *sent, u32 *next_pos);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_XZ_MAILBOX_H */

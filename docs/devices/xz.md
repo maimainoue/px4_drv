@@ -95,7 +95,7 @@ PIX-DT295 の構成に倣い、`operation_lock` → `card_uart_lock` → `contro
 
 ## 実装元と権利
 
-- コードは `px4_drv` の GPL-2.0-only の新規ファイルです (Linux: `driver/common/mb86/` の `xz_target`、`xz_mailbox`、`xz_board`、`xz_frontend` と `driver/linux/xz_device.[ch]`。`driver/common/xz/` は Windows と macOS のユーザー空間用に残ります)。機材内の FR30 のプログラムは recmb86 で実証したもので、機械語は `tools/fr30/xz_body.s` と `tools/fr30/xz_stub.s` から生成します (`tools/fr30/gen_mb86_xz_program.py`、生成物が recmb86 の本体とバイト一致することを確認済み)。
+- コードは `px4_drv` の GPL-2.0-only の新規ファイルです (カーネルとユーザーランドホストのどちらも `driver/common/mb86/` の `xz_target`、`xz_mailbox`、`xz_board`、`xz_frontend` を使い、カーネル側は `driver/linux/xz_device.[ch]`、ホスト側は `host/devices/xz_device.*` です。`driver/common/xz/` は自動試験が参照するため残してあります)。機材内の FR30 のプログラムは recmb86 で実証したもので、機械語は `tools/fr30/xz_body.s` と `tools/fr30/xz_stub.s` から生成します (`tools/fr30/gen_mb86_xz_program.py`、生成物が recmb86 の本体とバイト一致することを確認済み)。
 - SoC の初期化の値と、前面の I2C の列は、ファームウェア (mAgicVISION が再配布する `firmware.bin`) の動作を、実機で観察して得た**事実** (アドレス、値、順序) です。観察の方法は 2 つで、(a) 常駐プログラムのレジスタの表のデータを読む、(b) 常駐プログラムの RAM 上のコピーに記録の処理を足して、I2C の通信を記録する、です (機材の ROM とファームウェアの配布物は変更していません)。**ファームウェアの機械語は取り込んでいません。**
 - boot0 の署名の位置と、窓の即値の位置は、mAgicVISION の MIT ライセンスの部分と、実機の boot0 の逆アセンブルで確認しました。GPL の部分は、事実の確認にとどめています。
 - 取り込みブロックの設定は `torne` の実装 (GPL) の配置を出発点にし、ファームウェアの設定関数の値 (`0xD01004 = 0x04000000`、`0xD0108C = 0xFFFFFFFF`) に合わせました。`torne` 流の値では、TS ではないデータが流れました。
@@ -103,8 +103,8 @@ PIX-DT295 の構成に倣い、`operation_lock` → `card_uart_lock` → `contro
 
 ## Windows と macOS
 
-Windows と macOS では、Linux のカーネルモジュールの代わりに、ユーザー空間のホスト `DriverHost_PX4` が、同じ共通層 (`driver/common/xz`) を USB 越しに動かします。
-ホストの機種クラスは `host/devices/xz_device.cpp` です。この節は、GV-MVP/XZ2 に必要な部分だけをまとめます。
+Windows と macOS では、Linux のカーネルモジュールの代わりに、ユーザー空間のホスト `DriverHost_PX4` が、MB86 共通層 (`driver/common/mb86`) を USB 越しに動かします。
+ホストの機種クラスは `host/devices/xz_device.cpp` です。ホストの内部は 2026-12-31 に差し替えたため、この節の確認の記録は差し替え前の共通層 (`driver/common/xz`) での結果です。差し替え後の確認は Linux のユーザーランドホスト (「差し替え後のホストの確認」を参照) と、macOS の GV-MVP/XZ (この節の「差し替え後の macOS での確認」を参照) で行いました。この節は、GV-MVP/XZ2 に必要な部分だけをまとめます。
 
 | | Windows | macOS |
 |---|---|---|
@@ -139,18 +139,42 @@ Windows 11 (x64) と Intel Mac (macOS 11.7) で、**GV-MVP/XZ2 の 1 台**を、
 - **macOS の連続性エラー:** XZ は、同じ録画でも時間によって大きく変わります (0.005〜3.161%)。カードの APDU を送らない対照でも同程度なので、APDU は原因ではありません。アンテナの分配や XZ のチューナーの感度が原因かは、アンテナを分けた比較をしていないため、特定していません。
 - **macOS のスリープ:** Mac がスリープすると、受信中の USB が止まります。受信の試験は `caffeinate` でスリープを止めて行います。
 
+### 差し替え後のホストの確認 (2026-12-31)
+
+Debian 12 の仮想マシンへ USB パススルーした GV-MVP/XZ2 を、Linux のユーザーランドホスト (`DriverHost_PX4`、`PX4_USERLAND`) で確認しました。
+
+- 受信 15 秒 (UHF 27ch): 172,201 パケット、同期エラー、TEI、連続性エラーとも 0
+- カード: 往復 30 回で失敗 0
+- 受信とカードの同時実行: 受信 25 秒 (287,018 パケット、エラー 0) の間に APDU 20 回、失敗 0
+- 再選局 (ch23 と ch27 の往復)、終了後の復元照合、再び Init できることを確認しました
+
+Windows では、差し替え後のホストの実機確認はまだです (ビルドと自動試験は通過)。
+
+### 差し替え後の macOS での確認 (2026-12-31)
+
+Intel Mac (macOS 11.7) に GV-MVP/XZ、GV-MVP/FZ、CECH-ZD1 J を接続して確認しました。GV-MVP/XZ は UHF 25ch です。
+
+| 条件 | 結果 (GV-MVP/XZ) |
+|---|---|
+| GV-MVP/FZ との同時受信 10 分、両方のカードへ APDU | 6,888,490 パケット、同期エラー、TEI、連続性エラーとも 0。APDU 1,968 回で失敗 0、最大 175 ms |
+| 3 台の同時受信とカード | TS のエラー 0。APDU 135 回で失敗 0、最大 287 ms |
+
+3 台の同時受信では、当初、カードの APDU が 51 回中 4 回失敗しました (最大 3,002 ms)。FZ 系や torne と同じく、制御転送の待機者が居るときにポンプが譲る仕組みを入れた後の結果が上の表です。
+
+CECH-ZD1 J との 2 台の同時受信では、GV-MVP/XZ に連続性エラーが 22 件集まったことが 1 回ありました。繰り返した試験では出ておらず、原因は確定していません。
+
 ### 未確認のこと (Windows と macOS)
 
-- GV-MVP/XZ と GV-MVP/XZ3 の機材、BS / CS (対象外)。
+- Windows での GV-MVP/XZ、Windows と macOS での GV-MVP/XZ3 の機材、BS / CS (対象外)。
 - Windows の x86 ビルドでの実機の受信、カード、抜去 (x86 のビルドと、共通層の自動試験は通過。実機の試験は x64 だけ)。
 - Windows の他の機材 (PX-S1UD など) との同時使用、カード通信中のカードを開き直す処理。
 - XZ の `ReadStat` (C/N)。換算を確認していないため未対応で、試験ツールの `signal` は常に 0 です。
 - macOS の root での起動、`launchd` への登録、Apple Silicon、macOS 11 以外。
-- macOS の長時間の受信と、PC/SC (Apple の IFD ホスト) を通した受信との同時利用。
+- macOS の 10 分を超える受信と、PC/SC (Apple の IFD ホスト) を通した長時間の同時利用 (35 秒の同時利用は確認済み。[pcsc/README.md](../../pcsc/README.md) を参照)。
 
 ## Linux の実装を MB86 共通層へ差し替えた (2026-12-29)
 
-Linux のカーネル側は、`driver/common/xz/` から、FZ や PIX-DT295 と共通の MB86 共通層 (`driver/common/mb86/`) へ差し替えました (従来方式は Windows と macOS のユーザー空間用に残ります)。差し替えの形は PIX-DT295 と同じで、`driver/linux/xz_device.c` の枠組み (chrdev、URB、ポンプのスレッド、カードの UART) はそのままに、内部の呼び先を変えています。
+Linux のカーネル側は、`driver/common/xz/` から、FZ や PIX-DT295 と共通の MB86 共通層 (`driver/common/mb86/`) へ差し替えました (ユーザーランドホストも 2026-12-31 に同じ共通層へ差し替えました。「Windows と macOS」の節を参照)。差し替えの形は PIX-DT295 と同じで、`driver/linux/xz_device.c` の枠組み (chrdev、URB、ポンプのスレッド、カードの UART) はそのままに、内部の呼び先を変えています。
 
 - 識別と hook の導入・復元は `mb86_program` (probe で起動直後の照合 `mb86_check_fresh` に通った機材だけを受け付けます)。
 - 本体は recmb86 で実証した 316 バイト (旧 xz 層の 368 バイトとは別) で、郵便受け (`0xE1180`) の操作は `xz_mailbox` です。ポンプの待ちの上限は旧 xz 層と同じ 5000000、起動の書き込みの期限は 5000 ミリ秒です。
@@ -274,7 +298,7 @@ Debian 13 (カーネル 6.12.117、デバッグ用の設定なし) の実機の�
 - BS / CS (対象外)
 - 受信中のカードの往復の最大処理時間の分布 (往復は、試験ツールの待ち方で平均 約 91 ms、最大 約 107 ms でした)
 
-`/dev/xzvideoN` は `etc/99-px4video.rules` の対象外で、既定の権限 (所有者のみ) です。`px4video*` と同じ権限にするには、udev ルールの追加が必要です。
+`/dev/xzvideoN` は `etc/99-px4video.rules` の対象で、`px4video*` と同じく `video` グループへ許可されます。
 
 ### Linux の PC/SC 経路での確認 (2026-11)
 
