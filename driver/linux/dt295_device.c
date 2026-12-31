@@ -429,7 +429,6 @@ static int dt295_pump_thread(void *data)
 				break;
 			continue;
 		}
-		errors = 0;
 		ring_pos = (ring_pos + packets * DT295_PACKET_BYTES) % MB86_DT295_RING_SIZE;
 		floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
 		if (floor_pos != rptr) {
@@ -441,6 +440,8 @@ static int dt295_pump_thread(void *data)
 			}
 			rptr = floor_pos;
 		}
+		/* 位置の更新まで成功してから消す。送出の直後に消すと、更新だけが失敗し続けても上限に達しない */
+		errors = 0;
 		if (atomic_read(&device->control_waiters))
 			usleep_range(300, 400);
 	}
