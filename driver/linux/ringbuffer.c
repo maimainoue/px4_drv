@@ -328,6 +328,12 @@ bool ringbuffer_discard_until(struct ringbuffer *ringbuf, unsigned long boundary
 	return done;
 }
 
+/* 現時点で読み出せるバイト数。読み出し側が、再選局の境界と同じ時点の量として使う。 */
+size_t ringbuffer_readable_size(struct ringbuffer *ringbuf)
+{
+	return (size_t)atomic_read_acquire(&ringbuf->actual_size);
+}
+
 bool ringbuffer_is_readable(struct ringbuffer *ringbuf)
 {
 	return !!atomic_read_acquire(&ringbuf->actual_size);

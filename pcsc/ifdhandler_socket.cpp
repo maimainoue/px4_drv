@@ -90,6 +90,7 @@ constexpr const wchar_t *READER_PREFIXES[] = {
 	L"I-O DATA GV-MVP/HZ2W Smart Card Reader (ID: ",
 	L"Quixun QRS-UT100B Smart Card Reader (ID: ",
 	L"PIXELA PIX-DT181-PU0 Smart Card Reader (ID: ",
+	L"Keian KTV-FSUSB2N/FSPCIE Smart Card Reader (ID: ",
 };
 
 struct Reader {
@@ -424,6 +425,7 @@ constexpr ModelUsbId MODEL_USB_IDS[] = {
 	{ L"I-O DATA GV-MVP/HZ2W Smart Card Reader", 0x04bb, 0x0526 },
 	{ L"Quixun QRS-UT100B Smart Card Reader", 0x3275, 0x7020 },
 	{ L"PIXELA PIX-DT181-PU0 Smart Card Reader", 0x06b8, 0x102b },
+	{ L"Keian KTV-FSUSB2N/FSPCIE Smart Card Reader", 0x0511, 0x0029 },
 };
 #endif /* defined(__APPLE__) */
 

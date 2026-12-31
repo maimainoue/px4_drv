@@ -33,7 +33,7 @@
     <PX4RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..').Replace('\','/'))</PX4RepoRoot>
     <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\device_parity_test\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\xz;$(MSBuildThisFileDirectory)..\..\driver\common\dt295;$(MSBuildThisFileDirectory)..\..\driver\common\mb86;$(MSBuildThisFileDirectory)..\..\driver\common\asv5211;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices;$(MSBuildThisFileDirectory)..\..\driver\common\dth11;$(MSBuildThisFileDirectory)..\..\driver\common\dt181</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\mb86;$(MSBuildThisFileDirectory)..\..\driver\common\asv5211;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\driver\common\fsusb2n;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices;$(MSBuildThisFileDirectory)..\..\driver\common\dth11;$(MSBuildThisFileDirectory)..\..\driver\common\dt181</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -52,11 +52,6 @@
       <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;winusb.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
-  <ItemDefinitionGroup>
-    <ClCompile>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\driver\common\fz;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-    </ClCompile>
-  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\driver\common\demod\cxd2856er.c" />
     <ClCompile Include="..\..\driver\common\signal\signal_stat.c" />
@@ -66,7 +61,7 @@
     <ClCompile Include="..\..\driver\common\tuner\r850.c" />
     <ClCompile Include="..\..\driver\common\tuner\rt710.c" />
     <ClCompile Include="..\..\driver\common\bridge\t230c_usb.c" />
-    <ClCompile Include="..\..\driver\common\torne\torne_bridge.c" />
+    <ClCompile Include="..\..\driver\common\torne\torne_framer.c" />
     <ClCompile Include="..\..\driver\common\torne\torne_card.c" />
     <ClCompile Include="..\..\driver\common\mb86\xz_target.c" />
     <ClCompile Include="..\..\driver\common\mb86\xz_board.c" />
@@ -107,6 +102,10 @@
     <ClCompile Include="..\..\driver\common\tuner\r828d.c" />
     <ClCompile Include="..\..\driver\common\demod\mn88473.c" />
     <ClCompile Include="..\..\driver\common\t2hybrid\t2hybrid_core.c" />
+    <ClCompile Include="..\..\driver\common\bridge\em2874.c" />
+    <ClCompile Include="..\..\driver\common\bridge\em2874_card.c" />
+    <ClCompile Include="..\..\driver\common\fsusb2n\fsusb2n_rx.c" />
+    <ClCompile Include="..\..\driver\common\fsusb2n\fsusb2n_tuner.c" />
     <ClCompile Include="..\..\driver\common\demod\si2168.c" />
     <ClCompile Include="..\..\driver\common\tuner\si2141.c" />
     <ClCompile Include="..\..\driver\common\ts\t230c_ts_sync.c" />
@@ -142,6 +141,7 @@
     <ClCompile Include="..\..\host\devices\ut100b_device.cpp" />
     <ClCompile Include="..\..\host\devices\tbs5530_device.cpp" />
     <ClCompile Include="..\..\host\devices\t2hybrid_device.cpp" />
+    <ClCompile Include="..\..\host\devices\fsusb2n_device.cpp" />
     <ClCompile Include="..\..\host\devices\siano_protocol.cpp" />
     <ClCompile Include="..\..\host\devices\siano_wire.cpp" />
     <ClCompile Include="..\src\DriverHost_PX4\itedtv_bus_winusb.c" />

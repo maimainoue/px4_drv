@@ -5,23 +5,19 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CARD_LINES 0xfea004
 #define CARD_ENABLE 0xfea000
 #define CARD_BAUD 0xfea008
 #define CARD_SEND 0xfea00c
 #define CARD_CONTROL 0xfea010
 #define CARD_FIFO 0xfea014
-#define CARD_IRQ 0xfea01c
 #define CARD_CWT 0xfea020
 #define CARD_BWT 0xfea024
 #define CARD_TX 0xfea028
 #define CARD_RX 0xfea02c
-#define CARD_POWER 0xfea034
 #define CARD_SENT_LRC 0xfea038
 #define CARD_RECV_LRC 0xfea03c
 
 struct mock_uart {
-	u32 irq;
 	u32 registers[16];
 	u8 rx[512];
 	size_t rx_length;
@@ -35,12 +31,9 @@ struct mock_uart {
 	unsigned int unlock_count;
 	unsigned int accesses_in_lock;
 	unsigned int max_accesses_in_lock;
-	unsigned int sleep_ms[8];
-	unsigned int sleep_count;
 	unsigned int transfer_delay_ms;
 	unsigned int write_timeouts[32];
 	unsigned int write_timeout_count;
-	bool slept_while_locked;
 	u32 fail_address;
 	int fail_error;
 };
@@ -57,10 +50,6 @@ static int mock_read(void *context, u32 address, u32 *value, unsigned int timeou
 		return mock->fail_error;
 	if (mock->lock_depth && ++mock->accesses_in_lock > mock->max_accesses_in_lock)
 		mock->max_accesses_in_lock = mock->accesses_in_lock;
-	if (address == CARD_IRQ) {
-		*value = mock->irq;
-		return 0;
-	}
 	if (address == CARD_FIFO) {
 		*value = (u32)(mock->rx_length - mock->rx_offset) << 16;
 		return 0;
@@ -129,10 +118,6 @@ static void mock_sleep(void *context, unsigned int milliseconds)
 {
 	struct mock_uart *mock = context;
 	mock->now_ms += milliseconds;
-	if (mock->lock_depth)
-		mock->slept_while_locked = true;
-	if (mock->sleep_count < sizeof(mock->sleep_ms) / sizeof(mock->sleep_ms[0]))
-		mock->sleep_ms[mock->sleep_count++] = milliseconds;
 }
 
 static u64 mock_now_ms(void *context)
@@ -161,29 +146,18 @@ int main(void)
 {
 	struct mock_uart mock = { 0 };
 	struct torne_card_port port;
-	bool present = true, ready = false;
+	bool ready = false;
 	u8 data[4] = { 0 }, length;
 	const u8 tx[] = { 0x00, 0x01, 0x02 };
 	int ok = 1;
 
 	torne_card_port_init(&port, &mock_ops, &mock);
-	mock.irq = 1u << 10;
-	ok &= check(torne_card_detect(&port, &present) == 0 && !present,
-		"CARD_IRQ removal state was not reported.");
-	mock.irq = 0;
-	ok &= check(torne_card_detect(&port, &present) == 0 && present,
-		"CARD_IRQ insertion state was not reported.");
-
-	ok &= check(torne_card_reset(&port) == 0 &&
-		mock.registers[(CARD_POWER - CARD_ENABLE) / 4] == 1 &&
-		mock.registers[(CARD_ENABLE - CARD_ENABLE) / 4] == 7 &&
+	ok &= check(torne_card_set_baudrate(&port, 9600) == 0 &&
 		mock.registers[(CARD_BAUD - CARD_ENABLE) / 4] == 0xba7f &&
-		(mock.registers[(CARD_LINES - CARD_ENABLE) / 4] & 0x0e) == 0x0e &&
-		mock.sleep_count == 3 && mock.sleep_ms[0] == 10 &&
-		mock.sleep_ms[1] == 2 && mock.sleep_ms[2] == 1 &&
-		!mock.slept_while_locked,
-		"Reset did not initialize the UART or slept while holding the I/O lock.");
-
+		mock.registers[(CARD_CONTROL - CARD_ENABLE) / 4] == 0 &&
+		mock.registers[(CARD_CWT - CARD_ENABLE) / 4] == 9600 &&
+		mock.registers[(CARD_BWT - CARD_ENABLE) / 4] == 0,
+		"9600 baud UART parameters were not applied.");
 	ok &= check(torne_card_set_baudrate(&port, 38400) == 0 &&
 		mock.registers[(CARD_BAUD - CARD_ENABLE) / 4] == 0x2eae &&
 		mock.registers[(CARD_CONTROL - CARD_ENABLE) / 4] == 0x10000 &&
@@ -226,13 +200,12 @@ int main(void)
 	mock.transfer_delay_ms = 0;
 	(void)torne_card_port_set_timeout(&port, 1000);
 
-	mock.fail_address = CARD_IRQ;
+	mock.fail_address = CARD_FIFO;
 	mock.fail_error = -EIO;
-	ok &= check(torne_card_detect(&port, &present) == -EIO,
+	ok &= check(torne_card_rx_ready(&port, &ready) == -EIO && !ready,
 		"UART register access failure was hidden.");
 	mock.fail_address = 0;
 	mock.fail_error = 0;
-	torne_card_power_down(&port);
 	ok &= check(mock.lock_depth == 0 && mock.lock_count == mock.unlock_count &&
 		mock.max_accesses_in_lock == 1,
 		"UART I/O lock exceeded one register read or write.");

@@ -36,7 +36,7 @@ int mb86_xz_run_op(struct mb86_bridge *b, u32 op, u32 arg0, u32 arg1, u32 arg2,
 	if (ret)
 		return ret;
 	/* 起動の書き込み (データは使われない)。本体は処理を終えてからこの要求へ応答する。
-	 * 待ちの上限が大きい PUMP では処理が長くなるので、期限は旧 xz 層の PUMP と同じ 5000 ミリ秒。 */
+	 * 待ちの上限が大きい PUMP では処理が長くなるので、期限は差し替え前の実装で実証済みの 5000 ミリ秒。 */
 	ret = b->ops->control(b->priv, 0x40, MB86_XZ_TRIGGER_VALUE, (u16)MB86_XZ_TRIGGER_ADDRESS,
 			      trigger, sizeof(trigger), 5000);
 	if (ret < 0)

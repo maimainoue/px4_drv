@@ -43,6 +43,7 @@
 		<string>0x04bb</string>
 		<string>0x04bb</string>
 		<string>0x04bb</string>
+		<string>0x0511</string>
 	</array>
 
 	<key>ifdProductID</key>
@@ -73,6 +74,7 @@
 		<string>0x053e</string>
 		<string>0x053d</string>
 		<string>0x053a</string>
+		<string>0x0029</string>
 	</array>
 
 	<key>ifdFriendlyName</key>
@@ -103,6 +105,7 @@
 		<string>I-O DATA GV-MVP/FZ-LO Smart Card Reader</string>
 		<string>I-O DATA GV-DTX051 Smart Card Reader</string>
 		<string>I-O DATA GV-M2TV Smart Card Reader</string>
+		<string>Keian KTV-FSUSB2N Smart Card Reader</string>
 	</array>
 </dict>
 </plist>

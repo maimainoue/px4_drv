@@ -914,7 +914,7 @@ int TorneDevice::Receiver::SetFrequency()
 	if (!ret) {
 		torne_framer_reset(&parent_.framer_);
 		parent_.lock_seen_ = false;
-		/* 周波数は kHz のまま渡す (mb86_torne_fe_tune_freq の契約。旧 torne_dib は Hz だった) */
+		/* 周波数は kHz のまま渡す (mb86_torne_fe_tune_freq の契約) */
 		ret = mb86_torne_fe_tune_freq(&parent_.bridge_, &parent_.fe_, params_.freq);
 	}
 	if (resume) {

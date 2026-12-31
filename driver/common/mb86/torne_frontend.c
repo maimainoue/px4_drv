@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * torne の DiB8096 (DiB8000 復調器 + DiB0090 チューナー) の制御。
+ *
+ * Copyright (C) 2005-9 DiBcom, SA et al   (Linux dib8000.c, dib0090.c, dibx000_common.c)
+ * Port to Go: Copyright 2026 Till0196 (coax, internal/coaxd/demod/dib8096), GPL-2.0-only
+ *
  * recmb86 の torne_dib.go / torne_tun.go / torne_dib_tables.go の移植で、
  * 関数構成とレジスタ番号 (復調器は 10 進、チューナーは 16 進) は原典に合わせる。
  * 13 セグメント ISDB-T・6 MHz のみを対象とする。
@@ -166,7 +170,7 @@ enum {
 #define FE_HAS_LOCK 0x10
 
 /*
- * 構成定数 (torne_dib_tables_gen.h の DIB8000_CFG_* / DIB0090_CFG_*)。
+ * 構成定数 (原典の DIB8000_CFG_* / DIB0090_CFG_*)。
  * 原典で定数だったものはそのまま、状態に持っていた GPIO と出力モードだけ
  * struct mb86_torne_fe 側 (cfg_gpio_dir / cfg_gpio_val / cfg_output_mode)。
  */
@@ -199,7 +203,7 @@ enum {
 #define CFG_WBD_CBAND_OFFSET 0
 #define CFG_FORCE_CRYSTAL_MODE 0
 
-/* ---- 定数表 (torne_dib_tables.go。px4_drv の torne_dib_tables_gen.h 由来) ---- */
+/* ---- 定数表 (torne_dib_tables.go) ---- */
 
 static const mb86_torne_s16 ana_fe_coeff_3seg[24] = {
 	81, 80, 78, 74, 68, 61, 54, 45, 37, 28,

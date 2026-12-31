@@ -10,9 +10,8 @@ extern "C" {
 
 /*
  * torne の基板側: クロック設定、I2C 初期化、復調器リセットと、取り込みブロック。
- * 手順は torne_bridge (driver/common/torne) の clocks / i2c_init /
- * reset_demodulator / stream_setup に倣うが、codec コアとアドレス拡張は
- * 使わない (I2C は SoC のコントローラを直接駆動し、TS の送出は機材内
+ * 手順は coax の mb86h47 パッケージ (Till0196、Apache-2.0 OR
+ * GPL-2.0-or-later) に倣うが、codec コアとアドレス拡張は使わない (I2C は SoC のコントローラを直接駆動し、TS の送出は機材内
  * プログラムのポンプが担う)。値は recmb86 の torne ターゲットで実証済み。
  * torne の 16 ビットレジスタは語の上位 16 ビットにある。
  */

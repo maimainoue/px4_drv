@@ -12,7 +12,7 @@ CECH-ZD1 J は地上デジタル専用です。BS / CS の受信とカード利�
 
 ## 制御、カード UART、ストリーム
 
-MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化はブリッジ起動、復調器 reset、DiB8096 初期化の順です。選局時は TS bridge を停止して設定し直し、受信中なら選局後にストリームを再開します。Linux の kernel module は、2026-12-29 の差し替え以降、この経路ではなく MB86 共通層の経路を使います (「Linux の実装を MB86 共通層へ差し替えた (2026-12-29)」の節を参照)。ユーザーランドホストも、2026-12-31 の差し替え以降は MB86 共通層の経路を使います (「ユーザーランドホストを MB86 共通層へ差し替えた (2026-12-31)」の節を参照)。
+MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行い、DiB8096 へは内蔵 I2C master を通じてアクセスします。初期化は、機材内プログラムの導入、クロックと I2C の設定、復調器 reset、DiB8096 初期化の順です。選局時は TS の取り込みを停止して設定し直し、受信中なら選局後にストリームを再開します。Linux の kernel module とユーザーランドホストのどちらも、この制御に MB86 共通層 (`driver/common/mb86/`) を使います。経緯は「Linux の実装を MB86 共通層へ差し替えた (2026-12-29)」と「ユーザーランドホストを MB86 共通層へ差し替えた (2026-12-31)」の節にあります。
 
 受信 TS は bulk IN endpoint `0x81` の192-byte単位で届きます。各単位の先頭4-byte timestampを除き、188-byte MPEG-TS packetを共通ストリームバッファーへ渡します。endpoint 値は `torne_drv` のコードと `coax` の公開資料を参照しており、実機の endpoint descriptor の直接取得は未完了です。
 
@@ -30,9 +30,9 @@ MB86H47A のメモリー読み書きは USB vendor control request `0xbc` で行
 
 ## 実装元と検証
 
-Linux 用 C 制御コアは [mihalinn/torne_drv](https://github.com/mihalinn/torne_drv) (`fc662902a3e4ad56566b00cae4a0ead922e3dd02`) から移植しました。ブリッジと DiB8096 のプロトコル資料は [Till0196/coax](https://github.com/Till0196/coax) (`6aaa1899991c875ba0482fa9098adc6c83b01fd8`) を参照しています。2026-12-29 の差し替え以降の Linux 実装は、recmb86 で実証した boot0 直接方式が元です。
+差し替え前の Linux 用 C 制御コアと、現在も使うカード UART の枠組みは [mihalinn/torne_drv](https://github.com/mihalinn/torne_drv) (`fc662902a3e4ad56566b00cae4a0ead922e3dd02`) から移植しました。ブリッジと DiB8096 のプロトコル資料は [Till0196/coax](https://github.com/Till0196/coax) (`6aaa1899991c875ba0482fa9098adc6c83b01fd8`) を参照しています。差し替え以降の実装は、recmb86 で実証した boot0 直接方式が元です。
 
-自動試験は vendor control の値・index・big-endian データ、分割 USB input の TS framing、模擬ブリッジ起動、TS start/stop、カード UART の reset / baud rate / FIFO と lock-release を確認します。共通 SmartCard の模擬試験では ATR 完了待ち、T=1 I/R/S ブロック、NAD、再送、絶対期限、抜去後の再初期化を確認します。自動試験は実機の RF lock、カード応答、TS との同時負荷を証明しません。
+自動試験は 3 本に分かれます。`mb86_core_test` は模擬機材で、機材内プログラムの導入、ポンプの要求と応答、選局、カードの検出、reset、電源切断を確認します。`torne_framer_test` は分割 USB input の TS framing を、`torne_card_uart_test` はカード UART の baud rate / FIFO と lock-release を確認します。共通 SmartCard の模擬試験では ATR 完了待ち、T=1 I/R/S ブロック、NAD、再送、絶対期限、抜去後の再初期化を確認します。自動試験は実機の RF lock、カード応答、TS との同時負荷を証明しません。
 
 ### macOS の実機試験 (2026-11)
 
@@ -56,7 +56,7 @@ Linux の `torne_device` は、内部を MB86 共通層 (`driver/common/mb86`) �
 
 機材内の自作プログラムは torne 専用の 316 バイトで、SDRAM のリング (CPU `0x80AE4000`、6 MiB、192 バイト単位) から bulk IN `0x81` へ TS を送ります。ホストとのやり取りは郵便受け (本体領域内の固定アドレス) で、書き込み位置は `0xD02038`、読み出し位置は `0xD0202C` です。フロントエンドは DiB8096 (復調器 DiB8000、チューナー DiB0090) で、recmb86 の実装を C へ移植したものを使います。カードの検出は IRQ bit10 の極性が逆 (立っていないとき挿入) で、リセットと電源切断は torne 専用のレジスタ列です。C/N は従来の torne 実装に合わせて 0.01 dB 単位で返します。
 
-差し替え前の `driver/common/torne` のファイルのうち、DiB の制御 (`torne_dib`) は自動試験が参照するため残してあります (ユーザーランドホストも 2026-12-31 に MB86 共通層へ差し替えました。次の節を参照)。Linux のビルドからは `torne_dib` を外しました。ブリッジ側 (`torne_bridge`) は TS の framer が GV-MVP/XZ と共通で同じファイルにあるため、Linux でも引き続きビルド対象です。カード側 (`torne_card`) は MB86 共通層の UART 枠組みとして引き続き使います。
+差し替え前のブリッジ制御 (`torne_bridge`) と DiB の制御 (`torne_dib`) は、ユーザーランドホストの差し替え (次の節) でどの経路からも使われなくなったため、自動試験と合わせて削除しました。`driver/common/torne` に残るのは、MB86 系の全機種が使う 2 つです。TS の切り出しは `torne_framer.c`、カード UART の読み書きは `torne_card.c` にあります。
 
 確認は、Debian 12 (カーネル 6.1.0-59) の仮想マシンへ USB パススルーした CECH-ZD1 J 1 台と、UHF 27ch のアンテナ入力、B-CAS カードを挿した状態で行いました。
 

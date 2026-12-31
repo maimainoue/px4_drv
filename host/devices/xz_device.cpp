@@ -25,7 +25,7 @@ namespace {
 	constexpr unsigned int kPacketBytes = 512;
 	constexpr unsigned int kPumpUnitPackets = 16;
 	constexpr unsigned int kPumpMaxPackets = 128;
-	/* 郵便受けの PUMP の待ちの上限 (回)。旧 xz 層とカーネル版と同じ値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
+	/* 郵便受けの PUMP の待ちの上限 (回)。カーネル版と同じ値 (ホストが読まないとき、本体が制御転送を返せなくなるのを防ぐ) */
 	constexpr u32 kPumpWaitLimit = 5000000u;
 	constexpr unsigned int kTsPacketSize = 188;
 	/* 非同期の読み出しは 8 KiB (16 パケット) の 16 本。ポンプのパケット数を 16 の倍数にして、読み出しの境界に合わせる。 */

@@ -97,49 +97,22 @@ foreach ($build_platform in $build_platforms) {
         throw "Siano protocol test failed. platform: $build_platform"
     }
 
-    msbuild tests/torne_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    # MB86 common layer (GV-MVP/FZ, PIX-DT295, GV-MVP/XZ, torne; mock devices) and its TS framer.
+    msbuild tests/mb86_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
-        throw "torne core test build failed. platform: $build_platform"
+        throw "MB86 core test build failed. platform: $build_platform"
     }
-    & "build/$build_platform/Release-static/torne_core_test.exe"
+    & "build/$build_platform/Release-static/mb86_core_test.exe"
     if ($LASTEXITCODE -ne 0) {
-        throw "torne core test failed. platform: $build_platform"
+        throw "MB86 core test failed. platform: $build_platform"
     }
-
-    # GV-MVP/XZ common layer (mock device) and card UART layer.
-    msbuild tests/xz_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    msbuild tests/torne_framer_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
-        throw "XZ core test build failed. platform: $build_platform"
+        throw "torne framer test build failed. platform: $build_platform"
     }
-    & "build/$build_platform/Release-static/xz_core_test.exe"
+    & "build/$build_platform/Release-static/torne_framer_test.exe"
     if ($LASTEXITCODE -ne 0) {
-        throw "XZ core test failed. platform: $build_platform"
-    }
-    msbuild tests/xz_card_uart_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ card UART test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/xz_card_uart_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ card UART test failed. platform: $build_platform"
-    }
-
-    # PIX-DT295 common layer (mock device) and card UART layer.
-    msbuild tests/dt295_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 core test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/dt295_core_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 core test failed. platform: $build_platform"
-    }
-    msbuild tests/dt295_card_uart_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 card UART test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/dt295_card_uart_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 card UART test failed. platform: $build_platform"
+        throw "torne framer test failed. platform: $build_platform"
     }
 
     # GV-MVP/HZ2W common layer (mock device).
@@ -330,6 +303,8 @@ New-Item -ItemType Directory dist/BonDriver_HZ2W_32bit
 New-Item -ItemType Directory dist/BonDriver_HZ2W_64bit
 New-Item -ItemType Directory dist/BonDriver_FZ_32bit
 New-Item -ItemType Directory dist/BonDriver_FZ_64bit
+New-Item -ItemType Directory dist/BonDriver_FSUSB2N_32bit
+New-Item -ItemType Directory dist/BonDriver_FSUSB2N_64bit
 New-Item -ItemType Directory dist/BonDriver_DT295_32bit
 New-Item -ItemType Directory dist/BonDriver_DT295_64bit
 New-Item -ItemType Directory dist/BonDriver_DT181_32bit
@@ -611,6 +586,18 @@ Copy-Item pkg/BonDriver_PX4/BonDriver_FZ-T.ChSet.txt dist/BonDriver_FZ_64bit/Bon
 Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_FZ_64bit/BonDriver_FZ.dll
 Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_FZ_64bit/DriverHost_PX4.exe
 Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_FZ_64bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_FSUSB2N.ini dist/BonDriver_FSUSB2N_32bit/BonDriver_FSUSB2N.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_FSUSB2N-T.ChSet.txt dist/BonDriver_FSUSB2N_32bit/BonDriver_FSUSB2N-T.ChSet.txt
+Copy-Item build/x86/Release-static/BonDriver_PX4.dll dist/BonDriver_FSUSB2N_32bit/BonDriver_FSUSB2N.dll
+Copy-Item build/x86/Release-static/DriverHost_PX4.exe dist/BonDriver_FSUSB2N_32bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_FSUSB2N_32bit/DriverHost_PX4.ini
+
+Copy-Item pkg/BonDriver_PX4/BonDriver_FSUSB2N.ini dist/BonDriver_FSUSB2N_64bit/BonDriver_FSUSB2N.ini
+Copy-Item pkg/BonDriver_PX4/BonDriver_FSUSB2N-T.ChSet.txt dist/BonDriver_FSUSB2N_64bit/BonDriver_FSUSB2N-T.ChSet.txt
+Copy-Item build/x64/Release-static/BonDriver_PX4.dll dist/BonDriver_FSUSB2N_64bit/BonDriver_FSUSB2N.dll
+Copy-Item build/x64/Release-static/DriverHost_PX4.exe dist/BonDriver_FSUSB2N_64bit/DriverHost_PX4.exe
+Copy-Item pkg/DriverHost_PX4/DriverHost_PX4.ini dist/BonDriver_FSUSB2N_64bit/DriverHost_PX4.ini
 
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295.ini dist/BonDriver_DT295_32bit/BonDriver_DT295.ini
 Copy-Item pkg/BonDriver_PX4/BonDriver_DT295-T.ChSet.txt dist/BonDriver_DT295_32bit/BonDriver_DT295-T.ChSet.txt

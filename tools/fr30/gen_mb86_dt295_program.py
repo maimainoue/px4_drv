@@ -3,8 +3,6 @@
 # tools/fr30/dt295_body.s を組み立てた結果 (dt295_body.bin) と dt295_stub.s を
 # 組み立てた結果 (dt295_stub.bin) を、C の配列
 # (driver/common/mb86/dt295_program_gen.h) にする。
-# 既存の gen_dt295_program.py は driver/common/dt295 用 (dt295_pump.s) なので、
-# mb86 用はこの名前で分ける。
 # 使い方: gen_mb86_dt295_program.py dt295_body.bin dt295_stub.bin > dt295_program_gen.h
 import sys
 
