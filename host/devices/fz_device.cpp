@@ -144,7 +144,17 @@ int FzDevice::Init()
 		&FzDevice::CardSleepCallback,
 		&FzDevice::CardNowCallback,
 	};
+	/* カードの検出とリセットだけが使う。転送ごとに、カードの操作の絶対期限を守る (ポンプ、選局、電源断には及ぼさない)。 */
+	static const struct mb86_ops card_ops = {
+		&FzDevice::CardControlCallback,
+		&FzDevice::SleepCallback,
+		&FzDevice::NowCallback,
+		&FzDevice::LogCallback,
+		&FzDevice::LockCallback,
+		&FzDevice::UnlockCallback,
+	};
 	mb86_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&card_bridge_, &card_ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
@@ -307,14 +317,14 @@ int FzDevice::DetectCard(bool &detected)
 	if (!card_open_)
 		return -ENODEV;
 	bool present = false;
-	const int ret = mb86_card_detect(&bridge_, &mb86_fz_target, &present);
+	const int ret = mb86_card_detect(&card_bridge_, &mb86_fz_target, &present);
 	detected = present;
 	return ret;
 }
 
 int FzDevice::ResetCard()
 {
-	return card_open_ ? mb86_card_reset(&bridge_, &mb86_fz_target) : -ENODEV;
+	return card_open_ ? mb86_card_reset(&card_bridge_, &mb86_fz_target) : -ENODEV;
 }
 
 int FzDevice::SetCardBaudrate(std::uint32_t baudrate)
@@ -361,6 +371,25 @@ int FzDevice::ControlCallback(void *context, u8 request_type, u16 value,
 {
 	return static_cast<FzDevice *>(context)->Control(request_type, value,
 							 index, buffer, length, timeout_ms);
+}
+
+/*
+ * カードの検出とリセットの制御転送。SetCardIoTimeout() が設定した絶対期限 (card_port_ と共有) までの残り時間を超えて待たない。
+ * 期限を過ぎてから終わった転送も、torne_card_port の読み書きと同じく時間切れとして扱う。
+ */
+int FzDevice::CardControlCallback(void *context, u8 request_type, u16 value,
+	u16 index, void *buffer, u16 length, unsigned int timeout_ms)
+{
+	auto *device = static_cast<FzDevice *>(context);
+	const u64 now = msg_now_ms();
+	const u64 deadline = device->card_port_.deadline_ms;
+	if (now >= deadline)
+		return -ETIMEDOUT;
+	const auto timeout = static_cast<unsigned int>((std::min<u64>)(timeout_ms, deadline - now));
+	const int ret = device->Control(request_type, value, index, buffer, length, timeout);
+	if (ret >= 0 && msg_now_ms() >= deadline)
+		return -ETIMEDOUT;
+	return ret;
 }
 
 /* パケット交換の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。待つ間は待機者として数える。 */
@@ -607,6 +636,9 @@ int FzDevice::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 再選局での再開は StreamBuffer::Start() を通らないため、前の受信で通知した失敗をここで解除する */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
 		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
@@ -721,6 +753,16 @@ void FzDevice::PumpThread()
 			packets = kPumpMaxPackets;
 		u32 sent = 0, next = 0;
 		ret = mb86_pump(&bridge_, packets, kPumpWaitLimit, MB86_FZ_RING_BASE + ring_pos, &sent, &next);
+		if (ret && sent && next >= MB86_FZ_RING_BASE && next - MB86_FZ_RING_BASE < MB86_FZ_RING_SIZE) {
+			/*
+			 * 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+			 * 機材が返した次の位置 (リング先頭からの位置に MB86_FZ_RING_BASE を足した値) から続ける (カーネル版と同じ契約)。
+			 */
+			ring_pos = next - MB86_FZ_RING_BASE;
+			const u32 partial_floor = ring_pos / MB86_FZ_UNIT_SIZE * MB86_FZ_UNIT_SIZE;
+			if (partial_floor != rptr && !mb86_fz_cap_set_rptr(&bridge_, partial_floor))
+				rptr = partial_floor;
+		}
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -728,7 +770,6 @@ void FzDevice::PumpThread()
 			}
 			continue;
 		}
-		errors = 0;
 		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_FZ_RING_SIZE;
 		const u32 floor_pos = ring_pos / MB86_FZ_UNIT_SIZE * MB86_FZ_UNIT_SIZE;
 		if (floor_pos != rptr) {
@@ -742,6 +783,8 @@ void FzDevice::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/* 読み出し位置の更新だけが失敗し続ける場合も上限に達するよう、更新まで成功してから解除する */
+		errors = 0;
 		/*
 		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
 		 * FZ の交換はロックを保持したまま転送を繰り返すため、譲らないと、ポンプが解放するたびに
@@ -842,9 +885,13 @@ int FzDevice::Receiver::PrepareTune()
 
 int FzDevice::Receiver::SetFrequency()
 {
-	const bool resume = parent_.streaming_;
+	/*
+	 * 再開の要否は受信の要求 (SetCapture) で判断する。streaming_ で判断すると、再開に一度失敗した後の選局が成功しても
+	 * 受信が始まらず、チューナーを開き直すまで読み出し側が待ち続ける (カーネル版の stream_requested と同じ契約)。
+	 */
+	const bool resume = parent_.buffer_started_;
 	int ret = 0;
-	if (resume)
+	if (parent_.streaming_)
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;

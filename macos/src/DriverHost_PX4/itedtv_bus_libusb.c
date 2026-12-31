@@ -145,8 +145,8 @@ static int itedtv_usb_stream_rx(struct itedtv_bus *bus, void *buf, int *len, int
 	if (!buf || !len || *len <= 0)
 		return -EINVAL;
 
-	/* Endpoint 0x84: Device->Host bulk for TS data */
-	ret = libusb_bulk_transfer(handle, 0x84,
+	/* 0 は既存機種の endpoint 0x84。別の配置の機種は streaming.endpoint で指定する (Linux 版、WinUSB 版と同じ)。 */
+	ret = libusb_bulk_transfer(handle, bus->usb.streaming.endpoint ? bus->usb.streaming.endpoint : 0x84,
 	                           (unsigned char *)buf, *len,
 	                           &transferred, timeout);
 	*len = transferred;

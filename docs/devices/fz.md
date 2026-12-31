@@ -53,10 +53,8 @@ WinUSB ドライバーは `winusb/pkg/inf/I-ODATA-GV-MVP-FZ.inf` で 5 機種
 入れ替えが必要です。BonDriver は配布物の `BonDriver_FZ_32bit` /
 `BonDriver_FZ_64bit` を使います。
 
-INF の変更に合わせたカタログファイル (`px4_drv_winusb.cat`) の再生成が
-別途要ります。再生成は Windows の署名ツール (sign.ps1 / verify.ps1) で
-行います。再生成が済むまでは、GV-M2TV は Windows でバインドされません
-(PIX-DT195 も同じ事情です。[DT295 の別紙](dt295.md) を参照)。
+カタログファイル (`px4_drv_winusb.cat`) は、GV-M2TV を加えた INF に
+合わせて再生成してあります。
 
 ## 実装の構成
 
@@ -269,15 +267,29 @@ GV-MVP/FZ を Windows 11 に接続し、x64 の `DriverHost_PX4` と
   スクランブルが残ったパケット 0
 - 45 秒の無接続の後、抜き挿しなしで再接続して 15 秒受信できました
 
+この記録は差し替え前の経路の結果です。
+
+### macOS の実機 (MB86 共通層のホスト、2026-12-31)
+
+Intel Mac (macOS 11.7) に GV-MVP/FZ と GV-MVP/XZ を接続し、2 台を同時に
+10 分間受信しながら、両方の内蔵カードへ APDU を送り続けました。GV-MVP/FZ は
+物理 27 チャンネルです。
+
+- 受信: 6,888,362 パケット、同期エラー、TEI、連続性エラー、重複とも 0
+- カード: APDU 1,642 回で失敗 0、最大 282 ms
+- ファームウェアのファイルなしで初期化できることを確認しました
+- Apple の PC/SC を通したカードの利用も確認しました
+  ([pcsc/README.md](../../pcsc/README.md) の「macOS の IFD ハンドラー」)
+
 ### 未確認のこと
 
-- GV-MVP/FZ、GV-MVP/FZ/WH、GV-MVP/FZ-LO でのユーザーランドホスト
-  (MB86 共通層) の実機動作 (確認したのは GV-DTX051 のみ)
+- GV-MVP/FZ/WH と GV-MVP/FZ-LO でのユーザーランドホスト (MB86 共通層) の
+  実機動作 (確認したのは GV-DTX051 と GV-MVP/FZ)
 - GV-M2TV のユーザーランドホストの実機動作 (カーネルドライバでは
   確認済み)
-- Windows と macOS でのユーザーランドホスト (MB86 共通層) の実機
-  動作 (ビルドと自動試験は通過。Windows はカタログファイルの再生成も
-  要ります)
+- Windows でのユーザーランドホスト (MB86 共通層) の実機動作
+  (ビルドと自動試験は通過)
+- macOS での GV-MVP/FZ 以外の機種
 - カーネルドライバの GV-MVP/FZ (0533) と GV-MVP/FZ-LO (053e) での
   実機動作 (確認したのは FZ/WH と GV-DTX051。共通層のユーザーランド
   試験では 4 機種とも実績があります)

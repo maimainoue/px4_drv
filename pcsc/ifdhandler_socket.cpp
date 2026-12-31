@@ -420,6 +420,7 @@ constexpr ModelUsbId MODEL_USB_IDS[] = {
 	{ L"I-O DATA GV-M2TV Smart Card Reader", 0x04bb, 0x053a },
 	{ L"PIXELA PIX-DT295 Rev.01 Smart Card Reader", 0x06b8, 0x103b },
 	{ L"PIXELA PIX-DT295 Rev.02 Smart Card Reader", 0x06b8, 0x105c },
+	{ L"PIXELA PIX-DT195 Smart Card Reader", 0x06b8, 0x103a },
 	{ L"I-O DATA GV-MVP/HZ2W Smart Card Reader", 0x04bb, 0x0526 },
 	{ L"Quixun QRS-UT100B Smart Card Reader", 0x3275, 0x7020 },
 	{ L"PIXELA PIX-DT181-PU0 Smart Card Reader", 0x06b8, 0x102b },

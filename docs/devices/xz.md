@@ -104,7 +104,7 @@ PIX-DT295 の構成に倣い、`operation_lock` → `card_uart_lock` → `contro
 ## Windows と macOS
 
 Windows と macOS では、Linux のカーネルモジュールの代わりに、ユーザー空間のホスト `DriverHost_PX4` が、MB86 共通層 (`driver/common/mb86`) を USB 越しに動かします。
-ホストの機種クラスは `host/devices/xz_device.cpp` です。ホストの内部は 2026-12-31 に差し替えたため、この節の確認の記録は差し替え前の共通層 (`driver/common/xz`) での結果です。差し替え後の確認は Linux のユーザーランドホストで行いました (「差し替え後のホストの確認」を参照)。この節は、GV-MVP/XZ2 に必要な部分だけをまとめます。
+ホストの機種クラスは `host/devices/xz_device.cpp` です。ホストの内部は 2026-12-31 に差し替えたため、この節の確認の記録は差し替え前の共通層 (`driver/common/xz`) での結果です。差し替え後の確認は Linux のユーザーランドホスト (「差し替え後のホストの確認」を参照) と、macOS の GV-MVP/XZ (この節の「差し替え後の macOS での確認」を参照) で行いました。この節は、GV-MVP/XZ2 に必要な部分だけをまとめます。
 
 | | Windows | macOS |
 |---|---|---|
@@ -148,16 +148,29 @@ Debian 12 の仮想マシンへ USB パススルーした GV-MVP/XZ2 を、Linux
 - 受信とカードの同時実行: 受信 25 秒 (287,018 パケット、エラー 0) の間に APDU 20 回、失敗 0
 - 再選局 (ch23 と ch27 の往復)、終了後の復元照合、再び Init できることを確認しました
 
-Windows と macOS では、差し替え後のホストの実機確認はまだです (ビルドと自動試験は通過)。
+Windows では、差し替え後のホストの実機確認はまだです (ビルドと自動試験は通過)。
+
+### 差し替え後の macOS での確認 (2026-12-31)
+
+Intel Mac (macOS 11.7) に GV-MVP/XZ、GV-MVP/FZ、CECH-ZD1 J を接続して確認しました。GV-MVP/XZ は UHF 25ch です。
+
+| 条件 | 結果 (GV-MVP/XZ) |
+|---|---|
+| GV-MVP/FZ との同時受信 10 分、両方のカードへ APDU | 6,888,490 パケット、同期エラー、TEI、連続性エラーとも 0。APDU 1,968 回で失敗 0、最大 175 ms |
+| 3 台の同時受信とカード | TS のエラー 0。APDU 135 回で失敗 0、最大 287 ms |
+
+3 台の同時受信では、当初、カードの APDU が 51 回中 4 回失敗しました (最大 3,002 ms)。FZ 系や torne と同じく、制御転送の待機者が居るときにポンプが譲る仕組みを入れた後の結果が上の表です。
+
+CECH-ZD1 J との 2 台の同時受信では、GV-MVP/XZ に連続性エラーが 22 件集まったことが 1 回ありました。繰り返した試験では出ておらず、原因は確定していません。
 
 ### 未確認のこと (Windows と macOS)
 
-- GV-MVP/XZ と GV-MVP/XZ3 の機材、BS / CS (対象外)。
+- Windows での GV-MVP/XZ、Windows と macOS での GV-MVP/XZ3 の機材、BS / CS (対象外)。
 - Windows の x86 ビルドでの実機の受信、カード、抜去 (x86 のビルドと、共通層の自動試験は通過。実機の試験は x64 だけ)。
 - Windows の他の機材 (PX-S1UD など) との同時使用、カード通信中のカードを開き直す処理。
 - XZ の `ReadStat` (C/N)。換算を確認していないため未対応で、試験ツールの `signal` は常に 0 です。
 - macOS の root での起動、`launchd` への登録、Apple Silicon、macOS 11 以外。
-- macOS の長時間の受信と、PC/SC (Apple の IFD ホスト) を通した受信との同時利用。
+- macOS の 10 分を超える受信と、PC/SC (Apple の IFD ホスト) を通した長時間の同時利用 (35 秒の同時利用は確認済み。[pcsc/README.md](../../pcsc/README.md) を参照)。
 
 ## Linux の実装を MB86 共通層へ差し替えた (2026-12-29)
 
