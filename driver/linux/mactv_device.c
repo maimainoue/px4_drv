@@ -389,18 +389,23 @@ static int mactv_start_stream(struct mactv_device *device)
 		return ret;
 	/* TS を出すための ASIC 側の仕上げ (レジスタ 0x05 と 0x10 から 0x1f) を、フィルタ経路の前に済ませる */
 	ret = mactv_prepare_stream(&device->bridge);
-	if (!ret)
-		ret = mactv_stream_start(&device->bridge);
 	mutex_unlock(&device->bus_lock);
 	if (ret)
 		return ret;
 	asie5606_aligner_init(device->aligner, MACTV_STALE_DISCARD_BYTES);
+	/* 機器が TS を出し始める (要求 0x06) より先に読み出し (URB) を始める。
+	 * 逆だと、出始めの TS の置き場がなく機器側にたまる (mactv_core.h の
+	 * mactv_stream_start の説明と、tests/mactv_hw_test.c の順に合わせる) */
 	ret = itedtv_bus_start_streaming(&device->stream_bus, mactv_stream_handler, device);
+	if (ret)
+		return ret;
+	ret = mactv_bus_lock(device);
+	if (!ret) {
+		ret = mactv_stream_start(&device->bridge);
+		mutex_unlock(&device->bus_lock);
+	}
 	if (ret) {
-		if (!mactv_bus_lock(device)) {
-			mactv_stream_stop(&device->bridge);
-			mutex_unlock(&device->bus_lock);
-		}
+		itedtv_bus_stop_streaming(&device->stream_bus);
 		return ret;
 	}
 	device->streaming = true;
