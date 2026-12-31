@@ -38,6 +38,21 @@ QRS-UT100B の系列に属する、地デジ単チューナーの機種です。
 - 要求 0x19 (生 I2C 読み) は純正 firmware で制御パイプが固まるため、この機種の
   経路では使わない。生ターゲット 0xf0 のフレームもこの基板では届かない
 
+## firmware の送り方 (利用者向け)
+
+カーネルモジュールは firmware 送信後の機器 (warm) だけを扱うため、使う前に
+cold (1738:5211) へ firmware を送る必要がある。送り方は 2 つある。
+
+- **確認プログラム (Linux、実機確認済み)**: `tests/mactv_hw_test.c` は、引数に
+  firmware のファイル (fwtool で取り出した純正 firmware) を渡すと、起動
+  アドレス 0x538d で送って warm の再列挙を待つ。受信の確認まで一通り行う
+  プログラムで、送るだけの用途にも使える
+- **DriverHost_PX4 の ASV5211 用の定義 (実機未確認)**: cold の定義
+  (Type="ASV5211") は HZ2W、QRS-UT100B と共通で、`Asv5211Firmware` に
+  純正 firmware を、`Asv5211BootIndex` に `0x538d` を設定する。既定値の
+  `0x5583` は HZ2W の版の起動アドレスで、純正 firmware では使わない
+  (HZ2W の版の firmware を送る場合は既定値のままで、GV-MACTV も起動する)
+
 ## px4_drv での実装
 
 | 層 | 場所 | 状態 |
