@@ -35,11 +35,14 @@
 #define MACTV_ALIGNED_OUT_SIZE (MACTV_URB_SIZE + ASIE5606_TS_PACKET_SIZE * 2)
 
 /*
- * 受け始めに捨てるバイト数。QRS-UT100B では機器に前回の受信の残りがあるため
- * 捨てる処理があるが、GV-MACTV の実機確認 (段階2) では、捨てる処理なしでも
- * 受け始めの読み飛ばしは数百バイト以下で収まったため 0 にしてある。
+ * 受け始めに捨てるバイト数。実機確認では、チャンネル切り替えの直後に前の
+ * チャンネルのパケットが先頭の数パケットだけ残っていた (PAT の混入はなし)。
+ * 前のチャンネルの TS を次のチャンネルへ引き継がないため、QRS-UT100B と
+ * 同じ 32 KB (URB 2 つ分) を捨てる。約 174 パケット、受信量で約 16 ms 分で、
+ * 自局の PAT が最初に出る位置 (切り替え確認で 316 から 606 パケット目)
+ * より手前に収まる。
  */
-#define MACTV_STALE_DISCARD_BYTES 0
+#define MACTV_STALE_DISCARD_BYTES (2 * MACTV_URB_SIZE)
 
 #ifdef __cplusplus
 extern "C" {
