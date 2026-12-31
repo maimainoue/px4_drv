@@ -356,11 +356,11 @@ int main()
 		ok = false;
 	}
 	/*
-	 * PIX-DT295: Rev.01 (06b8:103b) と Rev.02 (06b8:105c)。それぞれ別の DeviceInterfaceGUID を持ち、
-	 * WinUSB の INF が同じ GUID とハードウェア ID を持つこと。
+	 * PIX-DT295 系: Rev.01 (06b8:103b)、Rev.02 (06b8:105c)、PIX-DT195 (06b8:103a)。
+	 * それぞれ別の DeviceInterfaceGUID を持ち、WinUSB の INF が同じ GUID とハードウェア ID を持つこと。
 	 */
 	{
-		const std::set<unsigned> dt295_pids = { 0x103b, 0x105c };
+		const std::set<unsigned> dt295_pids = { 0x103a, 0x103b, 0x105c };
 		std::string inf_path = root + "/winusb/pkg/inf/PIX-DT295.inf";
 		std::ifstream dt295_inf(inf_path, std::ios::binary);
 		const std::string dt295_inf_text((std::istreambuf_iterator<char>(dt295_inf)), std::istreambuf_iterator<char>());
@@ -390,12 +390,13 @@ int main()
 				}
 			}
 			if (found != dt295_pids) {
-				std::fprintf(stderr, "%s INI must define DT295 Rev.01 and Rev.02\n", os_name);
+				std::fprintf(stderr, "%s INI must define DT295 Rev.01, Rev.02 and DT195\n", os_name);
 				ok = false;
 			}
 		}
 		if (dt295_inf_text.find("USB\\VID_06B8&PID_103B") == std::string::npos ||
-		    dt295_inf_text.find("USB\\VID_06B8&PID_105C") == std::string::npos) {
+		    dt295_inf_text.find("USB\\VID_06B8&PID_105C") == std::string::npos ||
+		    dt295_inf_text.find("USB\\VID_06B8&PID_103A") == std::string::npos) {
 			std::fprintf(stderr, "PIX-DT295.inf lacks a hardware ID\n");
 			ok = false;
 		}
@@ -541,12 +542,12 @@ int main()
 	}
 	/*
 	 * GV-MVP/FZ 系: GV-MVP/FZ (04bb:0533)、GV-MVP/FZ/WH (04bb:0539)、GV-MVP/FZ-LO (04bb:053e)、
-	 * GV-DTX051 (04bb:053d)。4 機種とも Type=FZ で、地上波 1 受信機と内蔵カード (FzCardLink 経由で提供)。
-	 * 両方の INI に各 1 つずつ定義され、同梱の定義の FzStreamMode は device。
-	 * WinUSB の INF は Windows 側の組み込み (段階 3 の範囲外) と一緒に用意するため、ここでは照合しない。
+	 * GV-DTX051 (04bb:053d)、GV-M2TV (04bb:053a)。5 機種とも Type=FZ で、地上波 1 受信機と内蔵カード。
+	 * 実装は MB86 共通層 (boot0 直接方式) で、ファームウェア前提の設定 (FzStreamMode 等) は持たない。
+	 * WinUSB の INF (I-ODATA-GV-MVP-FZ.inf) に 5 機種のハードウェア ID があることも照合する。
 	 */
 	{
-		const std::set<unsigned> fz_pids = { 0x0533, 0x0539, 0x053e, 0x053d };
+		const std::set<unsigned> fz_pids = { 0x0533, 0x0539, 0x053e, 0x053d, 0x053a };
 		for (const auto &[os_name, devices] : {
 			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
 			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
@@ -556,7 +557,7 @@ int main()
 					continue;
 				found.insert(d.pid);
 				if (d.vid != 0x04bb || !fz_pids.count(d.pid)) {
-					std::fprintf(stderr, "%s FZ has %04x:%04x, expected 04bb:0533/0539/053e/053d\n", os_name, d.vid, d.pid);
+					std::fprintf(stderr, "%s FZ has %04x:%04x, expected 04bb:0533/0539/053e/053d/053a\n", os_name, d.vid, d.pid);
 					ok = false;
 				}
 				if (d.systems != std::set<std::string>{"ISDB-T"}) {
@@ -567,21 +568,23 @@ int main()
 					std::fprintf(stderr, "%s FZ %04x lacks DeviceInterfaceGUID\n", os_name, d.pid);
 					ok = false;
 				}
-				/* 受信のモードは device か raw のいずれか。同梱の定義は device */
-				if (d.fz_stream_mode != "device" && d.fz_stream_mode != "raw") {
-					std::fprintf(stderr, "%s FZ %04x has an invalid FzStreamMode '%s'\n", os_name, d.pid,
-						     d.fz_stream_mode.c_str());
-					ok = false;
-				}
-				if (d.fz_stream_mode != "device") {
-					std::fprintf(stderr, "%s FZ %04x bundled FzStreamMode must be device, got '%s'\n", os_name, d.pid,
-						     d.fz_stream_mode.c_str());
-					ok = false;
-				}
 			}
 			if (found != fz_pids) {
-				std::fprintf(stderr, "%s INI must define all four FZ models\n", os_name);
+				std::fprintf(stderr, "%s INI must define all five FZ models\n", os_name);
 				ok = false;
+			}
+		}
+		{
+			std::string inf_path = root + "/winusb/pkg/inf/I-ODATA-GV-MVP-FZ.inf";
+			std::ifstream fz_inf(inf_path, std::ios::binary);
+			const std::string fz_inf_text((std::istreambuf_iterator<char>(fz_inf)), std::istreambuf_iterator<char>());
+			for (unsigned pid : fz_pids) {
+				char hw_id[32];
+				std::snprintf(hw_id, sizeof(hw_id), "USB\\VID_04BB&PID_%04X", pid);
+				if (fz_inf_text.find(hw_id) == std::string::npos) {
+					std::fprintf(stderr, "I-ODATA-GV-MVP-FZ.inf lacks %s\n", hw_id);
+					ok = false;
+				}
 			}
 		}
 		if (px4::ParseDeviceType(L"FZ") == px4::DeviceType::UNKNOWN) {

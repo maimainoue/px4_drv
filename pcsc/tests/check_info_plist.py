@@ -34,9 +34,9 @@ for model, (vendor_name, product_name) in required.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'
 
-# Linux のカーネルドライバが px4card を登録し、Info-macos.plist には載せない機種
-# (DT195 は DriverHost_PX4 が未対応。FZ 系と GV-M2TV は、macOS のホストが内蔵カードをこの IFD ハンドラーでは扱わない)
-linux_only = {
+# MB86 共通層で追加した機種。Linux のカーネルドライバと DriverHost_PX4 の両方が内蔵カードを扱うため、
+# Info.plist と Info-macos.plist の両方へ登録する
+mb86_added = {
     'PIX-DT195': ('USB_VID_PIXELA', 'USB_PID_PIX_DT195'),
     'GV-MVP/FZ': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_MVP_FZ'),
     'GV-MVP/FZ/WH': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_MVP_FZ_WH'),
@@ -44,7 +44,7 @@ linux_only = {
     'GV-DTX051': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_DTX051'),
     'GV-M2TV': ('USB_VID_IODATA', 'USB_PID_IODATA_GV_M2TV'),
 }
-for model, (vendor_name, product_name) in linux_only.items():
+for model, (vendor_name, product_name) in mb86_added.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in registered, f'{model} {pair[0]}:{pair[1]} is not in Info.plist'
 
@@ -56,7 +56,7 @@ mac = plistlib.loads(mac_text.encode('utf-8'))
 assert len(mac['ifdVendorID']) == len(mac['ifdProductID']) == len(mac['ifdFriendlyName']), 'Info-macos.plist arrays differ in length'
 mac_registered = [(v.lower(), p.lower()) for v, p in zip(mac['ifdVendorID'], mac['ifdProductID'])]
 assert len(set(mac_registered)) == len(mac_registered), 'duplicate VID/PID in Info-macos.plist'
-for model, (vendor_name, product_name) in required.items():
+for model, (vendor_name, product_name) in {**required, **mb86_added}.items():
     pair = (define[vendor_name], define[product_name])
     assert pair in mac_registered, f'{model} {pair[0]}:{pair[1]} is not in Info-macos.plist'
 
@@ -77,4 +77,4 @@ assert dt181 in sock_registered, 'PIX-DT181-PU0 is not in Info-sock.plist'
 overlap = set(sock_registered) & set(registered)
 assert not overlap, f'Info-sock.plist overlaps the kernel Info.plist: {sorted(overlap)}'
 
-print(f'check_info_plist: {len(registered)} entries, {len(required)} card-capable models registered (macOS: {len(mac_registered)} entries, sock: {len(sock_registered)} entries)')
+print(f'check_info_plist: {len(registered)} entries, {len(required) + len(mb86_added)} card-capable models registered (macOS: {len(mac_registered)} entries, sock: {len(sock_registered)} entries)')

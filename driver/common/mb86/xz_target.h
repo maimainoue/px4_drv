@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * GV-MVP/XZ / XZ2 / XZ3 (MB86H58A、チップ窓 MB8AC018) の記述子。
  * USB の製品 ID は 3 機種共通 (04bb:0530) で、扱いは同じ。実機確認は XZ2 のみ。
@@ -26,5 +30,9 @@
 #define MB86_XZ_RING_UNIT 192u
 
 extern const struct mb86_target mb86_xz_target;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_XZ_TARGET_H */

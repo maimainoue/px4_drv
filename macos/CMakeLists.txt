@@ -86,6 +86,7 @@ include_directories(
     "${DRIVER_DIR}/common/torne"
     "${DRIVER_DIR}/common/xz"
     "${DRIVER_DIR}/common/dt295"
+    "${DRIVER_DIR}/common/mb86"
     "${DRIVER_DIR}/common/hz2w"
     "${DRIVER_DIR}/common/asie5606"
     "${DRIVER_DIR}/common/asv5211"
@@ -169,7 +170,6 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/dt181_card_link.cpp"
     "${HOST_SRC}/devices/dt181_parity_fix.cpp"
     "${HOST_SRC}/devices/fz_device.cpp"
-    "${HOST_SRC}/devices/fz_card_link.cpp"
     "${HOST_SRC}/devices/t2hybrid_device.cpp"
     "${HOST_SRC}/devices/tbs5530_device.cpp"
     "${HOST_SRC}/devices/xcode_card_device.cpp"
@@ -193,18 +193,26 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/bridge/siano_wire_core.c"
     "${DRIVER_DIR}/common/bridge/t230c_usb.c"
     "${DRIVER_DIR}/common/torne/torne_bridge.c"
-    "${DRIVER_DIR}/common/torne/torne_dib.c"
     "${DRIVER_DIR}/common/torne/torne_card.c"
-    "${DRIVER_DIR}/common/xz/xz_link.c"
-    "${DRIVER_DIR}/common/xz/xz_board.c"
-    "${DRIVER_DIR}/common/xz/xz_frontend.c"
-    "${DRIVER_DIR}/common/xz/xz_program.c"
-    "${DRIVER_DIR}/common/xz/xz_card.c"
-    "${DRIVER_DIR}/common/dt295/dt295_link.c"
-    "${DRIVER_DIR}/common/dt295/dt295_board.c"
-    "${DRIVER_DIR}/common/dt295/dt295_frontend.c"
-    "${DRIVER_DIR}/common/dt295/dt295_program.c"
-    "${DRIVER_DIR}/common/dt295/dt295_card.c"
+    # GV-MVP/XZ 系と torne は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/xz と
+    # torne_dib は自動試験 (xz_core_test / torne_core_test 等) が参照するため、ファイル自体は残してある。
+    "${DRIVER_DIR}/common/mb86/xz_target.c"
+    "${DRIVER_DIR}/common/mb86/xz_board.c"
+    "${DRIVER_DIR}/common/mb86/xz_frontend.c"
+    "${DRIVER_DIR}/common/mb86/xz_mailbox.c"
+    "${DRIVER_DIR}/common/mb86/torne_target.c"
+    "${DRIVER_DIR}/common/mb86/torne_board.c"
+    "${DRIVER_DIR}/common/mb86/torne_frontend.c"
+    "${DRIVER_DIR}/common/mb86/torne_mailbox.c"
+    # PIX-DT295 / DT195 は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/dt295 は
+    # 自動試験 (dt295_core_test / dt295_card_uart_test) が参照するため、ファイル自体は残してある。
+    "${DRIVER_DIR}/common/mb86/mb86_link.c"
+    "${DRIVER_DIR}/common/mb86/mb86_program.c"
+    "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+    "${DRIVER_DIR}/common/mb86/mb86_card.c"
+    "${DRIVER_DIR}/common/mb86/dt295_target.c"
+    "${DRIVER_DIR}/common/mb86/dt295_board.c"
+    "${DRIVER_DIR}/common/mb86/dt295_frontend.c"
     "${DRIVER_DIR}/common/asv5211/asv5211.c"
     "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
     "${DRIVER_DIR}/common/hz2w/hz2w_card.c"
@@ -221,10 +229,11 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dt181/dt181_core.c"
     "${DRIVER_DIR}/common/dt181/dt181_crypto.c"
     "${DRIVER_DIR}/common/dt181/dt181_ts.c"
-    "${DRIVER_DIR}/common/fz/fz_core.c"
-    "${DRIVER_DIR}/common/fz/fz_bcas.c"
-    "${DRIVER_DIR}/common/fz/fz_tuner.c"
-    "${DRIVER_DIR}/common/fz/fz_ts.c"
+    # GV-MVP/FZ 系と GV-M2TV は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/fz は
+    # 自動試験 (fz_core_test / fz_card_link_test 等) が参照するため、ファイル自体は残してある。
+    "${DRIVER_DIR}/common/mb86/fz_target.c"
+    "${DRIVER_DIR}/common/mb86/fz_board.c"
+    "${DRIVER_DIR}/common/mb86/fz_frontend.c"
     "${DRIVER_DIR}/common/tbs5530/tbs5530_core.c"
     "${DRIVER_DIR}/common/bridge/cx23102.c"
     "${DRIVER_DIR}/common/tuner/r828d.c"
@@ -459,6 +468,61 @@ if(BUILD_TESTING)
     target_include_directories(mb86_core_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
     add_test(NAME mb86_core_test COMMAND mb86_core_test)
 
+    add_executable(mb86_dt295_cpp_link_test
+        "${REPO_ROOT}/tests/mb86_dt295_cpp_link_test.cpp"
+        "${DRIVER_DIR}/common/mb86/mb86_link.c"
+        "${DRIVER_DIR}/common/mb86/mb86_program.c"
+        "${DRIVER_DIR}/common/mb86/mb86_card.c"
+        "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+        "${DRIVER_DIR}/common/mb86/dt295_target.c"
+        "${DRIVER_DIR}/common/mb86/dt295_board.c"
+        "${DRIVER_DIR}/common/mb86/dt295_frontend.c")
+    target_include_directories(mb86_dt295_cpp_link_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
+    add_test(NAME mb86_dt295_cpp_link_test COMMAND mb86_dt295_cpp_link_test)
+
+    # MB86 共通層 (FZ 系) の C++ からの利用 (extern "C") と、失敗する ops での伝播を確かめる。
+    add_executable(mb86_fz_cpp_link_test
+        "${REPO_ROOT}/tests/mb86_fz_cpp_link_test.cpp"
+        "${DRIVER_DIR}/common/mb86/mb86_link.c"
+        "${DRIVER_DIR}/common/mb86/mb86_program.c"
+        "${DRIVER_DIR}/common/mb86/mb86_card.c"
+        "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+        "${DRIVER_DIR}/common/mb86/fz_target.c"
+        "${DRIVER_DIR}/common/mb86/fz_board.c"
+        "${DRIVER_DIR}/common/mb86/fz_frontend.c")
+    target_include_directories(mb86_fz_cpp_link_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
+    add_test(NAME mb86_fz_cpp_link_test COMMAND mb86_fz_cpp_link_test)
+
+    # MB86 共通層 (XZ 系) の C++ からの利用と、失敗する ops での伝播を確かめる。
+    # 取り込みブロックは FZ 共通 (fz_board) を使う。
+    add_executable(mb86_xz_cpp_link_test
+        "${REPO_ROOT}/tests/mb86_xz_cpp_link_test.cpp"
+        "${DRIVER_DIR}/common/mb86/mb86_link.c"
+        "${DRIVER_DIR}/common/mb86/mb86_program.c"
+        "${DRIVER_DIR}/common/mb86/mb86_card.c"
+        "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+        "${DRIVER_DIR}/common/mb86/xz_target.c"
+        "${DRIVER_DIR}/common/mb86/xz_board.c"
+        "${DRIVER_DIR}/common/mb86/xz_frontend.c"
+        "${DRIVER_DIR}/common/mb86/xz_mailbox.c"
+        "${DRIVER_DIR}/common/mb86/fz_board.c")
+    target_include_directories(mb86_xz_cpp_link_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
+    add_test(NAME mb86_xz_cpp_link_test COMMAND mb86_xz_cpp_link_test)
+
+    # MB86 共通層 (torne) の C++ からの利用と、失敗する ops での伝播を確かめる。
+    add_executable(mb86_torne_cpp_link_test
+        "${REPO_ROOT}/tests/mb86_torne_cpp_link_test.cpp"
+        "${DRIVER_DIR}/common/mb86/mb86_link.c"
+        "${DRIVER_DIR}/common/mb86/mb86_program.c"
+        "${DRIVER_DIR}/common/mb86/mb86_card.c"
+        "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
+        "${DRIVER_DIR}/common/mb86/torne_target.c"
+        "${DRIVER_DIR}/common/mb86/torne_board.c"
+        "${DRIVER_DIR}/common/mb86/torne_frontend.c"
+        "${DRIVER_DIR}/common/mb86/torne_mailbox.c")
+    target_include_directories(mb86_torne_cpp_link_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
+    add_test(NAME mb86_torne_cpp_link_test COMMAND mb86_torne_cpp_link_test)
+
     # GV-MVP/HZ2W の共通層 (模擬機材) の自動試験。
     add_executable(hz2w_core_test
         "${REPO_ROOT}/tests/hz2w_core_test.c"
@@ -629,7 +693,7 @@ if(BUILD_TESTING)
     add_executable(fz_card_link_test
         "${REPO_ROOT}/tests/fz_card_link_test.cpp"
         "${HOST_SRC}/devices/fz_card_link.cpp"
-        "${HOST_SRC}/core/smart_card.cpp")
+            "${HOST_SRC}/core/smart_card.cpp")
     target_include_directories(fz_card_link_test PRIVATE "${FZ_DIR}")
     add_test(NAME fz_card_link_test COMMAND fz_card_link_test)
 

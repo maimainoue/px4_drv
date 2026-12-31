@@ -104,7 +104,7 @@ Debian 13 の pcscd は、systemd のサービス定義に `PrivateTmp=yes` が�
 
 ## macOS の IFD ハンドラー
 
-macOS 用 bundle は `ifdhandler_socket.cpp` (Linux のソケット方式と共通) と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02)、PIX-DT181-PU0 を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
+macOS 用 bundle は `ifdhandler_socket.cpp` (Linux のソケット方式と共通) と `Info-macos.plist` で構成し、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 (Rev.01 と Rev.02)、PIX-DT195、GV-MVP/FZ 系 (GV-MVP/FZ、GV-MVP/FZ/WH、GV-MVP/FZ-LO、GV-DTX051)、GV-M2TV、PIX-DT181-PU0 を登録します。IFD ハンドラーは USB を直接開かず、`PX4_RUNTIME_DIR` の `px4_card_pipe.sock` 経由で DriverHost_PX4 の CardServer へ PC/SC の `STATUS`、`RESET`、`TRANSMIT` を渡します。DriverHost_PX4 が USB ブリッジの唯一の所有者となり、チューナー受信とカード通信を同じ機器状態で直列化します。
 
 PC/SC の USB `DeviceName` からバス番号とデバイス番号を読み取れる場合は、DriverHost_PX4 が使う同じ `BUS:ADDRESS` から reader ID を照合します。同一機種が複数台あり、一意に照合できないときは誤ったカードへ接続せず IFD の登録を失敗させます。DeviceName からバス番号とデバイス番号を読み取れないか照合できず、DriverHost_PX4 が公開する内蔵カードリーダーが1台だけの場合は、その候補を選びます。
 
@@ -112,7 +112,18 @@ macOS では Xcode Command Line Tools がある環境で `make -C pcsc macos-bun
 
 DriverHost_PX4 の機器の初期化が終わる前の問い合わせには、最大 15 秒待ちます。
 
-macOS 11.7.10 (x86_64) で、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 Rev.01、PIX-DT295 Rev.02 の 4 台を同時に接続し、`system_profiler SPSmartCardsDataType` で 4 台とも ATR 付きで認識されること、`SCardConnect` (T=1) と B-CAS 初期化 APDU `90 30 00 00 00` が 4 台とも SW=9000 で 3 回連続して成功することを確認しました。同じ機種が 2 台あるとき (PIX-DT295 Rev.01 ×2) も、2 台とも PC/SC に出て、それぞれが対応する DriverHost_PX4 のリーダーのカードを返すこと (先に接続した側が「… Reader」、後が「… Reader 01」)、先に接続した側を抜くと「… Reader」が消えて「… Reader 01」が残ることを確認しました。Apple の IFD ホストは、拒否した機器を、USB の抜き差しなしには問い合わせ直さないため、IFD を入れ替えたときはリーダーを抜き差ししてください。位置情報の順と接続順が食い違う接続順は作れなかったため、その場合の確認と、複数台の同時接続は未確認です。受信との同時利用は、DriverHost_PX4 のカードパイプへ直接 B-CAS 初期化 APDU (`90 30 00 00 00`) を送る方法で、機種ごとに 1 台だけを有効にして確認しました (macOS 11 の Intel Mac、27ch、150 秒の録画。30 秒ごとに休止、10 回/秒、連続、休止、の順)。APDU の失敗は Sony CECH-ZD1 J、PIX-DT295 Rev.01、Rev.02 のいずれも 0 件 (計 約 1,975 回)、1 回あたりの遅延は Sony が平均 73 ms・最大 121 ms、DT295 が平均 約 90 ms・最大 221 ms でした。TS の連続性エラーは、DT295 の 2 台は全区間で 0 件、Sony は休止中も 0.008〜0.040% あり、APDU を送った区間 (10 回/秒で 0.011%、連続で 0%) で増えませんでした。TEI は DT295 Rev.02 の休止中を含め 0〜4 件でした。ECM 用の APDU、スクランブルされた TS の復号、Apple の IFD ホスト (PC/SC) を通した同時利用、複数台の同時利用、長時間の動作は未確認です。
+macOS 11.7.10 (x86_64) で、Sony CECH-ZD1 J、GV-MVP/XZ、PIX-DT295 Rev.01、PIX-DT295 Rev.02 の 4 台を同時に接続し、`system_profiler SPSmartCardsDataType` で 4 台とも ATR 付きで認識されること、`SCardConnect` (T=1) と B-CAS 初期化 APDU `90 30 00 00 00` が 4 台とも SW=9000 で 3 回連続して成功することを確認しました。同じ機種が 2 台あるとき (PIX-DT295 Rev.01 ×2) も、2 台とも PC/SC に出て、それぞれが対応する DriverHost_PX4 のリーダーのカードを返すこと (先に接続した側が「… Reader」、後が「… Reader 01」)、先に接続した側を抜くと「… Reader」が消えて「… Reader 01」が残ることを確認しました。Apple の IFD ホストは、拒否した機器を、USB の抜き差しなしには問い合わせ直さないため、IFD を入れ替えたときはリーダーを抜き差ししてください。位置情報の順と接続順が食い違う接続順は作れなかったため、その場合の確認と、複数台の同時接続は未確認です。受信との同時利用は、DriverHost_PX4 のカードパイプへ直接 B-CAS 初期化 APDU (`90 30 00 00 00`) を送る方法で、機種ごとに 1 台だけを有効にして確認しました (macOS 11 の Intel Mac、27ch、150 秒の録画。30 秒ごとに休止、10 回/秒、連続、休止、の順)。APDU の失敗は Sony CECH-ZD1 J、PIX-DT295 Rev.01、Rev.02 のいずれも 0 件 (計 約 1,975 回)、1 回あたりの遅延は Sony が平均 73 ms・最大 121 ms、DT295 が平均 約 90 ms・最大 221 ms でした。TS の連続性エラーは、DT295 の 2 台は全区間で 0 件、Sony は休止中も 0.008〜0.040% あり、APDU を送った区間 (10 回/秒で 0.011%、連続で 0%) で増えませんでした。TEI は DT295 Rev.02 の休止中を含め 0〜4 件でした。
+
+macOS 11.7.11 (x86_64) では、Sony CECH-ZD1 J、GV-MVP/XZ、GV-MVP/FZ の 3 台を接続し、Apple の IFD ホスト (PC/SC) を通した利用を確認しました。3 台とも ATR 付きで認識され、B-CAS 初期化 APDU を 3 台へ同時に送った結果は次のとおりです。
+
+| 条件 | 1 台あたりの APDU | 失敗 | 遅延 |
+|---|---|---|---|
+| 受信なし (20 秒) | 73〜74 回 | 0 | 平均 約 70 ms、最大 254 ms |
+| 3 台とも受信中 (35 秒) | 54 回 | 0 | 平均 約 455 ms、最大 627 ms |
+
+GV-MVP/FZ と GV-MVP/XZ の受信中に、3 台のカードを PC/SC から 4 回ずつリセットし、続く APDU もすべて成功しました。GV-MVP/FZ と GV-MVP/XZ の TS は、いずれの条件でもエラー 0 です。Sony CECH-ZD1 J の TS には、この試験の時点では連続性エラーが出ました。カードとは別の原因で、修正済みです ([torne の別紙](../docs/devices/torne.md))。
+
+PC/SC を通した ECM 用の APDU とスクランブルされた TS の復号、長時間の動作は未確認です。
 
 Mac 用の IFD API 宣言は [`vendor/ifdhandler.h`](vendor/ifdhandler.h) に含み、BSD 3-Clause の出典とハッシュを同じ `vendor/README.md` に記録しています。
 
@@ -295,7 +306,7 @@ PID と GUID の照合と、`Info.plist` の検査には Python 3 が必要で�
 - Windows 版と共有する T=1 の状態遷移の試験
 - IFD ハンドラーの関数から `LinuxCardDevice` までを実物で通し、open・close・ioctl のシステムコールだけを模擬する試験 (未挿入、電源、T=1 、抜去、複数のカードリーダーの区別、コマンドを知らない古いカーネルモジュールなど)
 - カーネル側の PID・GUID の表と Windows 版の INF の照合
-- `Info.plist` の検査 (1行に1つの書式、3つの配列の件数、内蔵カードリーダーを持つ torne、PIX-DT295、PIX-DT195、GV-MVP/XZ の登録。PIX-DT195 は Linux の `Info.plist` だけ)
+- `Info.plist` の検査 (1行に1つの書式、3つの配列の件数、内蔵カードリーダーを持つ torne、PIX-DT295、PIX-DT195、GV-MVP/XZ、GV-MVP/FZ 系、GV-M2TV の登録。macOS の `Info-macos.plist` も同じ機種で検査)
 
 実際の pcscd と libpcsclite を使う統合試験は、ホストの pcscd へ接続しないよう、試験専用のコンテナの中で実行します。  
 USB デバイスとホストの PC/SC のソケットを渡さず、pcscd を起動していないコンテナの root で、次を実行します。

@@ -4,6 +4,10 @@
 
 #include "mb86_core.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define MB86_TORNE_USB_VENDOR 0x054c
 #define MB86_TORNE_USB_PRODUCT 0x04b2
 
@@ -24,5 +28,9 @@ extern const struct mb86_target mb86_torne_target;
  */
 int mb86_torne_card_reset(struct mb86_bridge *b);
 int mb86_torne_card_power_down(struct mb86_bridge *b);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MB86_TORNE_TARGET_H */
