@@ -66,6 +66,42 @@ namespace {
 		std::atomic<int> &counter_;
 		bool counted_ = true;
 	};
+
+	/*
+	 * 初期化と選局の間だけ、呼び出したスレッドの優先度を上げる (Windows だけ)。
+	 * 初期化は約 5 千回、選局は 1 万回以上の制御転送を 1 つずつ待つため、CPU が他の処理で埋まると、転送が終わるたびに
+	 * 実行の順番待ちが入り、その合計で期限 (BonDriver の起動待ち 10 秒、復調の探索 5 秒) を超える。
+	 * 大半の時間は転送の完了を待って眠るので、他の処理の CPU はほとんど奪わない。
+	 * TS を読み出すポンプのスレッド (TIME_CRITICAL) よりは低く保つ。
+	 */
+	class ControlPriority {
+	public:
+#if defined(_WIN32) || defined(_WIN64)
+		ControlPriority() noexcept : previous_(GetThreadPriority(GetCurrentThread()))
+		{
+			/* 取得に失敗したときと、呼び出し元がすでに同じかそれ以上のときは変えない */
+			raised_ = previous_ != THREAD_PRIORITY_ERROR_RETURN &&
+				previous_ < THREAD_PRIORITY_HIGHEST &&
+				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+		}
+		~ControlPriority()
+		{
+			if (raised_)
+				SetThreadPriority(GetCurrentThread(), previous_);
+		}
+#else
+		ControlPriority() noexcept {}
+		~ControlPriority() {}
+#endif
+		ControlPriority(const ControlPriority &) = delete;
+		ControlPriority &operator=(const ControlPriority &) = delete;
+
+#if defined(_WIN32) || defined(_WIN64)
+	private:
+		const int previous_;
+		bool raised_ = false;
+#endif
+	};
 }
 
 class TorneDevice::Receiver final : public ReceiverBase {
@@ -110,6 +146,7 @@ int TorneDevice::Init()
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (initialized_)
 		return -EALREADY;
+	const ControlPriority priority;
 #if defined(_WIN32) || defined(_WIN64)
 	control_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (!control_event_)
@@ -958,6 +995,7 @@ int TorneDevice::Receiver::SetStreamId()
 bool TorneDevice::Receiver::TuneOverride(std::uint32_t timeout, bool &result)
 {
 	std::lock_guard<std::recursive_mutex> lock(parent_.mutex_);
+	const ControlPriority priority;
 	result = false;
 	const auto start = std::chrono::steady_clock::now();
 	parent_.deadline_ = start + std::chrono::milliseconds(timeout);
