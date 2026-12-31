@@ -716,6 +716,52 @@ int main()
 			ok = false;
 		}
 	}
+	/*
+	 * I-O DATA GV-MACTV: 地上波 1 受信機と内蔵カード。warm (04bb:0523) だけを定義し、cold (1738:5211) は Type=ASV5211 の定義が firmware を送る。
+	 * WinUSB の INF に、同じ DeviceInterfaceGUID と USB ID がある。
+	 */
+	{
+		std::ifstream mactv_inf(root + "/winusb/pkg/inf/I-ODATA-GV-MACTV.inf", std::ios::binary);
+		const std::string mactv_inf_text((std::istreambuf_iterator<char>(mactv_inf)), std::istreambuf_iterator<char>());
+		for (const auto &[os_name, devices] : {
+			std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
+			std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
+			int found = 0;
+			for (const auto &d : *devices) {
+				if (d.type != "MACTV")
+					continue;
+				found++;
+				if (d.vid != 0x04bb || d.pid != 0x0523) {
+					std::fprintf(stderr, "%s MACTV must be 04bb:0523 (got %04x:%04x)\n", os_name, d.vid, d.pid);
+					ok = false;
+				}
+				if (d.systems != std::set<std::string>{"ISDB-T"}) {
+					std::fprintf(stderr, "%s MACTV must have exactly one ISDB-T receiver\n", os_name);
+					ok = false;
+				}
+				if (d.interface_guid.empty()) {
+					std::fprintf(stderr, "%s MACTV lacks DeviceInterfaceGUID\n", os_name);
+					ok = false;
+				}
+				if (std::string(os_name) == "WinUSB" && mactv_inf_text.find(d.interface_guid) == std::string::npos) {
+					std::fprintf(stderr, "I-ODATA-GV-MACTV.inf lacks the DeviceInterfaceGUID %s\n", d.interface_guid.c_str());
+					ok = false;
+				}
+			}
+			if (found != 1) {
+				std::fprintf(stderr, "%s INI must define exactly one MACTV (got %d)\n", os_name, found);
+				ok = false;
+			}
+		}
+		if (mactv_inf_text.find("USB\\VID_04BB&PID_0523") == std::string::npos) {
+			std::fprintf(stderr, "I-ODATA-GV-MACTV.inf lacks a hardware ID\n");
+			ok = false;
+		}
+		if (px4::ParseDeviceType(L"MACTV") == px4::DeviceType::UNKNOWN) {
+			std::fprintf(stderr, "device factory does not know Type=MACTV\n");
+			ok = false;
+		}
+	}
 	for (const auto &[os_name, devices] : {
 		std::pair<const char *, const std::vector<Device> *>{"macOS", &mac},
 		std::pair<const char *, const std::vector<Device> *>{"WinUSB", &win}}) {
