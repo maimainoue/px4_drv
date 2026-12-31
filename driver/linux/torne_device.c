@@ -393,7 +393,6 @@ static int torne_pump_thread(void *data)
 				break;
 			continue;
 		}
-		errors = 0;
 		ring_pos = (ring_pos + packets * TORNE_PACKET_BYTES) % TORNE_RING_SIZE;
 		floor_pos = ring_pos / TORNE_UNIT_SIZE * TORNE_UNIT_SIZE;
 		if (floor_pos != rptr) {
@@ -405,6 +404,8 @@ static int torne_pump_thread(void *data)
 			}
 			rptr = floor_pos;
 		}
+		/* 位置の更新まで成功してから消す。送出の直後に消すと、更新だけが失敗し続けても上限に達しない */
+		errors = 0;
 	}
 	if (!kthread_should_stop() && !READ_ONCE(device->stopping)) {
 		dev_err(device->dev, "torne pump thread stopped on errors (device %s)\n",
