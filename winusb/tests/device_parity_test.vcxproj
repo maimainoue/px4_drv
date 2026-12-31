@@ -33,7 +33,7 @@
     <PX4RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..').Replace('\','/'))</PX4RepoRoot>
     <OutDir>$(MSBuildThisFileDirectory)..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\device_parity_test\$(PlatformTarget)\$(Configuration)\</IntDir>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\xz;$(MSBuildThisFileDirectory)..\..\driver\common\dt295;$(MSBuildThisFileDirectory)..\..\driver\common\mb86;$(MSBuildThisFileDirectory)..\..\driver\common\asv5211;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices;$(MSBuildThisFileDirectory)..\..\driver\common\dth11;$(MSBuildThisFileDirectory)..\..\driver\common\dt181</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(MSBuildThisFileDirectory)..\src\common;$(MSBuildThisFileDirectory)..\..\host\common;$(MSBuildThisFileDirectory)..\src\DriverHost_PX4;$(MSBuildThisFileDirectory)..\..\driver\common\include;$(MSBuildThisFileDirectory)..\..\driver\common\bridge;$(MSBuildThisFileDirectory)..\..\driver\common\demod;$(MSBuildThisFileDirectory)..\..\driver\common\tuner;$(MSBuildThisFileDirectory)..\..\driver\common\ts;$(MSBuildThisFileDirectory)..\..\driver\common\signal;$(MSBuildThisFileDirectory)..\..\driver\common\torne;$(MSBuildThisFileDirectory)..\..\driver\common\mb86;$(MSBuildThisFileDirectory)..\..\driver\common\asv5211;$(MSBuildThisFileDirectory)..\..\driver\common\hz2w;$(MSBuildThisFileDirectory)..\..\driver\common\ut100b;$(MSBuildThisFileDirectory)..\..\driver\common\asie5606;$(MSBuildThisFileDirectory)..\..\driver\common\tbs5530;$(MSBuildThisFileDirectory)..\..\driver\common\t2hybrid;$(MSBuildThisFileDirectory)..\..\host\core;$(MSBuildThisFileDirectory)..\..\host\devices;$(MSBuildThisFileDirectory)..\..\driver\common\dth11;$(MSBuildThisFileDirectory)..\..\driver\common\dt181</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -51,11 +51,6 @@
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;winusb.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
-  </ItemDefinitionGroup>
-  <ItemDefinitionGroup>
-    <ClCompile>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\driver\common\fz;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-    </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\driver\common\demod\cxd2856er.c" />

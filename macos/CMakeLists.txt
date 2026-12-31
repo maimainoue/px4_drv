@@ -84,8 +84,6 @@ include_directories(
     "${DRIVER_DIR}/common/ts"
     "${DRIVER_DIR}/common/signal"
     "${DRIVER_DIR}/common/torne"
-    "${DRIVER_DIR}/common/xz"
-    "${DRIVER_DIR}/common/dt295"
     "${DRIVER_DIR}/common/mb86"
     "${DRIVER_DIR}/common/hz2w"
     "${DRIVER_DIR}/common/asie5606"
@@ -93,7 +91,6 @@ include_directories(
     "${DRIVER_DIR}/common/ut100b"
     "${DRIVER_DIR}/common/dth11"
     "${DRIVER_DIR}/common/dt181"
-    "${DRIVER_DIR}/common/fz"
     "${DRIVER_DIR}/common/tbs5530"
     "${DRIVER_DIR}/common/t2hybrid"
     "${LIBUSB_INCLUDE_DIRS}"
@@ -194,8 +191,7 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/bridge/t230c_usb.c"
     "${DRIVER_DIR}/common/torne/torne_bridge.c"
     "${DRIVER_DIR}/common/torne/torne_card.c"
-    # GV-MVP/XZ 系と torne は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/xz と
-    # torne_dib は自動試験 (xz_core_test / torne_core_test 等) が参照するため、ファイル自体は残してある。
+    # GV-MVP/XZ 系と torne は MB86 共通層 (boot0 直接方式) を使う。旧 torne_dib は自動試験 (torne_core_test 等) が参照する。
     "${DRIVER_DIR}/common/mb86/xz_target.c"
     "${DRIVER_DIR}/common/mb86/xz_board.c"
     "${DRIVER_DIR}/common/mb86/xz_frontend.c"
@@ -204,8 +200,7 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/mb86/torne_board.c"
     "${DRIVER_DIR}/common/mb86/torne_frontend.c"
     "${DRIVER_DIR}/common/mb86/torne_mailbox.c"
-    # PIX-DT295 / DT195 は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/dt295 は
-    # 自動試験 (dt295_core_test / dt295_card_uart_test) が参照するため、ファイル自体は残してある。
+    # MB86 共通層 (boot0 直接方式) の本体と、PIX-DT295 / DT195
     "${DRIVER_DIR}/common/mb86/mb86_link.c"
     "${DRIVER_DIR}/common/mb86/mb86_program.c"
     "${DRIVER_DIR}/common/mb86/mb86_i2c.c"
@@ -229,8 +224,7 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/dt181/dt181_core.c"
     "${DRIVER_DIR}/common/dt181/dt181_crypto.c"
     "${DRIVER_DIR}/common/dt181/dt181_ts.c"
-    # GV-MVP/FZ 系と GV-M2TV は MB86 共通層 (boot0 直接方式) へ差し替え済み。旧 common/fz は
-    # 自動試験 (fz_core_test / fz_card_link_test 等) が参照するため、ファイル自体は残してある。
+    # GV-MVP/FZ 系と GV-M2TV (MB86 共通層)
     "${DRIVER_DIR}/common/mb86/fz_target.c"
     "${DRIVER_DIR}/common/mb86/fz_board.c"
     "${DRIVER_DIR}/common/mb86/fz_frontend.c"
@@ -404,51 +398,6 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/torne/torne_card.c")
     add_test(NAME torne_card_uart_test COMMAND torne_card_uart_test)
 
-    # GV-MVP/XZ の共通層 (模擬機材) とカード UART 層の自動試験。xz_core.h の C++ からの利用 (extern "C") も確かめる。
-    add_executable(xz_core_test
-        "${REPO_ROOT}/tests/xz_core_test.c"
-        "${DRIVER_DIR}/common/xz/xz_link.c"
-        "${DRIVER_DIR}/common/xz/xz_board.c"
-        "${DRIVER_DIR}/common/xz/xz_frontend.c"
-        "${DRIVER_DIR}/common/xz/xz_program.c")
-    target_include_directories(xz_core_test PRIVATE "${DRIVER_DIR}/common/xz")
-    add_test(NAME xz_core_test COMMAND xz_core_test)
-
-    add_executable(xz_core_cpp_link_test
-        "${REPO_ROOT}/tests/xz_core_cpp_link_test.cpp"
-        "${DRIVER_DIR}/common/xz/xz_link.c"
-        "${DRIVER_DIR}/common/xz/xz_board.c"
-        "${DRIVER_DIR}/common/xz/xz_frontend.c"
-        "${DRIVER_DIR}/common/xz/xz_program.c"
-        "${DRIVER_DIR}/common/xz/xz_card.c"
-        "${DRIVER_DIR}/common/torne/torne_card.c")
-    target_include_directories(xz_core_cpp_link_test PRIVATE "${DRIVER_DIR}/common/xz" "${DRIVER_DIR}/common/torne")
-    add_test(NAME xz_core_cpp_link_test COMMAND xz_core_cpp_link_test)
-
-    add_executable(xz_card_uart_test
-        "${REPO_ROOT}/tests/xz_card_uart_test.c"
-        "${DRIVER_DIR}/common/xz/xz_card.c"
-        "${DRIVER_DIR}/common/torne/torne_card.c")
-    target_include_directories(xz_card_uart_test PRIVATE "${DRIVER_DIR}/common/xz" "${DRIVER_DIR}/common/torne")
-    add_test(NAME xz_card_uart_test COMMAND xz_card_uart_test)
-
-    # PIX-DT295 の共通層 (模擬機材) とカード UART 層の自動試験。
-    add_executable(dt295_core_test
-        "${REPO_ROOT}/tests/dt295_core_test.c"
-        "${DRIVER_DIR}/common/dt295/dt295_link.c"
-        "${DRIVER_DIR}/common/dt295/dt295_board.c"
-        "${DRIVER_DIR}/common/dt295/dt295_frontend.c"
-        "${DRIVER_DIR}/common/dt295/dt295_program.c")
-    target_include_directories(dt295_core_test PRIVATE "${DRIVER_DIR}/common/dt295")
-    add_test(NAME dt295_core_test COMMAND dt295_core_test)
-
-    add_executable(dt295_card_uart_test
-        "${REPO_ROOT}/tests/dt295_card_uart_test.c"
-        "${DRIVER_DIR}/common/dt295/dt295_card.c"
-        "${DRIVER_DIR}/common/torne/torne_card.c")
-    target_include_directories(dt295_card_uart_test PRIVATE "${DRIVER_DIR}/common/dt295" "${DRIVER_DIR}/common/torne")
-    add_test(NAME dt295_card_uart_test COMMAND dt295_card_uart_test)
-
     # MB86 系共通層 (GV-MVP/FZ 系、PIX-DT295 系、GV-MVP/XZ 系、torne) の模擬機材での自動試験。
     add_executable(mb86_core_test
         "${REPO_ROOT}/tests/mb86_core_test.c"
@@ -470,7 +419,6 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/mb86/torne_mailbox.c"
         "${DRIVER_DIR}/common/mb86/torne_board.c"
         "${DRIVER_DIR}/common/mb86/torne_frontend.c")
-    # 生成ヘッダー (dt295_program_gen.h、xz_program_gen.h) は旧層と同名のため、mb86 を先に探す
     target_include_directories(mb86_core_test BEFORE PRIVATE "${DRIVER_DIR}/common/mb86")
     add_test(NAME mb86_core_test COMMAND mb86_core_test)
 
@@ -675,18 +623,6 @@ if(BUILD_TESTING)
     target_include_directories(fz_fw_test PRIVATE "${REPO_ROOT}/fwtool")
     add_test(NAME fz_fw_test COMMAND fz_fw_test)
 
-    # GV-MVP/FZ 系の共通層 (模擬 I/O) の自動試験。暗号は dth11_crypto を再利用する。
-    set(FZ_DIR "${DRIVER_DIR}/common/fz")
-    add_executable(fz_core_test
-        "${REPO_ROOT}/tests/fz_core_test.c"
-        "${FZ_DIR}/fz_core.c"
-        "${FZ_DIR}/fz_bcas.c"
-        "${FZ_DIR}/fz_tuner.c"
-        "${FZ_DIR}/fz_ts.c"
-        "${DTH11_DIR}/dth11_crypto.c")
-    target_include_directories(fz_core_test PRIVATE "${FZ_DIR}" "${DTH11_DIR}")
-    add_test(NAME fz_core_test COMMAND fz_core_test)
-
     # DT181 のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
     add_executable(dt181_card_link_test
         "${REPO_ROOT}/tests/dt181_card_link_test.cpp"
@@ -694,14 +630,6 @@ if(BUILD_TESTING)
         "${HOST_SRC}/core/smart_card.cpp")
     target_include_directories(dt181_card_link_test PRIVATE "${DT181_DIR}")
     add_test(NAME dt181_card_link_test COMMAND dt181_card_link_test)
-
-    # GV-MVP/FZ 系のカード提供 (T=1 終端エミュレーション) の模擬リレー試験。実物の SmartCard も接続して確かめる。
-    add_executable(fz_card_link_test
-        "${REPO_ROOT}/tests/fz_card_link_test.cpp"
-        "${HOST_SRC}/devices/fz_card_link.cpp"
-            "${HOST_SRC}/core/smart_card.cpp")
-    target_include_directories(fz_card_link_test PRIVATE "${FZ_DIR}")
-    add_test(NAME fz_card_link_test COMMAND fz_card_link_test)
 
     # DT181 の raw_fix 用 parity 補正器の合成素材試験。合成素材の暗号化には b25 の multi2 を使う。
     add_executable(dt181_parity_fix_test

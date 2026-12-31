@@ -124,42 +124,6 @@ foreach ($build_platform in $build_platforms) {
         throw "torne framer test failed. platform: $build_platform"
     }
 
-    # GV-MVP/XZ common layer (mock device) and card UART layer.
-    msbuild tests/xz_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ core test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/xz_core_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ core test failed. platform: $build_platform"
-    }
-    msbuild tests/xz_card_uart_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ card UART test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/xz_card_uart_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "XZ card UART test failed. platform: $build_platform"
-    }
-
-    # PIX-DT295 common layer (mock device) and card UART layer.
-    msbuild tests/dt295_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 core test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/dt295_core_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 core test failed. platform: $build_platform"
-    }
-    msbuild tests/dt295_card_uart_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 card UART test build failed. platform: $build_platform"
-    }
-    & "build/$build_platform/Release-static/dt295_card_uart_test.exe"
-    if ($LASTEXITCODE -ne 0) {
-        throw "DT295 card UART test failed. platform: $build_platform"
-    }
-
     # GV-MVP/HZ2W common layer (mock device).
     msbuild tests/hz2w_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {

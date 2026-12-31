@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * GV-MVP/FZ 系: SoC 初期化表の再生と取り込みブロック (0xD00000 台)。
- * SoC 表の種類 (type) の意味は、同じチップ (MB8AC018) の xz_board.c が文書化した作法と同じ:
+ * SoC 表の種類 (type) の意味は、同じチップ (MB8AC018) の XZ と同じ:
  *   0, 6: 語全体を (value | (mask & 現在の値)) にする
  *   3:    語全体を value にする
  *   1, 2: 上位半語だけを ((半語 & mask) | value) にする
@@ -82,7 +82,7 @@ int mb86_fz_soc_replay(struct mb86_bridge *b)
 	return 0;
 }
 
-/* ---- 取り込みブロック (xz_board.c の cap と同じ設定列。窓から CPU アドレスへ直接届く) ---- */
+/* ---- 取り込みブロック (XZ と共通の設定列。窓から CPU アドレスへ直接届く) ---- */
 
 struct reg_write {
 	u32 address, value;
