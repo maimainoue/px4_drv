@@ -19,8 +19,12 @@
 #include "px4_usb_params.h"
 
 #define T230C_CTRL_TIMEOUT_MS 2000U
-#define T230C_TS_URB_BUFFER_SIZE 4096U
-#define T230C_TS_URB_NUM 8U
+/* ブリッジは TS をほとんど溜められず、投入済みの URB が尽きると、その間の TS が失われる。
+ * 標準の dvb_usb_dvbsky と同じ 4096 バイト x 8 本は 29.2 Mbps で約 9 ms 分しかなく、完了処理が 10 ms 遅れると
+ * 連続性エラーが出る (T230A の実機で確認)。約 72 ms 分を投入し、40 ms の遅れまで欠落しないようにする。
+ * QEMU の USB パススルーは URB を 1 本ずつしか機器へ出さないため、本数を増やしても欠落を防げない。 */
+#define T230C_TS_URB_BUFFER_SIZE 16384U
+#define T230C_TS_URB_NUM 16U
 #define T230C_TS_ENDPOINT 0x82U
 
 struct t230c_firmware_context {
