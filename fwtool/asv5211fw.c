@@ -250,11 +250,15 @@ struct known_image {
  * USB の抜き差しが要る。HZ2W の版は、I-O DATA の GV-MVP/HZ2W 用ドライバー (1.12.04.19) から取り出して
  * 起動アドレスを確認した。SKNET の版は、SKNET_AS11Loader.sys から取り出し、ローダーが各イメージの
  * 直前に持つ起動アドレスの値 (0x55d8) と、Till0196/coax の既知の値の一致で決めた (実機での起動は未確認)。
+ * GV-MACTV の版は、Mac 用ドライバーの IODataLoader.kext から取り出し、起動アドレスはローダーの
+ * _FirmwareStartAddr の格納値 (0x538d) で、GV-MACTV の実機での起動を確認した (recasv での確認)。
  * ほかの 4 件は waya0125/recfriio の docs と、Till0196/coax の記述による。
  */
 static const struct known_image known_images[] = {
 	{ "39428b362d6be2284814d418e57ad86274749973eaf4c68d459c02b072488e41", 0x5583, 0,
 	  "I-O DATA GV-MVP/HZ2W 用ドライバー 1.12.04.19 (2012-04-19) の firmware" },
+	{ "201cc0787d2dfc6e8d96a9c2eaa69d8209ad0fc5e124b701c9454a3adfcffac4", 0x538d, 0,
+	  "I-O DATA GV-MACTV 用 Mac ドライバー (IODataLoader.kext) の firmware" },
 	{ "d134890df91427d405ad5619588e63e3220e21f972ede18a9701fec5686b4816", 0x515f, 1,
 	  "古い版 (Quixun と PLEX と I-O DATA のローダーが持つ、送られないもの)" },
 	{ "1f70eb5934456b3b78b0c5ff09a1713e55449cfcd40cc3bcc6a9762f00ec08a0", 0x5399, 0,
