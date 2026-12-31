@@ -29,6 +29,8 @@ fwtool/*.dll
 !.vscode/c_cpp_properties.json
 /.vs/
 
+/build/
 macos/build/**
 .codex*
 .DS_Store
+__pycache__/
