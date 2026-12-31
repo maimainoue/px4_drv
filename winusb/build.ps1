@@ -106,6 +106,24 @@ foreach ($build_platform in $build_platforms) {
         throw "torne core test failed. platform: $build_platform"
     }
 
+    # MB86 common layer (GV-MVP/FZ, PIX-DT295, GV-MVP/XZ, torne; mock devices) and its TS framer.
+    msbuild tests/mb86_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "MB86 core test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/mb86_core_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "MB86 core test failed. platform: $build_platform"
+    }
+    msbuild tests/torne_framer_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "torne framer test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/torne_framer_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "torne framer test failed. platform: $build_platform"
+    }
+
     # GV-MVP/XZ common layer (mock device) and card UART layer.
     msbuild tests/xz_core_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {

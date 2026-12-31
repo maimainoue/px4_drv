@@ -387,6 +387,12 @@ if(BUILD_TESTING)
         "${DRIVER_DIR}/common/torne/torne_dib.c")
     add_test(NAME torne_core_test COMMAND torne_core_test)
 
+    # MB86 系の全機種が使う、192 バイト単位から 188 バイトの TS への切り出し。
+    add_executable(torne_framer_test
+        "${REPO_ROOT}/tests/torne_framer_test.c"
+        "${DRIVER_DIR}/common/torne/torne_bridge.c")
+    add_test(NAME torne_framer_test COMMAND torne_framer_test)
+
     add_executable(torne_core_cpp_link_test
         "${REPO_ROOT}/tests/torne_core_cpp_link_test.cpp"
         "${DRIVER_DIR}/common/torne/torne_bridge.c"

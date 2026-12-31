@@ -20,6 +20,7 @@
 #include "dt295_program_gen.h"
 #include "xz_target.h"
 #include "xz_program_gen.h"
+#include "xz_fe_tables_gen.h"
 #include "xz_mailbox.h"
 #include "xz_board.h"
 #include "xz_frontend.h"
@@ -98,6 +99,8 @@ static struct {
 	u8 status_reg, data_reg;
 	u8 demod[256];
 	u8 ptr;
+	u32 pump_status;	/* PUMP の応答の状態 (0 = 成功) */
+	u32 pump_lost;		/* PUMP の応答の送出数を、要求より減らす数 */
 } M;
 
 static u32 be32(const u8 *p)
@@ -178,8 +181,8 @@ static void dispatch(void)
 		wr32(STAGING + 8, 0);
 	} else if (op == MB86_OP_PUMP) {
 		wr32(STAGING + 16, rd32(STAGING + 20));	/* 次の読み出し位置はそのまま */
-		/* +12 の送出数は要求の単位数のまま */
-		wr32(STAGING + 8, 0);
+		wr32(STAGING + 12, rd32(STAGING + 12) - M.pump_lost);
+		wr32(STAGING + 8, M.pump_status);
 	} else {
 		wr32(STAGING + 8, MB86_STATUS_INVALID);
 	}
@@ -543,8 +546,16 @@ static void test_i2c(void)
 	CHECK(M.writes[M.nwrites - 1].address == I2C_CONTROL && (M.writes[M.nwrites - 1].value & 0xff) == 0x42);
 	/* 完了しない: -ETIMEDOUT */
 	M.no_done = 1;
+	M.nwrites = 0;
 	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == -ETIMEDOUT);
+	CHECK(M.writes[M.nwrites - 1].address == I2C_CONTROL && (M.writes[M.nwrites - 1].value & 0xff) == 0x42);
 	M.no_done = 0;
+	/* バスが空かない: 期限で -ETIMEDOUT。操作の開始前なので何も送らない */
+	M.status_reg = 0x80;
+	M.nwrites = 0;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == -ETIMEDOUT && M.nwrites == 0);
+	M.status_reg = 0;
+	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 0) == 0);
 	CHECK(mb86_i2c_transfer(&bridge, 0x18, NULL, 0, NULL, 0) == -EINVAL);
 	CHECK(mb86_i2c_transfer(&bridge, 0x18, w, 3, NULL, 38) == -EINVAL);
 	M.calls = 0;
@@ -716,6 +727,16 @@ static void test_pump(void)
 	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == 0 && sent == 4 && next == MB86_FZ_RING_BASE);
 	CHECK(mb86_pump(&bridge, 16, 0x200000, MB86_FZ_RING_BASE + 512, &sent, &next) == 0 && sent == 16 &&
 	      next == MB86_FZ_RING_BASE + 512);
+	/* 機材内の待ちの上限 (状態 1) は -ETIMEDOUT、その他の状態と送出数の食い違いは -EIO。後の PUMP は成立する */
+	M.pump_status = 1;
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -ETIMEDOUT && M.error_logs == 1);
+	M.pump_status = 2;
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO);
+	M.pump_status = 0;
+	M.pump_lost = 1;
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO && sent == 3);
+	M.pump_lost = 0;
+	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == 0 && sent == 4);
 	/* hook が外れていると本体を通らない (応答の状態が操作番号のまま) */
 	memcpy(M.mem + HOOK, mb86_fz_target.hook_original, 44);
 	CHECK(mb86_pump(&bridge, 4, 0x200000, MB86_FZ_RING_BASE, &sent, &next) == -EIO);
@@ -733,14 +754,35 @@ static struct mock_d {
 	/* I2C コントローラの模型 (復調器 0x10 と、その中継の先のチューナー) */
 	u8 i2c_data, i2c_status, demod[256], tuner[256], wbuf[8];
 	unsigned int phase, wlen, ptr;
+	/* 失敗の注入: fail_at 番目の制御転送が fail_ret を返す。I2C の書き込みが nack_after 件に達すると、以後 ACK を返さない */
+	unsigned int calls, fail_at, nack_after;
+	int fail_ret;
+	/* 復調器とチューナーへ届いた書き込みの順序 */
+	struct {
+		u8 tuner, reg, value;
+	} ev[64];
+	unsigned int nev;
 } D;
+
+static void record_d(u8 tuner, u8 reg, u8 value)
+{
+	if (D.nev < sizeof(D.ev) / sizeof(D.ev[0])) {
+		D.ev[D.nev].tuner = tuner;
+		D.ev[D.nev].reg = reg;
+		D.ev[D.nev].value = value;
+	}
+	D.nev++;
+}
 
 static void i2c_d_finish(void)
 {
-	if (D.wlen == 2)
+	if (D.wlen == 2) {
 		D.demod[D.wbuf[0]] = D.wbuf[1];
-	else if (D.wlen == 4 && D.wbuf[0] == 0xfe && D.wbuf[1] == 0xc0)
+		record_d(0, D.wbuf[0], D.wbuf[1]);
+	} else if (D.wlen == 4 && D.wbuf[0] == 0xfe && D.wbuf[1] == 0xc0) {
 		D.tuner[D.wbuf[2]] = D.wbuf[3];
+		record_d(1, D.wbuf[2], D.wbuf[3]);
+	}
 	D.phase = 0;
 	D.wlen = 0;
 }
@@ -755,7 +797,7 @@ static void i2c_d_control(u8 c)
 	if (D.phase == 0 || (D.phase == 1 && c == 0x72)) {
 		u8 byte = D.i2c_data;
 
-		if ((byte >> 1) != 0x10) {
+		if ((byte >> 1) != 0x10 || (D.nack_after && D.nev >= D.nack_after)) {
 			D.i2c_status = 0x10;
 			D.phase = 1;
 			return;
@@ -826,6 +868,8 @@ static int mock_d_control(void *priv, u8 request_type, u16 value, u16 index, voi
 	(void)timeout_ms;
 	if (address + len > sizeof(D.mem))
 		return -EIO;
+	if (++D.calls == D.fail_at)
+		return D.fail_ret;
 	if (request_type == 0xc0) {
 		unsigned int i;
 
@@ -892,10 +936,13 @@ static void mock_d_log(void *priv, int level, const char *fmt, ...)
 }
 
 static unsigned int d_locks, d_unlocks;
+static int d_lock_ret;
 
 static int mock_d_lock(void *priv)
 {
 	(void)priv;
+	if (d_lock_ret)
+		return d_lock_ret;
 	d_locks++;
 	return 0;
 }
@@ -965,6 +1012,30 @@ static void test_dt295_program(void)
 	CHECK(mb86_exchange(&bridge_d, packet, reply) == 0 && mb86_packet_word(reply, 8) == MB86_STATUS_OK &&
 	      mb86_packet_word(reply, 24) == 0xdeadbeef);
 	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == 0 && sent == 4 && next == 0x8138ec00);
+	/* 交換の失敗: 要求の書きが失敗したら応答は読まず、どの失敗でも unlock する。転送長の不足は -EIO */
+	d_locks = d_unlocks = 0;
+	D.calls = 0;
+	D.fail_at = 1;
+	D.fail_ret = -EPIPE;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == -EPIPE && D.calls == 1);
+	D.calls = 0;
+	D.fail_at = 2;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == -EPIPE && D.calls == 2);
+	D.fail_ret = 32;
+	D.calls = 0;
+	D.fail_at = 1;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == -EIO && D.calls == 1);
+	D.calls = 0;
+	D.fail_at = 2;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == -EIO && D.calls == 2);
+	D.fail_at = 0;
+	CHECK(d_locks == 4 && d_unlocks == 4);
+	/* ロックが取れない (割り込み): 何も送らず、unlock もしない */
+	d_lock_ret = -EINTR;
+	D.calls = 0;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == -EINTR && D.calls == 0 && d_unlocks == 4);
+	d_lock_ret = 0;
+	CHECK(mb86_pump(&bridge_d, 4, 0x200000, 0x8138ec00, &sent, &next) == 0 && sent == 4);
 	/* 復元: hook は 1 回の転送で戻り、復元後の照合が通る */
 	CHECK(mb86_prog_remove(&bridge_d) == 0);
 	CHECK(count_outs(mb86_dt295_target.hook_address, 8) == 2);
@@ -1069,6 +1140,98 @@ static void test_dt295_board_frontend(void)
 	CHECK(mb86_dt295_window_restore_base(&bridge_d) == 0 && drd32(0xea3d8) == 0x00f00000);
 }
 
+/* 選局の書き込みの順序と値、周波数の境界、途中の失敗、ロック判定の境界 */
+static void test_dt295_tune(void)
+{
+	static const struct {
+		u8 tuner, reg, value;
+	} expect[] = {
+		{ 0, 0x01, 0x40 },	/* 最初に復調器の同期の補助 */
+		{ 1, 0x12, 0x00 }, { 1, 0x0b, 0x01 },
+		{ 1, 0x10, 0x49 }, { 1, 0x11, 0x88 },	/* 25ch: 545143 * 64 / 1000 = 34889 = 0x8849 */
+		{ 1, 0x31, 0x81 }, { 1, 0x7c, 0x1f },
+		{ 1, 0x12, 0x01 },	/* 最後に調整の開始 */
+	};
+	static const struct {
+		u32 khz;
+		u8 band_a, band_b;
+	} bands[] = {
+		{ 90000, 0x81, 0x1f }, { 699999, 0x81, 0x1f }, { 700000, 0x91, 0x9f }, { 770000, 0x91, 0x9f },
+	};
+	static const struct {
+		u8 status, agc;
+		bool locked;
+	} locks[] = {
+		{ 0x00, 0x08, true }, { 0x00, 0xf8, true }, { 0x00, 0x07, false },
+		{ 0x08, 0x0f, false }, { 0x20, 0x0f, false }, { 0x47, 0x0f, true },
+	};
+	unsigned int i;
+
+	fresh_d();
+	CHECK(mb86_dt295_fe_tune_freq(&bridge_d, 545143) == 0);
+	CHECK(D.nev == sizeof(expect) / sizeof(expect[0]));
+	for (i = 0; i < sizeof(expect) / sizeof(expect[0]); ++i)
+		CHECK(D.ev[i].tuner == expect[i].tuner && D.ev[i].reg == expect[i].reg && D.ev[i].value == expect[i].value);
+	/* 700 MHz を境にバンドの設定が変わる。範囲の両端は通る */
+	for (i = 0; i < sizeof(bands) / sizeof(bands[0]); ++i) {
+		fresh_d();
+		CHECK(mb86_dt295_fe_tune_freq(&bridge_d, bands[i].khz) == 0);
+		CHECK(D.tuner[0x31] == bands[i].band_a && D.tuner[0x7c] == bands[i].band_b);
+	}
+	/* 範囲外は何も送らない */
+	fresh_d();
+	CHECK(mb86_dt295_fe_tune_freq(&bridge_d, 0) == -EINVAL && mb86_dt295_fe_tune_freq(&bridge_d, 89999) == -EINVAL &&
+	      mb86_dt295_fe_tune_freq(&bridge_d, 770001) == -EINVAL && D.calls == 0);
+	/* 途中の失敗は、残りを送らずに返す */
+	for (i = 1; i < sizeof(expect) / sizeof(expect[0]); ++i) {
+		fresh_d();
+		D.nack_after = i;
+		CHECK(mb86_dt295_fe_tune_freq(&bridge_d, 545143) == -ENXIO && D.nev == i);
+	}
+	/* ロック判定: 0x80 の bit5 と bit3 が 0、0xB0 の下位 4 ビットが 8 以上 */
+	for (i = 0; i < sizeof(locks) / sizeof(locks[0]); ++i) {
+		bool locked = !locks[i].locked;
+
+		fresh_d();
+		D.demod[0x80] = locks[i].status;
+		D.demod[0xb0] = locks[i].agc;
+		CHECK(mb86_dt295_fe_locked(&bridge_d, &locked) == 0 && locked == locks[i].locked);
+	}
+}
+
+/* 取り込みの開始: 順序と、設定の途中で失敗したときの後始末 */
+static void test_dt295_capture(void)
+{
+	const u32 writer = 0x80000 + 0x2010;
+	unsigned int i, at, total, first_block = 0;
+
+	fresh_d();
+	CHECK(mb86_dt295_cap_start(&bridge_d) == 0);
+	total = D.calls;
+	while (first_block < D.nouts && (D.outs[first_block].address < 0x80000 || D.outs[first_block].address >= 0x83000))
+		first_block++;
+	/* 取り込みブロックへの最初の書き込みは、前回の残りを止めるもの。cap_start はライタを開始しない */
+	CHECK(first_block < D.nouts && D.outs[first_block].address == writer && D.outs[first_block].value == 0x04000000);
+	for (i = 0; i < D.nouts; ++i)
+		CHECK(D.outs[i].address != writer || D.outs[i].value != 0x02000000);
+	CHECK(D.outs[D.nouts - 1].address == 0x80000 + 0x488 && D.outs[D.nouts - 1].value == 0x206c0000);
+
+	/* 窓の設定 (書き 2 回と読み戻し 2 回) の後の失敗: 書き込みを止め、窓を戻し、元のエラーを返す */
+	for (at = 5; at <= total; ++at) {
+		int last = -1;
+
+		fresh_d();
+		D.fail_at = at;
+		D.fail_ret = -EPIPE;
+		CHECK(mb86_dt295_cap_start(&bridge_d) == -EPIPE);
+		CHECK(drd32(0xea3d8) == 0x00f00000 && drd32(0xe9ebc) == 0x00f00000);
+		for (i = 0; i < D.nouts; ++i)
+			if (D.outs[i].address == writer)
+				last = (int)i;
+		CHECK(last >= 0 && D.outs[last].value == 0x04000000);
+	}
+}
+
 /* ---- XZ 系の模擬機材 (郵便受け方式。起動の書き込みで本体の代行が動く) ---- */
 
 static struct mock_x {
@@ -1081,6 +1244,12 @@ static struct mock_x {
 	/* I2C コントローラの模型 (復調器 0x18 / 0x19 と、その中継の先のチューナー) */
 	u8 i2c_data, i2c_status, demod_t[256], demod_s[256], tuner[256], wbuf[40];
 	unsigned int phase, wlen, ptr, dev;	/* dev: 0 = 地上波、1 = 衛星 */
+	/* 失敗の注入: fail_at 番目の制御転送が fail_ret を返す。nack_all は ACK を返さない */
+	unsigned int calls, fail_at;
+	int fail_ret, nack_all;
+	u32 pump_status, pump_lost;	/* PUMP の結果と、送出数を要求より減らす数 */
+	struct xfer xfers[MAX_XFERS];	/* 届いた I2C の書き込み */
+	unsigned int nxfers;
 } X;
 
 static u8 *x_regs(void)
@@ -1090,6 +1259,13 @@ static u8 *x_regs(void)
 
 static void i2c_x_finish(void)
 {
+	if (X.wlen && X.nxfers < MAX_XFERS) {
+		struct xfer *x = &X.xfers[X.nxfers++];
+
+		x->address = (u8)(0x18 + X.dev);
+		x->wlen = X.wlen;
+		memcpy(x->w, X.wbuf, sizeof(X.wbuf));
+	}
 	if (X.wlen >= 2 && X.wbuf[0] == 0xfe && X.wbuf[1] == 0xc0) {
 		/* 中継の先のチューナーへは (レジスタ、値) の組の列が届く */
 		unsigned int i;
@@ -1116,7 +1292,7 @@ static void i2c_x_control(u8 c)
 	if (X.phase == 0 || (X.phase == 1 && c == 0x72)) {
 		u8 byte = X.i2c_data;
 
-		if ((byte >> 1) != 0x18 && (byte >> 1) != 0x19) {
+		if (X.nack_all || ((byte >> 1) != 0x18 && (byte >> 1) != 0x19)) {
 			X.i2c_status = 0x10;
 			X.phase = 1;
 			return;
@@ -1172,9 +1348,9 @@ static void dispatch_x(void)
 		xwr32(mb + 0x20, 0);
 		break;
 	case MB86_XZ_OP_PUMP:
-		xwr32(mb + 0x24, arg0);
+		xwr32(mb + 0x24, arg0 - X.pump_lost);
 		xwr32(mb + 0x28, arg2 + arg0 * 512);
-		xwr32(mb + 0x20, 0);
+		xwr32(mb + 0x20, X.pump_status);
 		break;
 	default:
 		xwr32(mb + 0x20, 5);
@@ -1190,6 +1366,8 @@ static int mock_x_control(void *priv, u8 request_type, u16 value, u16 index, voi
 	(void)timeout_ms;
 	if (address + len > sizeof(X.mem))
 		return -EIO;
+	if (++X.calls == X.fail_at)
+		return X.fail_ret;
 	if (request_type == 0xc0) {
 		unsigned int i;
 
@@ -1331,6 +1509,141 @@ static void test_xz_program(void)
 }
 
 
+/* 郵便受けの PUMP: 書き込みの順序と、失敗の区別 */
+static void test_xz_pump(void)
+{
+	const u32 mb = MB86_XZ_MAILBOX_ADDRESS;
+	u32 sent = 0, next = 0;
+	unsigned int at;
+
+	fresh_x();
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EINVAL);	/* 導入前 */
+	CHECK(mb86_prog_install(&bridge_x, &mb86_xz_target) == 0);
+	X.calls = X.nouts = 0;
+	CHECK(mb86_xz_pump(&bridge_x, 0, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EINVAL && X.calls == 0);
+	/* 引数 → 結果の初期化 → 操作番号 → 起動 */
+	CHECK(mb86_xz_pump(&bridge_x, 32, 0x200000, MB86_XZ_RING_CPU + 192, &sent, &next) == 0 && sent == 32);
+	CHECK(X.nouts == 6 && X.outs[0].address == mb + 4 && X.outs[1].address == mb + 8 && X.outs[2].address == mb + 0xc);
+	CHECK(X.outs[3].address == mb + 0x20 && X.outs[4].address == mb && X.outs[5].address == MB86_XZ_TRIGGER_ADDRESS);
+	CHECK(xrd32(mb + 4) == 32 && xrd32(mb + 8) == 0x200000 && xrd32(mb + 0xc) == MB86_XZ_RING_CPU + 192);
+	/* 待ちの上限 (結果 1) は -ETIMEDOUT、その他の結果と送出数の食い違いは -EIO */
+	X.pump_status = 1;
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -ETIMEDOUT);
+	X.pump_status = 2;
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EIO);
+	X.pump_status = 0;
+	X.pump_lost = 8;
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EIO && sent == 8);
+	X.pump_lost = 0;
+	/* 引数、起動、結果の読みのどの転送の失敗も、そのエラーで止まる */
+	for (at = 1; at <= 7; ++at) {
+		X.calls = 0;
+		X.fail_at = at;
+		X.fail_ret = -EPIPE;
+		CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EPIPE && X.calls == at);
+	}
+	X.fail_at = 0;
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == 0 && sent == 16);
+	/* hook が外れていると本体を通らず、結果が初期値のまま残る */
+	memcpy(X.mem + mb86_xz_target.hook_address, mb86_xz_target.hook_original, mb86_xz_target.hook_len);
+	CHECK(mb86_xz_pump(&bridge_x, 16, 0x200000, MB86_XZ_RING_CPU, &sent, &next) == -EIO);
+}
+
+/* 前面の表が、同じ順序、アドレス、バイト列で届くこと、周波数の境界、ロック判定の境界 */
+static void test_xz_tune(void)
+{
+	static const struct {
+		u32 khz;
+		u8 low, high;
+	} freq[] = {
+		{ 470000, 0x80, 0x75 },	/* 下限: 30080 */
+		{ 473143, 0x49, 0x76 },	/* 13ch: 30281 */
+		{ 545143, 0x49, 0x88 },	/* 25ch: 34889 */
+		{ 575143, 0xc9, 0x8f },	/* 30ch: 36809 */
+		{ 770000, 0x80, 0xc0 },	/* 上限: 49280 */
+	};
+	static const struct {
+		u8 status, quality;
+		bool locked;
+	} locks[] = {
+		{ 0x00, 0xa9, true }, { 0x08, 0xa9, false }, { 0x20, 0xa9, false }, { 0x46, 0xa7, false }, { 0x46, 0xa8, true },
+	};
+	unsigned int i, k;
+	bool locked = false;
+
+	fresh_x();
+	CHECK(mb86_xz_fe_init(&bridge_x) == 0 && X.nxfers == MB86_XZ_FE_INIT_COUNT && X.nxfers == 58);
+	for (i = 0; i < MB86_XZ_FE_INIT_COUNT; ++i) {
+		const struct mb86_xz_fe_write *w = &mb86_xz_fe_writes[i];
+
+		CHECK(X.xfers[i].address == w->address && X.xfers[i].wlen == w->length && !memcmp(X.xfers[i].w, w->data, w->length));
+	}
+	/* 選局: 表の値のうち、周波数の 2 バイトだけが変わる */
+	for (i = 0; i < sizeof(freq) / sizeof(freq[0]); ++i) {
+		fresh_x();
+		CHECK(mb86_xz_fe_tune_freq(&bridge_x, freq[i].khz) == 0 && X.nxfers == MB86_XZ_FE_TUNE_COUNT);
+		for (k = 0; k < MB86_XZ_FE_TUNE_COUNT; ++k) {
+			const struct mb86_xz_fe_write *w = &mb86_xz_fe_writes[MB86_XZ_FE_INIT_COUNT + k];
+			u8 expect[40];
+
+			memcpy(expect, w->data, w->length);
+			if (k == MB86_XZ_FE_FREQ_INDEX) {
+				expect[7] = freq[i].low;
+				expect[9] = freq[i].high;
+			}
+			CHECK(X.xfers[k].address == w->address && X.xfers[k].wlen == w->length &&
+			      !memcmp(X.xfers[k].w, expect, w->length));
+		}
+	}
+	/* 範囲外は何も送らない */
+	fresh_x();
+	CHECK(mb86_xz_fe_tune_freq(&bridge_x, 469999) == -EINVAL && mb86_xz_fe_tune_freq(&bridge_x, 770001) == -EINVAL && X.calls == 0);
+	/* 復調器が応答しない */
+	X.nack_all = 1;
+	CHECK(mb86_xz_fe_init(&bridge_x) == -ENXIO && mb86_xz_fe_tune_freq(&bridge_x, 545143) == -ENXIO && X.nxfers == 0);
+	CHECK(mb86_xz_fe_locked(&bridge_x, &locked) == -ENXIO);
+	/* ロック判定: (0x80 & 0x28) == 0 かつ (0xB0 & 0x0F) >= 8 */
+	for (i = 0; i < sizeof(locks) / sizeof(locks[0]); ++i) {
+		fresh_x();
+		X.demod_t[0x80] = locks[i].status;
+		X.demod_t[0xb0] = locks[i].quality;
+		locked = !locks[i].locked;
+		CHECK(mb86_xz_fe_locked(&bridge_x, &locked) == 0 && locked == locks[i].locked);
+	}
+	/* 休止: 地上波 0x18 へ 03 90、衛星 0x19 へ 17 01 */
+	fresh_x();
+	CHECK(mb86_xz_fe_sleep(&bridge_x) == 0 && X.nxfers == 2);
+	CHECK(X.xfers[0].address == 0x18 && X.xfers[0].wlen == 2 && X.xfers[0].w[0] == 0x03 && X.xfers[0].w[1] == 0x90);
+	CHECK(X.xfers[1].address == 0x19 && X.xfers[1].wlen == 2 && X.xfers[1].w[0] == 0x17 && X.xfers[1].w[1] == 0x01);
+}
+
+/* SoC の初期化の順序と途中の失敗、カードの検出の極性と線の値 */
+static void test_xz_board_card(void)
+{
+	unsigned int at, total;
+	bool present = true;
+
+	fresh_x();
+	CHECK(mb86_xz_board_open(&bridge_x) == 0);
+	total = X.calls;
+	/* クロックのゲートは PLL より先 */
+	CHECK(out_index_x(0xf10118, 4) >= 0 && out_index_x(0xf10118, 4) < out_index_x(0xf10014, 4));
+	CHECK(out_index_x(0xf10014, 4) < out_index_x(0xf10018, 4) && out_index_x(0xf10018, 4) < out_index_x(0xfd8fe8, 4));
+	for (at = 1; at <= total; ++at) {
+		fresh_x();
+		X.fail_at = at;
+		X.fail_ret = -EPIPE;
+		CHECK(mb86_xz_board_open(&bridge_x) == -EPIPE && X.calls == at);	/* 後続を送らない */
+	}
+
+	fresh_x();
+	CHECK(mb86_card_detect(&bridge_x, &mb86_xz_target, &present) == 0 && !present);
+	xwr32(0xfea01c, 1u << 10);
+	CHECK(mb86_card_detect(&bridge_x, &mb86_xz_target, &present) == 0 && present);
+	CHECK(mb86_card_reset(&bridge_x, &mb86_xz_target) == 0 && xrd32(0xfea004) == 6 && xrd32(0xfea034) == 1);
+	CHECK(mb86_card_power_down(&bridge_x) == 0 && xrd32(0xfea004) == 8);
+}
+
 /* ---- torne の模擬機材 (XZ と同じ郵便受け方式。I2C は段階2で足す) ---- */
 
 static struct mock_t {
@@ -1344,6 +1657,10 @@ static struct mock_t {
 	u8 i2c_data, i2c_status, wbuf[8];
 	unsigned int phase, wlen, dev, rptr, rpos;
 	u16 demod[4096], tuner[256];
+	/* 失敗の注入: fail_at 番目の制御転送が fail_ret を返す */
+	unsigned int calls, fail_at;
+	int fail_ret;
+	u32 pump_status, pump_lost;	/* PUMP の結果と、送出数を要求より減らす数 */
 } T;
 
 static void i2c_t_finish(void)
@@ -1435,9 +1752,9 @@ static void dispatch_t(void)
 		twr32(mb + 0x20, 0);
 		break;
 	case MB86_TORNE_OP_PUMP:
-		twr32(mb + 0x24, arg0);
+		twr32(mb + 0x24, arg0 - T.pump_lost);
 		twr32(mb + 0x28, arg2 + arg0 * 512);
-		twr32(mb + 0x20, 0);
+		twr32(mb + 0x20, T.pump_status);
 		break;
 	default:
 		twr32(mb + 0x20, 5);
@@ -1453,6 +1770,8 @@ static int mock_t_control(void *priv, u8 request_type, u16 value, u16 index, voi
 	(void)timeout_ms;
 	if (address + len > sizeof(T.mem))
 		return -EIO;
+	if (++T.calls == T.fail_at)
+		return T.fail_ret;
 	if (request_type == 0xc0) {
 		unsigned int i;
 
@@ -1615,6 +1934,42 @@ static void test_torne_program(void)
 }
 
 
+/* 郵便受けの PUMP の失敗の区別と、選局の周波数の境界 */
+static void test_torne_pump(void)
+{
+	struct mb86_torne_fe fe;
+	u32 sent = 0, next = 0;
+	unsigned int at;
+
+	fresh_t();
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -EINVAL);	/* 導入前 */
+	CHECK(mb86_prog_install(&bridge_t, &mb86_torne_target) == 0);
+	T.pump_status = 1;
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -ETIMEDOUT);
+	T.pump_status = 2;
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -EIO);
+	T.pump_status = 0;
+	T.pump_lost = 8;
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -EIO && sent == 8);
+	T.pump_lost = 0;
+	for (at = 1; at <= 7; ++at) {
+		T.calls = 0;
+		T.fail_at = at;
+		T.fail_ret = -EPIPE;
+		CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -EPIPE && T.calls == at);
+	}
+	T.fail_at = 0;
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == 0 && sent == 16);
+	memcpy(T.mem + mb86_torne_target.hook_address, mb86_torne_target.hook_original, mb86_torne_target.hook_len);
+	CHECK(mb86_torne_pump(&bridge_t, 16, 0x200000, MB86_TORNE_RING_CPU, &sent, &next) == -EIO);
+
+	fresh_t();
+	CHECK(mb86_torne_board_open(&bridge_t) == 0 && mb86_torne_fe_init(&bridge_t, &fe) == 0);
+	T.calls = 0;
+	CHECK(mb86_torne_fe_tune_freq(&bridge_t, &fe, 469999) == -EINVAL && mb86_torne_fe_tune_freq(&bridge_t, &fe, 770001) == -EINVAL &&
+	      T.calls == 0);
+}
+
 static void test_torne_board_frontend(void)
 {
 	struct mb86_torne_fe fe;
@@ -1704,9 +2059,15 @@ int main(void)
 	test_dt295_program();
 	test_dt295_card();
 	test_dt295_board_frontend();
+	test_dt295_tune();
+	test_dt295_capture();
 	test_xz_program();
 	test_xz_board_frontend();
+	test_xz_pump();
+	test_xz_tune();
+	test_xz_board_card();
 	test_torne_program();
+	test_torne_pump();
 	test_torne_board_frontend();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
