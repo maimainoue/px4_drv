@@ -33,6 +33,37 @@ namespace {
 	constexpr int kPumpErrorLimit = 3;
 	/* ロックしてから TMCC が確定するまでの待ち (PIX-DT295 の実機の試験で、ロックの約 0.4 秒後まで TEI 付きのパケットが出た) */
 	constexpr unsigned int kLockSettleMs = 500;
+
+	/*
+	 * 制御転送の待機者カウンタ (control_waiters_) の増減を対にする。
+	 * ロックを取りに行く間だけ数え、取れた時点で Release() で外れる。
+	 * 失敗や例外で関数を抜けても、デストラクタが数え戻す。
+	 */
+	class ControlWaiter {
+	public:
+		explicit ControlWaiter(std::atomic<int> &counter) noexcept : counter_(counter)
+		{
+			counter_.fetch_add(1);
+		}
+		~ControlWaiter()
+		{
+			Release();
+		}
+		ControlWaiter(const ControlWaiter &) = delete;
+		ControlWaiter &operator=(const ControlWaiter &) = delete;
+		/* ロックが取れたので、待機者から外れる */
+		void Release() noexcept
+		{
+			if (counted_) {
+				counted_ = false;
+				counter_.fetch_sub(1);
+			}
+		}
+
+	private:
+		std::atomic<int> &counter_;
+		bool counted_ = true;
+	};
 }
 
 class Dt295Device::Receiver final : public ReceiverBase {
@@ -106,7 +137,17 @@ int Dt295Device::Init()
 		&Dt295Device::CardSleepCallback,
 		&Dt295Device::CardNowCallback,
 	};
+	/* カードの検出とリセットだけが使う。転送ごとに、カードの操作の絶対期限を守る (ポンプ、選局、電源断には及ぼさない)。 */
+	static const struct mb86_ops card_ops = {
+		&Dt295Device::CardControlCallback,
+		&Dt295Device::SleepCallback,
+		&Dt295Device::NowCallback,
+		&Dt295Device::LogCallback,
+		&Dt295Device::LockCallback,
+		&Dt295Device::UnlockCallback,
+	};
 	mb86_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&card_bridge_, &card_ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
@@ -267,14 +308,14 @@ int Dt295Device::DetectCard(bool &detected)
 	if (!card_open_)
 		return -ENODEV;
 	bool present = false;
-	const int ret = mb86_card_detect(&bridge_, &mb86_dt295_target, &present);
+	const int ret = mb86_card_detect(&card_bridge_, &mb86_dt295_target, &present);
 	detected = present;
 	return ret;
 }
 
 int Dt295Device::ResetCard()
 {
-	return card_open_ ? mb86_card_reset(&bridge_, &mb86_dt295_target) : -ENODEV;
+	return card_open_ ? mb86_card_reset(&card_bridge_, &mb86_dt295_target) : -ENODEV;
 }
 
 int Dt295Device::SetCardBaudrate(std::uint32_t baudrate)
@@ -323,12 +364,33 @@ int Dt295Device::ControlCallback(void *context, u8 request_type, u16 value,
 							 index, buffer, length, timeout_ms);
 }
 
+/*
+ * カードの検出とリセットの制御転送。SetCardIoTimeout() が設定した絶対期限 (card_port_ と共有) までの残り時間を超えて待たない。
+ * 期限を過ぎてから終わった転送も、torne_card_port の読み書きと同じく時間切れとして扱う。
+ */
+int Dt295Device::CardControlCallback(void *context, u8 request_type, u16 value,
+	u16 index, void *buffer, u16 length, unsigned int timeout_ms)
+{
+	auto *device = static_cast<Dt295Device *>(context);
+	const u64 now = msg_now_ms();
+	const u64 deadline = device->card_port_.deadline_ms;
+	if (now >= deadline)
+		return -ETIMEDOUT;
+	const auto timeout = static_cast<unsigned int>((std::min<u64>)(timeout_ms, deadline - now));
+	const int ret = device->Control(request_type, value, index, buffer, length, timeout);
+	if (ret >= 0 && msg_now_ms() >= deadline)
+		return -ETIMEDOUT;
+	return ret;
+}
+
 /* ポンプの要求と応答の組の間、制御転送の排他を保持する。待ちは、制御転送の期限までで打ち切る。 */
 int Dt295Device::LockCallback(void *context)
 {
 	auto *device = static_cast<Dt295Device *>(context);
+	ControlWaiter waiter(device->control_waiters_);
 	if (!device->control_mutex_.try_lock_for(std::chrono::milliseconds(kControlTimeoutMs)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	if (!device->available_) {
 		device->control_mutex_.unlock();
 		return -ENODEV;
@@ -354,10 +416,13 @@ int Dt295Device::Control(u8 request_type, u16 value, u16 index,
 	if (!timeout)
 		return -ETIMEDOUT;
 	const auto lock_started = std::chrono::steady_clock::now();
+	/* ロックを待つ間は待機者として数える (FZ 系・torne のホストと同じ)。 */
+	ControlWaiter waiter(control_waiters_);
 	/* パンプの組の間は、呼び出し側 (共通層の lock) が同じスレッドで既に保持している。再入は recursive で通す。 */
 	std::unique_lock<std::recursive_timed_mutex> control_lock(control_mutex_, std::defer_lock);
 	if (!control_lock.try_lock_for(std::chrono::milliseconds(timeout)))
 		return -ETIMEDOUT;
+	waiter.Release();
 	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - lock_started).count();
 	if (waited >= timeout)
@@ -562,6 +627,9 @@ int Dt295Device::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 再選局での再開は StreamBuffer::Start() を通らないため、前の受信で通知した失敗をここで解除する */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
 		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
@@ -688,6 +756,16 @@ void Dt295Device::PumpThread()
 		/* PUMP はリングの読み出し位置を CPU アドレスで渡す (カーネル版とユーザーランドの record 試験で実証済みの形) */
 		u32 sent = 0, next = 0;
 		ret = mb86_pump(&bridge_, packets, 0x200000, MB86_DT295_RING_CPU + ring_pos, &sent, &next);
+		if (ret && sent && next >= MB86_DT295_RING_CPU && next - MB86_DT295_RING_CPU < MB86_DT295_RING_SIZE) {
+			/*
+			 * 一部は送出済み。同じ位置から再送すると送出済みの TS が重複するので、
+			 * 機材が返した次の位置 (CPU アドレス) から続ける (カーネル版と同じ契約)。
+			 */
+			ring_pos = next - MB86_DT295_RING_CPU;
+			const u32 partial_floor = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
+			if (partial_floor != rptr && !mb86_dt295_cap_set_rptr(&bridge_, partial_floor))
+				rptr = partial_floor;
+		}
 		if (ret) {
 			if (!available_ || ++errors >= kPumpErrorLimit) {
 				failed = true;
@@ -695,7 +773,6 @@ void Dt295Device::PumpThread()
 			}
 			continue;
 		}
-		errors = 0;
 		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_DT295_RING_SIZE;
 		const u32 floor_pos = ring_pos / MB86_DT295_RING_UNIT * MB86_DT295_RING_UNIT;
 		if (floor_pos != rptr) {
@@ -709,6 +786,16 @@ void Dt295Device::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/* 読み出し位置の更新だけが失敗し続ける場合も上限に達するよう、更新まで成功してから解除する */
+		errors = 0;
+		/*
+		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
+		 * 交換の組はロックを保持したまま転送を繰り返すため、
+		 * 譲らないと、待っている側が期限 (1000 ms) までロックを取れず、カードの操作が時間切れになることがある
+		 * (FZ 系・torne のホストと同じ仕組み)。譲るのは、制御ロックを保持していない周回の終わりだけにする。
+		 */
+		if (control_waiters_.load() > 0)
+			std::this_thread::sleep_for(std::chrono::microseconds(400));
 	}
 	if (failed && !pump_stop_) {
 		stream_failed_ = true;
@@ -800,9 +887,13 @@ int Dt295Device::Receiver::PrepareTune()
 
 int Dt295Device::Receiver::SetFrequency()
 {
-	const bool resume = parent_.streaming_;
+	/*
+	 * 再開の要否は受信の要求 (SetCapture) で判断する。streaming_ で判断すると、再開に一度失敗した後の選局が成功しても
+	 * 受信が始まらず、チューナーを開き直すまで読み出し側が待ち続ける (カーネル版の stream_requested と同じ契約)。
+	 */
+	const bool resume = parent_.buffer_started_;
 	int ret = 0;
-	if (resume)
+	if (parent_.streaming_)
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;

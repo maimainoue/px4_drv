@@ -143,7 +143,17 @@ int TorneDevice::Init()
 		&TorneDevice::CardSleepCallback,
 		&TorneDevice::CardNowCallback,
 	};
+	/* カードの検出とリセットだけが使う。転送ごとに、カードの操作の絶対期限を守る (ポンプ、選局、電源断には及ぼさない)。 */
+	static const struct mb86_ops card_ops = {
+		&TorneDevice::CardControlCallback,
+		&TorneDevice::SleepCallback,
+		&TorneDevice::NowCallback,
+		&TorneDevice::LogCallback,
+		nullptr,
+		nullptr,
+	};
 	mb86_bridge_init(&bridge_, &ops, this);
+	mb86_bridge_init(&card_bridge_, &card_ops, this);
 	torne_card_port_init(&card_port_, &card_io_ops, this);
 
 	/*
@@ -305,7 +315,7 @@ int TorneDevice::DetectCard(bool &detected)
 		return -ENODEV;
 	bool present = false;
 	/* torne は IRQ bit10 が立っていないとき挿入 (極性の反転は記述子 mb86_torne_target 側) */
-	const int ret = mb86_card_detect(&bridge_, &mb86_torne_target, &present);
+	const int ret = mb86_card_detect(&card_bridge_, &mb86_torne_target, &present);
 	detected = present;
 	return ret;
 }
@@ -313,7 +323,7 @@ int TorneDevice::DetectCard(bool &detected)
 int TorneDevice::ResetCard()
 {
 	/* リセットは torne 専用列 (共通の mb86_card_reset は使わない) */
-	return card_open_ ? mb86_torne_card_reset(&bridge_) : -ENODEV;
+	return card_open_ ? mb86_torne_card_reset(&card_bridge_) : -ENODEV;
 }
 
 int TorneDevice::SetCardBaudrate(std::uint32_t baudrate)
@@ -360,6 +370,25 @@ int TorneDevice::ControlCallback(void *context, u8 request_type, u16 value,
 {
 	return static_cast<TorneDevice *>(context)->Control(request_type, value,
 							    index, buffer, length, timeout_ms);
+}
+
+/*
+ * カードの検出とリセットの制御転送。SetCardIoTimeout() が設定した絶対期限 (card_port_ と共有) までの残り時間を超えて待たない。
+ * 期限を過ぎてから終わった転送も、torne_card_port の読み書きと同じく時間切れとして扱う。
+ */
+int TorneDevice::CardControlCallback(void *context, u8 request_type, u16 value,
+	u16 index, void *buffer, u16 length, unsigned int timeout_ms)
+{
+	auto *device = static_cast<TorneDevice *>(context);
+	const u64 now = msg_now_ms();
+	const u64 deadline = device->card_port_.deadline_ms;
+	if (now >= deadline)
+		return -ETIMEDOUT;
+	const auto timeout = static_cast<unsigned int>((std::min<u64>)(timeout_ms, deadline - now));
+	const int ret = device->Control(request_type, value, index, buffer, length, timeout);
+	if (ret >= 0 && msg_now_ms() >= deadline)
+		return -ETIMEDOUT;
+	return ret;
 }
 
 int TorneDevice::Control(u8 request_type, u16 value, u16 index,
@@ -585,6 +614,9 @@ int TorneDevice::StartUsbStream()
 	if (streaming_)
 		return stream_failed_ ? -EIO : 0;
 	stream_failed_ = false;
+	/* 再選局での再開は StreamBuffer::Start() を通らないため、前の受信で通知した失敗をここで解除する */
+	if (buffer_)
+		buffer_->ClearStreamFailure();
 	/* 選局の直後は、ロックから一定の時間が経つまで待つ (ロックしていない搬送波は待たない) */
 	if (lock_seen_) {
 		const auto until = lock_time_ + std::chrono::milliseconds(kLockSettleMs);
@@ -715,7 +747,6 @@ void TorneDevice::PumpThread()
 			}
 			continue;
 		}
-		errors = 0;
 		ring_pos = (ring_pos + packets * kPumpPacketBytes) % MB86_TORNE_RING_SIZE;
 		const u32 floor_pos = ring_pos / MB86_TORNE_RING_UNIT * MB86_TORNE_RING_UNIT;
 		if (floor_pos != rptr) {
@@ -729,6 +760,8 @@ void TorneDevice::PumpThread()
 			}
 			rptr = floor_pos;
 		}
+		/* 読み出し位置の更新だけが失敗し続ける場合も上限に達するよう、更新まで成功してから解除する */
+		errors = 0;
 		/*
 		 * 制御転送のロックを待っているスレッド (カードの操作など) が居れば、少し眠って譲る。
 		 * 郵便受けの転送は 1 つずつ完結するが、データが流れている間ポンプは眠らずに
@@ -831,9 +864,13 @@ int TorneDevice::Receiver::PrepareTune()
 
 int TorneDevice::Receiver::SetFrequency()
 {
-	const bool resume = parent_.streaming_;
+	/*
+	 * 再開の要否は受信の要求 (SetCapture) で判断する。streaming_ で判断すると、再開に一度失敗した後の選局が成功しても
+	 * 受信が始まらず、チューナーを開き直すまで読み出し側が待ち続ける (カーネル版の stream_requested と同じ契約)。
+	 */
+	const bool resume = parent_.buffer_started_;
 	int ret = 0;
-	if (resume)
+	if (parent_.streaming_)
 		ret = parent_.StopUsbStream();
 	if (!ret && parent_.buffer_ && !parent_.buffer_->Purge(parent_.deadline_))
 		ret = -EIO;

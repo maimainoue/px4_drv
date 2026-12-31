@@ -63,6 +63,8 @@ private:
 
 	static int ControlCallback(void *context, u8 request_type, u16 value,
 		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
+	static int CardControlCallback(void *context, u8 request_type, u16 value,
+		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
 	static int LockCallback(void *context);
 	static void UnlockCallback(void *context);
 	static void SleepCallback(void *context, unsigned int milliseconds);
@@ -115,6 +117,7 @@ private:
 	std::unique_ptr<Receiver> receiver_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
 	struct mb86_bridge bridge_ = {};
+	struct mb86_bridge card_bridge_ = {};	/* カードの検出とリセット用。機材内プログラムの状態は持たない */
 	struct torne_card_port card_port_ = {};
 	struct torne_framer framer_ = {};
 	struct itedtv_bus stream_bus_ = {};

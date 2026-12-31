@@ -58,6 +58,8 @@ private:
 
 	static int ControlCallback(void *context, u8 request_type, u16 value,
 		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
+	static int CardControlCallback(void *context, u8 request_type, u16 value,
+		u16 index, void *buffer, u16 length, unsigned int timeout_ms);
 	static void SleepCallback(void *context, unsigned int milliseconds);
 	static u64 NowCallback(void *context);
 	static void LogCallback(void *context, int level, const char *format, ...);
@@ -87,6 +89,11 @@ private:
 	 * 1 転送ずつの組なので、組の間は保持しない。カードの転送は、ポンプの転送の合間に入れる。
 	 */
 	std::timed_mutex control_mutex_;
+	/*
+	 * 制御転送のロックを待っているスレッドの数。ロックを取りに行く間だけ数え、保持中は数えない。
+	 * ポンプは、待っているスレッドが居れば周回の終わりに短く眠って譲る。
+	 */
+	std::atomic<int> control_waiters_{0};
 	std::mutex card_uart_mutex_;
 	/*
 	 * OpenCard() と CloseCard() を直列化する。CloseCard() の電源断が済む前に次のセッションが開いて電源を入れると、
@@ -97,6 +104,7 @@ private:
 	std::unique_ptr<Receiver> receiver_;
 	std::shared_ptr<ReceiverBase::StreamBuffer> buffer_;
 	struct mb86_bridge bridge_ = {};
+	struct mb86_bridge card_bridge_ = {};	/* カードの検出とリセット用。機材内プログラムの状態は持たない */
 	struct torne_card_port card_port_ = {};
 	struct torne_framer framer_ = {};
 	struct itedtv_bus stream_bus_ = {};
