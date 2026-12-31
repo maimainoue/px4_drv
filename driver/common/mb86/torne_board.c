@@ -229,8 +229,13 @@ int mb86_torne_cap_run(struct mb86_bridge *b)
 	}
 	if (!ret)
 		ret = mb86_write32(b, 0xfdbd08, 0x00ff6000);
+	/*
+	 * EP モード (ビット 16+n: EPn を DMA で使う、ビット n: EPn の割り込み)。
+	 * ポンプは CPU から EP1 の FIFO へ書くので、EP1 (ビット 17) は DMA にしない。
+	 * DMA のままだと、他の機器と USB を共有して送出が詰まったときに、512 バイトのパケットが消えて連続性エラーになる。
+	 */
 	if (!ret)
-		ret = mb86_write32(b, 0xfdbc14, 0x00060030);	/* EP モード */
+		ret = mb86_write32(b, 0xfdbc14, 0x00040030);
 	if (!ret)
 		ret = write_list(b, cap_run, sizeof(cap_run) / sizeof(cap_run[0]));
 	return ret;

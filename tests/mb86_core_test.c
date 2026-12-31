@@ -1638,6 +1638,8 @@ static void test_torne_board_frontend(void)
 	CHECK(trd32(0xd01044) == 0x00bc0000);
 	CHECK(mb86_torne_cap_run(&bridge_t) == 0);
 	CHECK(trd32(0xd02010) == 0x02000000);
+	/* CPU から FIFO へ書くので、EP1 を DMA モード (ビット 17) にしない */
+	CHECK((trd32(0xfdbc14) & 0x20000) == 0);
 	twr32(0xd02038, MB86_TORNE_RING_SIZE + 192);
 	{
 		u32 pos = 0;
