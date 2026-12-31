@@ -65,9 +65,8 @@ WinUSB ドライバーは `winusb/pkg/inf/I-ODATA-GV-MVP-FZ.inf` で 5 機種
 | カード | `driver/common/mb86/mb86_card.c` と `driver/common/torne/torne_card.c` | 検出と電源列は共通層、UART の枠組みと T=1 は torne_card_port の受け口経由で SmartCard へつなぐ。物理カードをそのまま扱う |
 
 差し替え前の経路が使っていた `driver/common/fz/` と
-`host/devices/fz_card_link.*` は、自動試験 (fz_core_test /
-fz_card_link_test) が参照するため、ファイル自体は残してあります。
-どちらの経路からも使いません。INI の `FzStreamMode` /
+`host/devices/fz_card_link.*` は、どの経路からも使われなくなったため、
+自動試験 (fz_core_test / fz_card_link_test) と合わせて削除しました。INI の `FzStreamMode` /
 `FzIdleFirmware` / `FzTrcFirmware` も差し替え前の設定で、互換のため
 キーが残っていても読みません。
 
@@ -184,13 +183,15 @@ Debian 12 の VM に USB パススルーし、Linux のユーザー空間のホ�
 ### 自動試験
 
 - `mb86_fz_cpp_link_test`: MB86 共通層とホストの C++ 実装のリンク確認
-- `fz_core_test`: 差し替え前の経路の共通層 (`driver/common/fz/`) の
+- `mb86_core_test`: MB86 共通層の、模擬機材での試験
+- `torne_framer_test`: 192 バイト単位から 188 バイトの TS への切り出しの試験
+- `fz_core_test` (削除済み): 差し替え前の経路の共通層の
   試験。鍵導出、セキュアコマンドと応答の復号、周期対の導出、中継の
   暗号化、TS の復号を、実機確認したゴールデンベクタと照合
   (279 チェック)。中継応答の機器形式の形も固定しています
-- `fz_card_link_test`: 差し替え前の経路の T=1 エミュレーション
+- `fz_card_link_test` (削除済み): 差し替え前の経路の T=1 エミュレーション
 - `device_parity_test`: 両 INI の定義の一致
-- 全体: ctest 56/56
+- 全体: ctest 56/56 (差し替え前の試験を含む、当時の件数)
 
 ### 実機
 

@@ -56,7 +56,7 @@ USB の切断のときは機材へ書けないため、戻す操作は行いま�
 3. 選局: 続く 18 件を再生します。このうち、チャンネルで変わるのは 1 件の 2 バイトだけで、チューナーのレジスタ `0x14` (下位) と `0x15` (上位) に、`周波数 [MHz] × 64` の整数部を書きます (13ch、25ch、30ch の記録の比較で確認)。
 4. ロックの判定: 復調器の `(0x80 & 0x28) == 0` かつ `(0xB0 & 0x0F) >= 8` (他機種の `tc90522_is_signal_locked` と同じ判定)。選局の書き込みの後、約 0.4〜0.5 秒でロックします。
 
-前面の表 (76 件) は `driver/common/mb86/xz_fe_tables_gen.h` です。値は `driver/common/xz/xz_fe_tables_gen.h` (`tools/xz_fe_trace.inc` から `tools/gen_xz_fe_tables.py` で生成) と全件一致することを確認しています。
+前面の表 (76 件) は `driver/common/mb86/xz_fe_tables_gen.h` です。`tools/xz_fe_trace.inc` から `tools/gen_xz_fe_tables.py` で生成します。
 
 **前面の項目を減らす最小化は成立しませんでした。** 経緯を「この確認で見つけて直した不具合」に書きます。
 
@@ -95,7 +95,7 @@ PIX-DT295 の構成に倣い、`operation_lock` → `card_uart_lock` → `contro
 
 ## 実装元と権利
 
-- コードは `px4_drv` の GPL-2.0-only の新規ファイルです (カーネルとユーザーランドホストのどちらも `driver/common/mb86/` の `xz_target`、`xz_mailbox`、`xz_board`、`xz_frontend` を使い、カーネル側は `driver/linux/xz_device.[ch]`、ホスト側は `host/devices/xz_device.*` です。`driver/common/xz/` は自動試験が参照するため残してあります)。機材内の FR30 のプログラムは recmb86 で実証したもので、機械語は `tools/fr30/xz_body.s` と `tools/fr30/xz_stub.s` から生成します (`tools/fr30/gen_mb86_xz_program.py`、生成物が recmb86 の本体とバイト一致することを確認済み)。
+- コードは `px4_drv` の GPL-2.0-only の新規ファイルです (カーネルとユーザーランドホストのどちらも `driver/common/mb86/` の `xz_target`、`xz_mailbox`、`xz_board`、`xz_frontend` を使い、カーネル側は `driver/linux/xz_device.[ch]`、ホスト側は `host/devices/xz_device.*` です。差し替え前の `driver/common/xz/` は、どの経路からも使われなくなったため、自動試験と合わせて削除しました)。機材内の FR30 のプログラムは recmb86 で実証したもので、機械語は `tools/fr30/xz_body.s` と `tools/fr30/xz_stub.s` から生成します (`tools/fr30/gen_mb86_xz_program.py`、生成物が recmb86 の本体とバイト一致することを確認済み)。
 - SoC の初期化の値と、前面の I2C の列は、ファームウェア (mAgicVISION が再配布する `firmware.bin`) の動作を、実機で観察して得た**事実** (アドレス、値、順序) です。観察の方法は 2 つで、(a) 常駐プログラムのレジスタの表のデータを読む、(b) 常駐プログラムの RAM 上のコピーに記録の処理を足して、I2C の通信を記録する、です (機材の ROM とファームウェアの配布物は変更していません)。**ファームウェアの機械語は取り込んでいません。**
 - boot0 の署名の位置と、窓の即値の位置は、mAgicVISION の MIT ライセンスの部分と、実機の boot0 の逆アセンブルで確認しました。GPL の部分は、事実の確認にとどめています。
 - 取り込みブロックの設定は `torne` の実装 (GPL) の配置を出発点にし、ファームウェアの設定関数の値 (`0xD01004 = 0x04000000`、`0xD0108C = 0xFFFFFFFF`) に合わせました。`torne` 流の値では、TS ではないデータが流れました。
@@ -193,7 +193,7 @@ Linux のカーネル側は、`driver/common/xz/` から、FZ や PIX-DT295 と�
 | カード (`px4card_test`) | ATR が一致し、往復 25 回で失敗 0 |
 | `rmmod` 後の復元 | ユーザー空間の試験で、起動直後の照合を含む全項目が成功 |
 
-これより後の「検証」の節のうち、この差し替えより前の日付の記録は、差し替え前の実装 (`driver/common/xz/`) での結果です。
+これより後の「検証」の節のうち、この差し替えより前の日付の記録は、差し替え前の実装 (`driver/common/xz/`、削除済み) での結果です。
 
 ## 検証
 
@@ -231,7 +231,7 @@ Linux のカーネル側は、`driver/common/xz/` から、FZ や PIX-DT295 と�
 
 カードの往復が約 91 ms と長い行は、試験ツールが「途切れるまで待つ」方式のためで、ドライバの値ではありません。
 
-共通層は、機材を模擬した自動試験 (`tests/xz_core_test.c`、`tests/xz_card_uart_test.c`) で、識別 (別の版や使用済みの機材に何も書かない)、書き込みが 4 バイト・読み出しが 64 バイトを超えないこと、SoC の値、I2C の通信と失敗、前面の表と周波数の差し替え、取り込みの書き込み順序、hook の導入と復元 (どの転送が失敗しても元へ戻る)、ポンプの引数と結果の判定を確認しています。コードを意図的に壊した変異 (23 通り) を、すべて検出できることも確認しました。
+差し替え前の実装は、機材を模擬した自動試験で、識別 (別の版や使用済みの機材に何も書かない)、書き込みが 4 バイト・読み出しが 64 バイトを超えないこと、SoC の値、I2C の通信と失敗、前面の表と周波数の差し替え、取り込みの書き込み順序、hook の導入と復元 (どの転送が失敗しても元へ戻る)、ポンプの引数と結果の判定を確認しました。コードを意図的に壊した変異 (23 通り) を、すべて検出できることも確認しました。現行の MB86 共通層の自動試験は `tests/mb86_core_test.c` です。
 
 ### この確認で見つけて直した不具合と、訂正
 
@@ -261,7 +261,7 @@ Windows の USB 層 (WinUSB) は、書き込み (OUT) の制御転送でも書�
 ### 実機のホストでの追加確認 (2026-11-21)
 
 Debian 13 (カーネル 6.12.117、デバッグ用の設定なし) の実機のホスト (仮想マシンを使わない) で、このリポジトリの `px4_drv` をビルドして読み込み、GV-MVP/XZ2 1 台を確認しました。
-共通層の自動試験は、Linux (gcc)、Windows (MSVC v143 の x64 と x86) とも通り、`xz_core_test` は 718 件、失敗 0 でした。
+差し替え前の共通層の自動試験は、Linux (gcc)、Windows (MSVC v143 の x64 と x86) とも通り、`xz_core_test` は 718 件、失敗 0 でした。
 
 - probe が通り、`/dev/xzvideo0` として登録されました。
 - UHF 13、16、21、22、25、27、30ch で選局でき、約 17.2 Mbps、同期ずれ、TEI、連続性エラーとも 0 でした。
@@ -325,10 +325,12 @@ Debian 13 (カーネル 6.12.117、デバッグ用の設定なし) の実機の�
 自動試験は、機材なしで実行できます。
 
 ```bash
-gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/xz tests/xz_core_test.c \
-    driver/common/xz/xz_{link,board,frontend,program}.c -o xz_core_test && ./xz_core_test
-gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/torne -I driver/common/xz tests/xz_card_uart_test.c \
-    driver/common/xz/xz_card.c driver/common/torne/torne_card.c -o xz_card_uart_test && ./xz_card_uart_test
+gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/mb86 tests/mb86_core_test.c \
+    driver/common/mb86/*.c -o mb86_core_test && ./mb86_core_test
+gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/torne tests/torne_framer_test.c \
+    driver/common/torne/torne_framer.c -o torne_framer_test && ./torne_framer_test
+gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/torne tests/torne_card_uart_test.c \
+    driver/common/torne/torne_card.c -o torne_card_uart_test && ./torne_card_uart_test
 ```
 
 機材内プログラムと前面の表の元は、次のとおりです。
@@ -337,9 +339,7 @@ gcc -Wall -Wextra -fsanitize=address,undefined -I driver/common/torne -I driver/
 |---|---|
 | `tools/fr30/xz_body.s`、`tools/fr30/xz_stub.s` | MB86 共通層の機材内プログラム (FR30) の元。組み立てた機械語が `driver/common/mb86/xz_program_gen.h` |
 | `tools/fr30/gen_mb86_xz_program.py` | 組み立てた機械語を、`xz_program_gen.h` の C の配列にする |
-| `tools/fr30/xz_e3.s` | 旧 xz 層の機材内のプログラム (FR30) の元。`fr30-elf-as` などで組み立てた機械語が `xz_program_gen.h` |
-| `tools/fr30/gen_xz_program.py` | 組み立てた機械語を、`xz_program_gen.h` の C の配列にする |
 | `tools/xz_fe_trace.inc` | mAgicVISION ファームウェアが前面へ送った I2C の通信の記録 (観察した事実) |
-| `tools/gen_xz_fe_tables.py` | 上の記録の書き込みから、前面の表 `xz_fe_tables_gen.h` を作る |
+| `tools/gen_xz_fe_tables.py` | 上の記録の書き込みから、前面の表 `driver/common/mb86/xz_fe_tables_gen.h` を作る |
 
 受信は、`PTX_SET_CHANNEL` の `freq_no` に、UHF の物理チャンネル + 50 を渡します (例: UHF 25ch は 75)。
