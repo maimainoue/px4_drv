@@ -38,8 +38,14 @@ static u8 reverse_bits(u8 v)
 
 void hz2w_card_init(struct hz2w_card *card, struct asv5211_bridge *bridge)
 {
+	hz2w_card_init_addr(card, bridge, HZ2W_ASIE_ADDR);
+}
+
+void hz2w_card_init_addr(struct hz2w_card *card, struct asv5211_bridge *bridge, u8 addr)
+{
 	memset(card, 0, sizeof(*card));
 	card->bridge = bridge;
+	card->addr = addr;
 }
 
 void hz2w_card_discard(struct hz2w_card *card)
@@ -85,12 +91,12 @@ static void sleep_ms(struct hz2w_card *card, unsigned int ms)
 
 static int wr(struct hz2w_card *card, u8 reg, u8 value)
 {
-	return asv5211_reg_write(card->bridge, HZ2W_ASIE_ADDR, reg, value);
+	return asv5211_reg_write(card->bridge, card->addr, reg, value);
 }
 
 static int rr(struct hz2w_card *card, u8 reg, u8 *value)
 {
-	return asv5211_reg_read(card->bridge, HZ2W_ASIE_ADDR, reg, value);
+	return asv5211_reg_read(card->bridge, card->addr, reg, value);
 }
 
 /* 要求 0x1a は呼ぶたびに新しい 16 バイトを返す。ガード付きの操作の前に取り直す。 */
@@ -116,7 +122,7 @@ static int guarded_write(struct hz2w_card *card, u8 reg, u8 value)
 		return -EINVAL;
 	r = (u8)((card->bridge->ops->now_ms(card->bridge->priv) ^ 0xcd) + card->guard_seed++);
 	e = (u8)(value ^ guard_table[r & 15] ^ card->nonce[r >> 4]);
-	ret = asv5211_ctl_in(card->bridge, 0x1c, (u16)(HZ2W_ASIE_ADDR | (reg << 8)),
+	ret = asv5211_ctl_in(card->bridge, 0x1c, (u16)(card->addr | (reg << 8)),
 			  (u16)(e | ((r ^ e) << 8)), buf, 2);
 	if (ret)
 		return ret;
@@ -132,7 +138,7 @@ static int guarded_read(struct hz2w_card *card, u8 reg, u8 *value)
 
 	if (!card->nonce_valid)
 		return -EINVAL;
-	ret = asv5211_ctl_in(card->bridge, 0x1b, (u16)(HZ2W_ASIE_ADDR | (reg << 8)), 0, buf, 3);
+	ret = asv5211_ctl_in(card->bridge, 0x1b, (u16)(card->addr | (reg << 8)), 0, buf, 3);
 	if (ret)
 		return ret;
 	if (buf[0] != 1)
