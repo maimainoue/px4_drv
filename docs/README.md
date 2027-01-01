@@ -89,5 +89,5 @@
 | [20261119_linux_userland_host.md](20261119_linux_userland_host.md) | macOS 版のホスト (`libusb`) を Linux でもビルドして動かす構成 (`PX4_USERLAND` マクロ) と、DT295 での確認結果 |
 | [20261121_linux_other_kernels_validation.md](20261121_linux_other_kernels_validation.md) | Linux の別カーネル版 (Debian 12 のカーネル 6.1、Ubuntu 24.04 のカーネル 6.8) での検証 (QEMU の仮想マシンへ 10 台を USB パススルー。ビルド、DKMS、開始と停止、`kill -9`、`unbind`、`rmmod` と `insmod`、10 機材の 10 分の同時受信) |
 | [20270101_mb86_retune_stale_ts.md](20270101_mb86_retune_stale_ts.md) | Linux の CECH-ZD1 J、GV-MVP/XZ 系、GV-MVP/FZ 系、PIX-DT295 で、受信中の再選局の後に前のチャンネルの TS が読み出される不具合の修正 |
-| [20270101_linux_retune_stale_ts.md](20270101_linux_retune_stale_ts.md) | 同じ不具合の、GV-MVP/HZ2W、QRS-UT100B、TBS 5530、Astrometa T2hybrid、PX4 系での修正と、ISDB-C の共通の処理の修正 |
+| [20270101_linux_retune_stale_ts.md](20270101_linux_retune_stale_ts.md) | 同じ不具合の、GV-MVP/HZ2W、QRS-UT100B、TBS 5530、Astrometa T2hybrid、PX4 系、GV-MACTV での修正と、ISDB-C の共通の処理の修正 |
 | [tools.md](tools.md) | 確認用ツール (`tools/`) の使い方: `ptx_tei_monitor` (長時間の受信を一定間隔で集計)、`ptx_chrdev_test` (1 回の受信の集計、TS の保存)、`px4card_test` (内蔵カードリーダーの試験)。選局のオプション、集計の仕様、終了コード |
