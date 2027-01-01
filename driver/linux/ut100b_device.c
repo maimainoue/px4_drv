@@ -480,8 +480,12 @@ static int ut100b_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params 
 	}
 	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う */
 	resume = device->streaming;
-	if (resume)
+	if (resume) {
 		ut100b_stop_stream(device);
+		/* 止めるまでに溜まった未読の TS は前のチャンネルのものなので、次の read() で捨てさせる。
+		 * 再開の後に記録すると、新しいチャンネルの TS まで捨てる */
+		ptx_chrdev_discard_pending(chrdev);
+	}
 	device->lock_seen = false;
 	ret = ut100b_bus_lock(device);
 	if (!ret) {

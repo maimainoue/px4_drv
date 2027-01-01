@@ -69,4 +69,4 @@ PIX-DT195 (`dt295_device.c` を PIX-DT295 と共用) も、検査付きの仮想
 
 - GV-MVP/FZ、GV-MVP/FZ-LO、GV-DTX051 の実機。`fz_device.c` を GV-MVP/FZ/WH と共用します。
 - 30 分以上の受信と、受信中の USB の抜去。
-- 他の機種の同じ条件。GV-MVP/HZ2W、TBS 5530、Astrometa T2hybrid、PX4 系は [20270101_linux_retune_stale_ts.md](20270101_linux_retune_stale_ts.md) に記録し、残りは [Issue #62](https://github.com/maimainoue/px4_drv/issues/62) にまとめています。
+- 他の機種の同じ条件。GV-MVP/HZ2W、QRS-UT100B、TBS 5530、Astrometa T2hybrid、PX4 系は [20270101_linux_retune_stale_ts.md](20270101_linux_retune_stale_ts.md) に記録し、残りは [Issue #62](https://github.com/maimainoue/px4_drv/issues/62) にまとめています。
