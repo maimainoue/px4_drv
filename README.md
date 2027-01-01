@@ -22,7 +22,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 | PIXELA PIX-DT195 (`06b8:103a`) <br> PIXELA PIX-DT295 <br> (Rev.01`06b8:103b` / Rev.02`06b8:105c`) | ISDB-T <br> (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/XZ / XZ2 / XZ3 <br> (`04bb:0530`) | ISDB-T <br> (ISDB-S未実装) | 1 (T/S 共用) | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/HZ2W <br> (`04bb:0526`、起動前:`1738:5211`) | ISDB-T | 2 | ○ | △ | △ | △ |
-| I-O DATA GV-MACTV <br> (`04bb:0523`、起動前:`1738:5211`) | ISDB-T | 1 | ○ | △ | — | — |
+| I-O DATA GV-MACTV <br> (`04bb:0523`、起動前:`1738:5211`) | ISDB-T | 1 | ○ | △ | △ | △ |
 | I-O DATA GV-MVP/FZ (`04bb:0533`) <br> I-O DATA GV-MVP/FZ/WH (`04bb:0539`) <br> I-O DATA GV-MVP/FZ-LO (`04bb:053e`) <br> I-O DATA GV-M2TV (`04bb:053a`) <br> I-O DATA GV-DTX051 (`04bb:053d`) | ISDB-T | 1 | △ | △ | △ | △ |
 | Quixun QRS-UT100B <br> (`3275:7020`、起動前:`1738:5211`) | ISDB-T | 1 | ○ | △ | △ | △ |
 | TurboSight TBS 5530 (`734c:5530`) | ISDB-T / ISDB-C <br> (J.83B は未実装、BS/CS は非対応) | 1 (T / C 共用) | — | △ | △ | △ |

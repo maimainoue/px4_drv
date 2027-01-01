@@ -17,6 +17,7 @@
 #include "asv5211_loader_device.hpp"
 #include "hz2w_device.hpp"
 #include "ut100b_device.hpp"
+#include "mactv_device.hpp"
 #include "dth11_device.hpp"
 #include "dt181_device.hpp"
 #include "fz_device.hpp"
@@ -49,6 +50,7 @@ constexpr TypeEntry kTypes[] = {
 	{ DeviceType::HZ2W, L"HZ2W" },
 	{ DeviceType::ASV5211, L"ASV5211" },
 	{ DeviceType::UT100B, L"UT100B" },
+	{ DeviceType::MACTV, L"MACTV" },
 	{ DeviceType::DTH11, L"DTH11" },
 	{ DeviceType::DT181, L"DT181" },
 	{ DeviceType::FZ, L"FZ" },
@@ -128,6 +130,9 @@ CreatedDevice CreateDevice(DeviceType type, const std::wstring &path,
 	case DeviceType::UT100B:
 		/* 地上波 1 受信機と内蔵カード。warm (3275:7020) だけ。cold は ASV5211 の定義が firmware を送る。 */
 		return Make<Ut100bDevice>(path, definition, index, receiver_manager);
+	case DeviceType::MACTV:
+		/* 地上波 1 受信機と内蔵カード。warm (04bb:0523) だけ。cold は ASV5211 の定義が firmware を送る。 */
+		return Make<MactvDevice>(path, definition, index, receiver_manager);
 	case DeviceType::DTH11:
 		/* 地上波 1 受信機。device モードだけ (この機体は raw モードを受け付けない)。資格情報は利用者の CoBDACom.dll から読む。 */
 		return Make<Dth11Device>(path, definition, index, receiver_manager);

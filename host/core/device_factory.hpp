@@ -31,6 +31,7 @@ enum class DeviceType : std::uint32_t {
 	HZ2W,
 	ASV5211,
 	UT100B,
+	MACTV,
 	DTH11,
 	DT181,
 	FZ,

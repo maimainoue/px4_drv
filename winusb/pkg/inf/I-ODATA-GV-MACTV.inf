@@ -1,0 +1,38 @@
+; I-O DATA GV-MACTV: warm (04BB:0523, ASICEN ASV5211 + ASIE5606 + Sony SMT-MJ110)
+; The cold USB ID (1738:5211) is shared with other ASV5211 devices and is bound by ASICEN-ASV5211.inf.
+[Version]
+Signature="$Windows NT$"
+Class=Media
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%AuthorName%
+DriverVer=12/31/2026,26.12.31.00
+CatalogFile=px4_drv_winusb.cat
+
+[Manufacturer]
+%AuthorName%=MACTV_WinUSB,ntx86,ntamd64,ntarm64
+
+[MACTV_WinUSB.ntx86]
+%MACTV.DeviceDesc%=MACTV.DeviceInstall,USB\VID_04BB&PID_0523
+[MACTV_WinUSB.ntamd64]
+%MACTV.DeviceDesc%=MACTV.DeviceInstall,USB\VID_04BB&PID_0523
+[MACTV_WinUSB.ntarm64]
+%MACTV.DeviceDesc%=MACTV.DeviceInstall,USB\VID_04BB&PID_0523
+
+[MACTV.DeviceInstall]
+Include=winusb.inf
+Needs=WINUSB.NT
+AddProperty=MACTV.DeviceSetup.AddProperty
+[MACTV.DeviceInstall.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+[MACTV.DeviceInstall.HW]
+AddReg=MACTV.DeviceSetup.AddReg
+[MACTV.DeviceSetup.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{5966C373-3C13-474D-9DF6-A1E0048B8DBB}"
+
+[MACTV.DeviceSetup.AddProperty]
+{afd97640-86a3-4210-b67c-289c41aabe55},3,0x00000011,,0
+
+[Strings]
+AuthorName="px4_drv contributors"
+MACTV.DeviceDesc="I-O DATA GV-MACTV ISDB-T Receiver (WinUSB)"
