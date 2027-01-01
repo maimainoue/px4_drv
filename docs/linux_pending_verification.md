@@ -60,10 +60,10 @@ Linux 版も同じ復調器を同じ判定方法で扱っており、待機の�
 - 対象の機種 (PX-W3U4、PX-MLT5PE、ISDB2056 系、PX-M1UR、PX-S1UR など) で、受信中に別のプロセスがデバイスファイルを開いたまま unbind し、そのプロセスを終了させて、KASAN を有効にしたカーネルで報告が出ないことを確かめる
 - 複数チューナーの同時利用、通常の開閉、`rmmod` に退行がないことを確かめる
 
-### 受信中の再選局での未読の TS の破棄 (CECH-ZD1 J、PIX-DT295)
+### 受信中の再選局での未読の TS の破棄 (PIX-DT295)
 
 `torne_device.c`、`xz_device.c`、`fz_device.c`、`dt295_device.c` は、受信中の選局で、前のチャンネルの未読の TS を捨てるようになりました。
-GV-MVP/XZ 系と GV-MVP/FZ/WH では実機で確認しましたが、CECH-ZD1 J と PIX-DT295 では確認していません ([20270101_mb86_retune_stale_ts.md](20270101_mb86_retune_stale_ts.md))。
+GV-MVP/XZ 系、GV-MVP/FZ/WH、CECH-ZD1 J では実機で確認しましたが、PIX-DT295 では確認していません ([20270101_mb86_retune_stale_ts.md](20270101_mb86_retune_stale_ts.md))。
 
 確認すること。
 
