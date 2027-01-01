@@ -61,7 +61,7 @@ static void test_sha256(void)
 	/* 1 バイトずつ流しても一括と同じになること */
 	sha256_init(&ctx);
 	for (i = 0; i < 3; i++)
-		sha256_update(&ctx, "abc" + i, 1);
+		sha256_update(&ctx, &"abc"[i], 1);
 	sha256_final(&ctx, digest);
 	CHECK(!memcmp(digest, expect_abc, 32));
 }
@@ -85,7 +85,7 @@ static void test_md5(void)
 
 	md5_init(&ctx);
 	for (i = 0; i < 3; i++)
-		md5_update(&ctx, "abc" + i, 1);
+		md5_update(&ctx, &"abc"[i], 1);
 	md5_final(&ctx, digest);
 	CHECK(!memcmp(digest, expect_abc, 16));
 }
