@@ -72,7 +72,7 @@ PIX-DT295 と GV-MVP/XZ は、Linux、Windows、macOS (Intel Mac、macOS 11) の
 	- GV-MVP/XZ (ISDB-T と内蔵カードのみ・実験的。Linux、Windows、macOS (Intel Mac) で確認済み。実機確認は GV-MVP/XZ2 の 1 台と、macOS での GV-MVP/XZ の 1 台。詳細は [XZ の別紙](devices/xz.md))
 	- GV-MVP/FZ (`04bb:0533`) / GV-MVP/FZ/WH (`04bb:0539`) / GV-MVP/FZ-LO (`04bb:053e`) / GV-DTX051 (`04bb:053d`) (ISDB-T のみ・実験的。ユーザーランドホストと Linux のカーネルドライバ (boot0 直接方式) で扱う。詳細は [FZ の別紙](devices/fz.md))
 	- GV-M2TV (`04bb:053a`) (ISDB-T のみ・実験的。カーネルドライバとユーザーランドホストで扱う。ホストは実機未確認。詳細は [FZ の別紙](devices/fz.md))
-	- GV-MACTV (`04bb:0523`) (ISDB-T のみ・実験的。Linux のカーネルモジュールで扱う。詳細は [GV-MACTV の別紙](devices/mactv.md))
+	- GV-MACTV (`04bb:0523`) (ISDB-T のみ・実験的。カーネルドライバとユーザーランドホストで扱う。ホストの実機確認は Linux のみ。詳細は [GV-MACTV の別紙](devices/mactv.md))
 
 - TurboSight
 

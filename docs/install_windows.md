@@ -50,6 +50,7 @@ certutil.exe -addstore TrustedPublisher ".\px4_drv_winusb.cer"
 - I-O DATA GV-MVP/XZ: `BonDriver_XZ` (実験的、ISDB-T のみ。起動直後の機材だけが対象)
 - I-O DATA GV-MVP/HZ2W: `BonDriver_HZ2W` (実験的、ISDB-T 2 系統。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く。Windows の実機で確認した)
 - Quixun QRS-UT100B: `BonDriver_UT100B` (実験的、ISDB-T のみ。HZ2W 用の firmware を、`DriverHost_PX4.ini` の `Type="ASV5211"` の定義 (`Asv5211Firmware`) のとおりに置く)
+- I-O DATA GV-MACTV: `BonDriver_MACTV` (実験的、ISDB-T のみ。firmware は QRS-UT100B と同じ置き方で、純正の firmware を使う場合は `Asv5211BootIndex` を `0x538d` にする。Windows の実機は未確認)
 - BUFFALO DT-H11/U2: `BonDriver_DTH11` (実験的、ISDB-T のみ。device モードだけ。純正の `CoBDACom.dll` を利用者が用意して、`DriverHost_PX4.exe` と同じフォルダへ置く。[別紙](devices/dth11.md)を参照)
 - BUFFALO DT-H71/U2: `BonDriver_DTH71` (実験的、ISDB-T のみ。ISDB-S 側は未対応。device モードだけで、`CoBDACom.dll` の置き方は DT-H11/U2 と同じ。[別紙](devices/dth71.md)を参照)
 - Keian KTV-FSUSB2N / KTV-FSPCIE: `BonDriver_FSUSB2N` (実験的、ISDB-T 1 系統 (UHF 13〜62ch) と内蔵 B-CAS カード。ファームウェアは不要。`Keian-KTV-FSUSB2N.inf` を導入する。実機の確認範囲は [設計と実機確認](20261206_fsusb2n_receiver_design.md) を参照)

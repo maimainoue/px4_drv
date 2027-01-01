@@ -559,7 +559,6 @@ if(BUILD_TESTING)
     add_executable(ut100b_core_test
         "${REPO_ROOT}/tests/ut100b_core_test.c"
         "${DRIVER_DIR}/common/ut100b/ut100b_core.c"
-    "${DRIVER_DIR}/common/mactv/mactv_core.c"
         "${DRIVER_DIR}/common/asie5606/asie5606_stream.c"
         "${DRIVER_DIR}/common/asv5211/asv5211.c"
         "${DRIVER_DIR}/common/hz2w/hz2w_core.c"
