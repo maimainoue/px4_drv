@@ -527,8 +527,12 @@ static int hz2w_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *p
 	}
 	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う。受信の指定だけで、まだ始めていないときも、選局の後に始める。 */
 	resume = rx->streaming || READ_ONCE(rx->capture_enabled);
-	if (rx->streaming)
+	if (rx->streaming) {
 		hz2w_stop_stream(device, rx);
+		/* 止めるまでに溜まった未読の TS は前のチャンネルのものなので、次の read() で捨てさせる。
+		 * 再開の後に記録すると、新しいチャンネルの TS まで捨てる */
+		ptx_chrdev_discard_pending(chrdev);
+	}
 	rx->tuned = false;
 	ret = hz2w_bus_lock(device);
 	if (!ret) {

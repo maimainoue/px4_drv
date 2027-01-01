@@ -251,8 +251,12 @@ static int tbs5530_chrdev_tune(struct ptx_chrdev *chrdev,
 	}
 	/* 受信中の選局は、止めてから選局し、前のチャンネルの TS を引き継がずに再開する */
 	resume = device->streaming;
-	if (resume)
+	if (resume) {
 		tbs5530_stop_stream(device);
+		/* 止めるまでに溜まった未読の TS は前のチャンネルのものなので、次の read() で捨てさせる。
+		 * 再開の後に記録すると、新しいチャンネルの TS まで捨てる */
+		ptx_chrdev_discard_pending(chrdev);
+	}
 	if (params->system == PTX_ISDB_C_SYSTEM)
 		ret = tbs5530_demod_tune_isdbc(&device->demod, params->freq);
 	else
