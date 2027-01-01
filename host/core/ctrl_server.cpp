@@ -14,6 +14,22 @@ namespace px4 {
 
 namespace {
 
+/*
+ * 継承を使うコマンド構造体は標準レイアウト型ではなく、offsetof を直接使えない。
+ * ヘッダーと本体の間にも末尾にも詰め物が無いことを確かめ、ヘッダーの大きさに本体内の位置を足して求める。
+ */
+static_assert(sizeof(px4::command::CtrlParamsCmd) ==
+	      sizeof(px4::command::CtrlCmdHeader) + sizeof(px4::command::ParameterSet),
+	      "CtrlParamsCmd must not contain padding around param_set");
+static_assert(sizeof(px4::command::CtrlStatsCmd) ==
+	      sizeof(px4::command::CtrlCmdHeader) + sizeof(px4::command::StatSet),
+	      "CtrlStatsCmd must not contain padding around stat_set");
+
+constexpr std::size_t kParamNumOffset =
+	sizeof(px4::command::CtrlCmdHeader) + offsetof(px4::command::ParameterSet, num);
+constexpr std::size_t kStatNumOffset =
+	sizeof(px4::command::CtrlCmdHeader) + offsetof(px4::command::StatSet, num);
+
 #if defined(_WIN32)
 /* Windows の ReceiverInfo は wchar_t が2 byte のため、この大きさで全コマンドが収まる。 */
 constexpr std::size_t kCtrlBufferSize = 512;
@@ -174,7 +190,7 @@ bool CtrlServer::CtrlConnection::CheckCommandLength(const std::uint8_t *buf,
 	case px4::command::CtrlCmdCode::SET_PARAMS:
 		return check_variable(sizeof(px4::command::CtrlParamsCmd),
 				      sizeof(px4::command::Parameter),
-				      offsetof(px4::command::CtrlParamsCmd, param_set.num));
+				      kParamNumOffset);
 
 	case px4::command::CtrlCmdCode::TUNE:
 		return length >= sizeof(px4::command::CtrlTuneCmd);
@@ -188,7 +204,7 @@ bool CtrlServer::CtrlConnection::CheckCommandLength(const std::uint8_t *buf,
 	case px4::command::CtrlCmdCode::READ_STATS:
 		return check_variable(sizeof(px4::command::CtrlStatsCmd),
 				      sizeof(px4::command::Stat),
-				      offsetof(px4::command::CtrlStatsCmd, stat_set.num));
+				      kStatNumOffset);
 
 	default:
 		/* ヘッダーだけで完結するコマンドは冒頭の検査で足りる */
