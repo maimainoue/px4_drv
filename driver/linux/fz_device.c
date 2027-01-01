@@ -626,8 +626,12 @@ static int fz_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_params *par
 	/* 受信中の選局は、前のチャンネルの TS を引き継がないよう、いったん止めてから行う。
 	 * 再開の要否は受信の要求で判断する (再開に失敗しても、次の選局で再開を試す) */
 	resume = READ_ONCE(device->stream_requested);
-	if (resume)
+	if (resume) {
 		fz_stop_stream(device);
+		/* 止めるまでに溜まった未読の TS は前のチャンネルのものなので、次の read() で捨てさせる。
+		 * 再開の後に記録すると、新しいチャンネルの TS まで捨てる */
+		ptx_chrdev_discard_pending(chrdev);
+	}
 	device->lock_seen = false;
 	ret = mb86_fz_fe_tune_freq(&device->bridge, params->freq, &locked, &raw);
 	if (!ret && locked) {
