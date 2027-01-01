@@ -109,9 +109,16 @@ add_compile_definitions(
 add_compile_options(
     -Wno-multichar
     -Wno-deprecated-declarations
-    -Wno-nontrivial-memcall
     -Wno-switch
 )
+
+# 古い clang は -Wno-nontrivial-memcall を知らず、ファイルごとに警告を出すため、対応を確かめてから付ける。
+# 未知の -Wno-* は GCC では無視されて検査に通ってしまうので、-Wno- の付かない形で調べる。
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-Wnontrivial-memcall PX4_HAVE_WNONTRIVIAL_MEMCALL)
+if(PX4_HAVE_WNONTRIVIAL_MEMCALL)
+    add_compile_options(-Wno-nontrivial-memcall)
+endif()
 
 # Force-include misc_posix.h for all C++ translation units so that shared
 # winusb files (device_definition_set.cpp, etc.) get the MSVC safe-string
