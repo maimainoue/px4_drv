@@ -19,12 +19,30 @@ public:
 
 	bool Do(void *buffer, std::size_t &size) override
 	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		const char *value = calls_++ == 0 ? "OLD!" : "NEW!";
-		std::memcpy(buffer, value, 4);
+		std::unique_lock<std::mutex> lock(mutex_);
+		const bool refill = calls_++ != 0;
+		std::memcpy(buffer, refill ? "NEW!" : "OLD!", 4);
 		size = 4;
 		condition_.notify_all();
+		// 書き込みは済ませてから止める。返却前のバッファーを再利用する不具合は、止めている間も内容の変化で検出できる。
+		condition_.wait(lock, [&] { return !refill || !refills_held_; });
 		return true;
+	}
+
+	// 2 回目以降の Do() を完了させず、補充したデータがキューへ届く時点を試験側で決める。
+	void HoldRefills()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		refills_held_ = true;
+	}
+
+	void AllowRefills()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			refills_held_ = false;
+		}
+		condition_.notify_all();
 	}
 
 	bool WaitForCalls(int calls, std::chrono::milliseconds timeout)
@@ -37,6 +55,7 @@ private:
 	std::mutex mutex_;
 	std::condition_variable condition_;
 	int calls_ = 0;
+	bool refills_held_ = false;
 };
 
 class BlockingProvider final : public px4::IoQueue::IoProvider {
@@ -79,10 +98,14 @@ bool TestPurgeKeepsReturnedBufferUntilNextRead()
 {
 	TestProvider provider;
 	px4::IoQueue queue(px4::IoQueue::IoOperation::READ, provider, 4, 1, 1, 0);
+	// ReadBuffer() は返却済みバッファーを解放してからキューを調べるため、補充を止めないと、
+	// その間に届いた NEW! を受け取ることがあり、「空である」という確認がスレッドの実行順に左右される。
+	provider.HoldRefills();
 	if (!queue.Start())
 		return false;
 
 	if (!queue.WaitDataBuffer(std::chrono::milliseconds(1000))) {
+		provider.AllowRefills();
 		queue.Stop();
 		return false;
 	}
@@ -92,6 +115,7 @@ bool TestPurgeKeepsReturnedBufferUntilNextRead()
 	std::size_t remain = 0;
 	if (!queue.ReadBuffer(&buffer, size, remain, false) || size != 4 ||
 		std::memcmp(buffer, "OLD!", 4) != 0) {
+		provider.AllowRefills();
 		queue.Stop();
 		return false;
 	}
@@ -104,6 +128,7 @@ bool TestPurgeKeepsReturnedBufferUntilNextRead()
 	std::size_t next_size = 0;
 	std::size_t next_remain = 0;
 	const bool released_on_next_call = !queue.ReadBuffer(&next_buffer, next_size, next_remain, false);
+	provider.AllowRefills();
 	const bool next_available = queue.WaitDataBuffer(std::chrono::milliseconds(1000));
 	const bool next_read_succeeded = next_available && queue.ReadBuffer(&next_buffer, next_size, next_remain, false);
 	const bool next_read_is_new = next_read_succeeded && next_size == 4 && std::memcmp(next_buffer, "NEW!", 4) == 0;
@@ -113,6 +138,10 @@ bool TestPurgeKeepsReturnedBufferUntilNextRead()
 		std::cerr << "PurgeDataBuffer reused the buffer returned by ReadBuffer" << std::endl;
 	if (recycled && preserved)
 		std::cerr << "provider reused a returned buffer without overwriting it" << std::endl;
+	if (!released_on_next_call)
+		std::cerr << "ReadBuffer returned data before the provider completed a refill" << std::endl;
+	if (!next_read_is_new)
+		std::cerr << "the buffer released by ReadBuffer was not refilled with new data" << std::endl;
 	return preserved && !recycled && released_on_next_call && next_read_is_new;
 }
 
