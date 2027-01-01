@@ -31,11 +31,6 @@ struct ptx_tsmf_stream {
 	unsigned long wake_jiffies;
 	/* 時間で起こしたときは、read() が要求された量を待たずに、それまでに読めた分を返す */
 	atomic_t flush;
-	/*
-	 * 受信中の再選局の後、新しい搬送波の最初の出力を書き込む直前に、リングバッファの書き込みの累積量を
-	 * 旧データの境界として記録する (lock で保護する)。
-	 */
-	bool mark_boundary;
 };
 
 /* WinUSB 版の BonDriver が低レートの TS を途中まででも渡す間隔と同じ */
@@ -259,24 +254,11 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 	/*
 	 * 再選局の境界 (stale_pending と stale_end) は、リングの累積の書き込み量で表す。リセットで累積量が 0 に戻るため、
 	 * 境界を残すと、次の FD の read() が、空のリングで届かない古い境界まで捨てようとして、戻れなくなる。
-	 * TSMF の書き込み側 (別の受信機が稼働中の PXMLT では、この受信機を止めても動く) は、stream->lock の下で、
-	 * リセット前の累積量の読み取りから境界の公開までを行う。その途中で上のリセットが入ると、消した後に古い境界が公開されるため、
-	 * 境界の消去は同じ lock の下で、リセットの後に行う (リセットは眠るため、lock の中には入れられない)。
-	 * 消去の後に始まる書き込みは、リセット後の累積量 0 を読む。
+	 * 境界もリセットの後に消す。境界を記録するのは chrdev->lock を持つ選局と受信開始だけなので、消した後に古い境界が
+	 * 公開されることはない。
 	 */
-	if (chrdev->tsmf) {
-		struct ptx_tsmf_stream *stream = chrdev->tsmf;
-		unsigned long flags;
-
-		spin_lock_irqsave(&stream->lock, flags);
-		atomic_set(&chrdev->stale_pending, 0);
-		atomic_long_set(&chrdev->stale_end, 0);
-		stream->mark_boundary = false;
-		spin_unlock_irqrestore(&stream->lock, flags);
-	} else {
-		atomic_set(&chrdev->stale_pending, 0);
-		atomic_long_set(&chrdev->stale_end, 0);
-	}
+	atomic_set(&chrdev->stale_pending, 0);
+	atomic_long_set(&chrdev->stale_end, 0);
 
 	if (chrdev->ops && chrdev->ops->release)
 		ret = chrdev->ops->release(chrdev);
@@ -298,7 +280,10 @@ static int ptx_chrdev_release(struct inode *inode, struct file *file)
 	return ret;
 }
 
-/* mark が真のとき、リセットと同じロックの区間で境界の要求を立てる (別の区間にすると、その間に出力された TS まで旧データに含まれる) */
+/*
+ * mark が真のとき、ここまでにリングバッファへ書かれた TS を、次の read() に捨てさせる。リセットと同じロックの区間で記録し、
+ * 前の搬送波の出力が境界の後に残ることも、新しい搬送波の出力が境界の前に入ることもないようにする。
+ */
 static void ptx_chrdev_reset_tsmf(struct ptx_chrdev *chrdev, bool mark)
 {
 	struct ptx_tsmf_stream *stream = chrdev->tsmf;
@@ -310,17 +295,8 @@ static void ptx_chrdev_reset_tsmf(struct ptx_chrdev *chrdev, bool mark)
 			 chrdev->tsmf_stale_packets);
 	stream->wake_jiffies = jiffies;
 	atomic_set(&stream->flush, 0);
-	stream->mark_boundary = mark;
-	spin_unlock_irqrestore(&stream->lock, flags);
-}
-
-static void ptx_chrdev_set_mark_boundary(struct ptx_chrdev *chrdev, bool mark)
-{
-	struct ptx_tsmf_stream *stream = chrdev->tsmf;
-	unsigned long flags;
-
-	spin_lock_irqsave(&stream->lock, flags);
-	stream->mark_boundary = mark;
+	if (mark)
+		ptx_chrdev_discard_pending(chrdev);
 	spin_unlock_irqrestore(&stream->lock, flags);
 }
 
@@ -366,10 +342,11 @@ static int ptx_chrdev_wait_tsmf(struct ptx_chrdev *chrdev)
 
 	/*
 	 * ロック前のヘッダーを使わず、新しく選局した搬送波の TS を探す。
-	 * 受信中の再選局では、前の搬送波の TS がリングバッファに残る。TSMF の分離は、新しい搬送波が見つかるまで出力を
-	 * 返さないため、見つかって最初の出力を書く直前の書き込みの累積量が、旧データの終わりに一致する
-	 * (put_stream_tsmf が記録する)。見つかった後に wait が戻ってから記録すると、その間に書かれた新しい TS まで
-	 * 旧データとして捨てる。境界の要求はリセットと同じロックの区間で立て、その間に出力された TS を旧データに含めない。
+	 * 受信中の再選局では、前の搬送波の TS がリングバッファに残るため、リセットと同時に旧データの境界を記録する。
+	 * TSMF の分離は、新しい搬送波が見つかるまで出力を返さないため、この時点の書き込みの累積量が旧データの終わりに一致する。
+	 * 見つかった後に wait が戻ってから記録すると、その間に書かれた新しい TS まで旧データとして捨てる。
+	 * 最初の出力を書くときまで記録を遅らせると、最初のヘッダーで見つかったと判断してから、次のヘッダーで出力するまでの間に
+	 * read() が呼ばれたとき、境界がまだなく、前の搬送波の TS を返す。
 	 */
 	ptx_chrdev_reset_tsmf(chrdev, chrdev->streaming);
 	/* ヘッダーの確認に TS が必要なため、通常の受信開始前はこの確認の間だけ USB 受信を使う */
@@ -408,9 +385,6 @@ static int ptx_chrdev_wait_tsmf(struct ptx_chrdev *chrdev)
 		if (!ret)
 			ret = stop_ret;
 	}
-	/* 新しい搬送波が見つからなかったときは、記録の要求を取り下げる */
-	if (ret)
-		ptx_chrdev_set_mark_boundary(chrdev, false);
 	return ret;
 }
 
@@ -533,9 +507,9 @@ static int ptx_chrdev_tune(struct ptx_chrdev *chrdev, enum ptx_system_type syste
 		ret = ptx_chrdev_wait_tsmf(chrdev);
 
 	/*
-	 * 受信中の再選局で前の搬送波の TS を捨てる境界は、ptx_chrdev_wait_tsmf が立てた要求に従い、新しい搬送波の
-	 * 最初の出力を書く直前に記録する (ptx_chrdev_put_stream_tsmf)。受信中のリングバッファは書き込みと読み出しが
-	 * 並行して動き reset は呼べないため、読み出し側が次の read() で、その境界までを捨てる。
+	 * 受信中の再選局で前の搬送波の TS を捨てる境界は、TSMF の分離を通すときは ptx_chrdev_wait_tsmf が、受信を止めてから
+	 * 選局する機種ではドライバーが記録する。受信中のリングバッファは書き込みと読み出しが並行して動き reset は呼べないため、
+	 * 読み出し側が次の read() で、その境界までを捨てる。
 	 * 残量ではなく累積量で記録するのは、記録の後に read() が旧データを消費しても、その分まで捨てて新しい搬送波の
 	 * TS を失わないため。
 	 */
@@ -704,9 +678,6 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		chrdev->ringbuf_write_size = 0;
 		atomic_set(&chrdev->stream_error, 0);
 		atomic_set(&chrdev->stale_pending, 0);
-		/* 前の受信で立てた記録の要求を、リングバッファの初期化の後の受信へ持ち越さない */
-		if (chrdev->tsmf)
-			ptx_chrdev_set_mark_boundary(chrdev, false);
 
 		/* 選局の確認の後に受信を一度止めているため、搬送波の判断は保ったまま、フレームの途中の状態だけを捨てる
 		 * 判断をやり直すと、選局し直していない受信の開始でも、先頭の転送1回分と判断までのパケットを捨ててしまう */
@@ -1520,11 +1491,6 @@ static int ptx_chrdev_put_stream_tsmf(struct ptx_chrdev *chrdev, u8 *buf, size_t
 		if (!size)
 			continue;
 
-		if (unlikely(stream->mark_boundary)) {
-			atomic_long_set(&chrdev->stale_end, (long)ringbuffer_written_total(chrdev->ringbuf));
-			atomic_set_release(&chrdev->stale_pending, 1);
-			stream->mark_boundary = false;
-		}
 		ret = ringbuffer_write_atomic(chrdev->ringbuf, out, &size);
 		if (unlikely(ret && ret != -EOVERFLOW))
 			break;

@@ -440,8 +440,12 @@ static int t2hybrid_chrdev_tune(struct ptx_chrdev *chrdev, struct ptx_tune_param
 	 * チューナーがロックしても TS が届かず、再試行は EAGAIN になり続ける。
 	 */
 	resume = READ_ONCE(device->capture_enabled);
-	if (device->streaming)
+	if (device->streaming) {
 		t2hybrid_stop_stream(device);
+		/* 止めるまでに溜まった未読の TS は前のチャンネルのものなので、次の read() で捨てさせる。
+		 * 再開の後に記録すると、新しいチャンネルの TS まで捨てる */
+		ptx_chrdev_discard_pending(chrdev);
+	}
 	t2hybrid_set_deadline(&device->core, t2hybrid_now_ms() + T2HYBRID_TUNE_DEADLINE_MS);
 	if (!device->started) {
 		ret = t2hybrid_start(&device->core, params->freq, T2HYBRID_INIT_IMR_GAIN, T2HYBRID_INIT_IMR_PHASE,
