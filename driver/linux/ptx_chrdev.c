@@ -512,7 +512,12 @@ static int ptx_chrdev_tune(struct ptx_chrdev *chrdev, enum ptx_system_type syste
 	 * 読み出し側が次の read() で、その境界までを捨てる。
 	 * 残量ではなく累積量で記録するのは、記録の後に read() が旧データを消費しても、その分まで捨てて新しい搬送波の
 	 * TS を失わないため。
+	 *
+	 * 受信を止めずに選局する機種では、選局の途中も前のチャンネルの TS が届き、ISDB-S ではロックの後に TSID を切り替えるため、
+	 * 選局の処理がすべて終わったここで記録する。選局に失敗したときも、溜まっているのは前のチャンネルの TS なので捨てる。
 	 */
+	if ((chrdev->options & PTX_CHRDEV_DISCARD_AFTER_TUNE) && chrdev->streaming)
+		ptx_chrdev_discard_pending(chrdev);
 
 	if (ret && chrdev->ops->tune_failed)
 		chrdev->ops->tune_failed(chrdev);

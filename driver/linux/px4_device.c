@@ -1331,12 +1331,13 @@ int px4_device_init(struct px4_device *px4, struct device *dev,
 		switch (chrdev_config[i].system_cap) {
 		case PTX_ISDB_T_SYSTEM:
 			chrdev_config[i].ops = &px4_chrdev_t_ops;
-			chrdev_config[i].options = PTX_CHRDEV_WAIT_AFTER_LOCK_TC_T;
+			chrdev_config[i].options = PTX_CHRDEV_WAIT_AFTER_LOCK_TC_T |
+						   PTX_CHRDEV_DISCARD_AFTER_TUNE;
 			break;
 
 		case PTX_ISDB_S_SYSTEM:
 			chrdev_config[i].ops = &px4_chrdev_s_ops;
-			chrdev_config[i].options = 0;
+			chrdev_config[i].options = PTX_CHRDEV_DISCARD_AFTER_TUNE;
 			break;
 
 		default:

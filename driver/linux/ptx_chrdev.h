@@ -58,6 +58,8 @@ struct ptx_chrdev_operations {
 #define PTX_CHRDEV_SAT_SET_STREAM_ID_AFTER_TUNE		0x00000020
 #define PTX_CHRDEV_WAIT_AFTER_LOCK			0x00000040
 #define PTX_CHRDEV_WAIT_AFTER_LOCK_TC_T			0x00000080
+/* 受信を止めずに選局する機種で、受信中の選局が終わるまでに溜まった TS を、次の read() に捨てさせる */
+#define PTX_CHRDEV_DISCARD_AFTER_TUNE			0x00000100
 
 struct ptx_chrdev_config {
 	enum ptx_system_type system_cap;
