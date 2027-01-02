@@ -255,6 +255,16 @@ foreach ($build_platform in $build_platforms) {
         throw "device parity test failed. platform: $build_platform"
     }
 
+    # USB 抜去の処理が機器一覧のロックを保持したまま待たないことを、模擬の機器と通知で検証
+    msbuild tests/device_manager_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Device manager test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/device_manager_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Device manager test failed. platform: $build_platform"
+    }
+
     # Shared diagnostics, TS continuity, USB history, and fixed-point C/N conversion.
     msbuild tests/diagnostics_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=$PlatformToolset"
     if ($LASTEXITCODE -ne 0) {
