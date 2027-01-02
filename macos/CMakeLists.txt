@@ -691,6 +691,19 @@ if(BUILD_TESTING)
         ${PX4_PLATFORM_LIBS})
     add_test(NAME device_parity_test COMMAND device_parity_test)
 
+    # USB 抜去の処理が機器一覧のロックを保持したまま待たないことを、模擬の機器と通知で検証する。
+    add_executable(device_manager_test
+        "${REPO_ROOT}/tests/device_manager_test.cpp"
+        "${MACOS_SRC}/DriverHost_PX4/device_manager.cpp"
+        "${MACOS_SRC}/common/config.cpp"
+        "${MACOS_SRC}/common/util.cpp"
+        "${MACOS_SRC}/common/msg.c"
+        "${HOST_SRC}/common/msg_log.c")
+    target_link_directories(device_manager_test PRIVATE ${LIBUSB_LIBRARY_DIRS})
+    target_link_libraries(device_manager_test PRIVATE ${LIBUSB_LIBRARIES}
+        ${PX4_PLATFORM_LIBS})
+    add_test(NAME device_manager_test COMMAND device_manager_test)
+
     # PX4 系・PXMLT 系の共有ストリームが全転送を失った後の開始・停止・参照数を、
     # 模擬 bus と IT930x の制御応答で実際の SetCapture() から検証する。
     add_executable(shared_stream_failure_test
