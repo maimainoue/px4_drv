@@ -145,20 +145,22 @@ void DeviceManager::Remove(const std::wstring &path)
 	{
 		std::lock_guard<std::mutex> lock(mtx_);
 
-		if (!Exists(path))
+		auto it = devices_.find(path);
+		if (it == devices_.end())
 			return;
 
-		device = devices_.at(path);
-		device->SetAvailability(false);
+		device = std::move(it->second);
+		devices_.erase(it);
 		if (device->HasCardReader())
 			card_reader_generation_.fetch_add(1);
-		devices_.erase(path);
 	}
 
 	/*
-	 * 機器の破棄は開いている受信機が閉じるまで待つため、一覧のロックを解いてから行う
-	 * ロックを保持したまま待つと、カードリーダーの列挙と検索も巻き添えで止まる
+	 * 利用不可の反映は進行中の選局やカード操作の完了を待つことがあり、機器の破棄は開いている
+	 * 受信機が閉じるまで待つ。どちらも一覧のロックを解いてから行い、他の機器のカードリーダーの
+	 * 列挙と検索を止めない。一覧から先に外すため、待つ間に抜去済みの機器が新しく検索されることもない。
 	 */
+	device->SetAvailability(false);
 	device.reset();
 }
 
